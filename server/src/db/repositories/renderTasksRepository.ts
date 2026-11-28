@@ -295,7 +295,7 @@ function toResult(row: ResultRow): ResultRecord {
 }
 
 const taskTransitions: Record<TaskStatus, readonly TaskStatus[]> = {
-  pending: ['pending', 'queued', 'running', 'failed', 'cancelled'],
+  pending: ['pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled'],
   queued: ['queued', 'running', 'failed', 'cancelled'],
   running: ['running', 'succeeded', 'failed', 'cancelled', 'completed'],
   succeeded: ['succeeded'],
@@ -590,8 +590,8 @@ export class RenderTasksRepository {
         }
       }
       if (input.outputKey) {
-        const existing = this.database.prepare('SELECT id FROM results WHERE task_id = ? AND output_key = ?').get(input.taskId, input.outputKey) as { id: string } | undefined;
-        if (existing) throw new Error(`Result output ${input.outputKey} already exists for task ${input.taskId}`);
+        const existing = this.database.prepare('SELECT * FROM results WHERE task_id = ? AND output_key = ?').get(input.taskId, input.outputKey) as ResultRow | undefined;
+        if (existing) return existing.id;
       }
       const sameId = this.database.prepare('SELECT id FROM results WHERE id = ?').get(id) as { id: string } | undefined;
       if (sameId) throw new Error(`Result ${id} already exists`);
@@ -655,7 +655,7 @@ export class RenderTasksRepository {
 }
 
 const comfyTransitions: Record<ComfyJobStatus, readonly ComfyJobStatus[]> = {
-  pending: ['pending', 'queued', 'running', 'failed', 'cancelled'],
+  pending: ['pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled'],
   queued: ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'completed'],
   running: ['running', 'succeeded', 'failed', 'cancelled', 'completed'],
   succeeded: ['succeeded'],

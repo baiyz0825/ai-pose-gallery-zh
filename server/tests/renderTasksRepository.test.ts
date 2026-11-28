@@ -214,9 +214,9 @@ test('persists unique Comfy jobs and multiple idempotent result outputs', () => 
     assert.equal(render.createResult({ taskId: task.id, comfyJobId: job.id, outputKey: 'image-0', idempotencyKey: 'result-0', status: 'succeeded', snapshot: { assetId: 'asset-0', index: 0 } }).id, first.id);
     assert.equal(render.listResults(task.id).length, 2);
     assert.deepEqual(render.findResultById(second.id)?.snapshot, { assetId: 'asset-1', index: 1 });
-    assert.throws(
-      () => render.createResult({ taskId: task.id, outputKey: 'image-0', idempotencyKey: 'result-conflict', status: 'succeeded', snapshot: {} }),
-      /output|duplicate|unique/i,
+    assert.equal(
+      render.createResult({ taskId: task.id, outputKey: 'image-0', idempotencyKey: 'result-conflict', status: 'succeeded', snapshot: {} }).id,
+      first.id,
     );
   } finally {
     database.close();

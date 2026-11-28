@@ -52,6 +52,59 @@ test('creates immutable recipe and submits an idempotent task without exposing s
   } finally { await f.close(); }
 });
 
+test('redacts secrets and server paths from recipe, task, and persisted snapshots', async () => {
+  const f = await fixture([jsonResponse({ prompt_id: 'prompt-redact' })]);
+  try {
+    const recipe = f.service.createRecipe({ name: 'private', recipe: { apiKey: 'recipe-secret', accessToken: 'recipe-access-token', token: 'recipe-token', path: '/srv/private/file.png', url: 'file:///srv/private/file.png', safe: 'value' }, inputs: [] });
+    const created = await f.service.createTask({ recipeId: recipe.id, workflow: { '1': { class_type: 'SaveImage', inputs: { password: 'task-secret', filename: '/srv/output.png' } } }, idempotencyKey: 'redact-key', inputs: { authorization: 'bearer-secret' } });
+    const encoded = JSON.stringify({ recipe, created, database: f.database.prepare('SELECT recipe_json, snapshot_json FROM render_recipes UNION ALL SELECT snapshot_json, snapshot_json FROM tasks').all() });
+    assert.doesNotMatch(encoded, /recipe-secret|recipe-access-token|recipe-token|task-secret|bearer-secret|\/srv\//);
+    assert.match(encoded, /\[REDACTED\]/);
+  } finally { await f.close(); }
+});
+
+test('unknown submission remains recoverable through explicit prompt attachment', async () => {
+  const f = await fixture([new Error('connection reset'), jsonResponse({ 'recover-prompt': { status: { status_str: 'success', completed: true }, outputs: {} } })]);
+  try {
+    const recipe = f.service.createRecipe({ name: 'recover', recipe: { workflow }, inputs: [] });
+    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'recover-key' });
+    assert.equal(created.task.status, 'pending');
+    const unknown = await f.service.reconcileTask(created.task.id);
+    assert.equal(unknown.errorCode, 'unknown_submission');
+    const recovered = await f.service.reconcileTask(created.task.id, { promptId: 'recover-prompt' });
+    assert.equal(recovered.task.status, 'succeeded');
+  } finally { await f.close(); }
+});
+
+test('filters temporary outputs and retries a failed download without failing the task', async () => {
+  const f = await fixture([
+    jsonResponse({ prompt_id: 'prompt-partial' }),
+    jsonResponse({ 'prompt-partial': { status: { status_str: 'success', completed: true }, outputs: { '9': { images: [
+      { filename: 'preview.png', subfolder: '', type: 'temp' },
+      { filename: 'final.png', subfolder: '', type: 'output' },
+      { filename: 'unknown.png', subfolder: '', type: 'mystery' },
+    ] } } } }),
+    new Error('download temporarily unavailable'),
+    jsonResponse({ 'prompt-partial': { status: { status_str: 'success', completed: true }, outputs: { '9': { images: [
+      { filename: 'preview.png', subfolder: '', type: 'temp' },
+      { filename: 'final.png', subfolder: '', type: 'output' },
+      { filename: 'unknown.png', subfolder: '', type: 'mystery' },
+    ] } } } }),
+    new Response(OUTPUT_PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
+  ]);
+  try {
+    const recipe = f.service.createRecipe({ name: 'partial', recipe: { workflow }, inputs: [] });
+    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'partial-key' });
+    const first = await f.service.reconcileTask(created.task.id);
+    assert.equal(first.task.status, 'running');
+    assert.equal(first.results.length, 0);
+    const second = await f.service.reconcileTask(created.task.id);
+    assert.equal(second.task.status, 'succeeded');
+    assert.equal(second.results.length, 1);
+    assert.equal(second.results[0]?.snapshot && JSON.stringify(second.results[0].snapshot).includes('final.png'), true);
+  } finally { await f.close(); }
+});
+
 test('rejects a different task payload for the same idempotency key', async () => {
   const f = await fixture([jsonResponse({ prompt_id: 'prompt-1' })]);
   try {
@@ -77,6 +130,55 @@ test('reconcile downloads completed outputs into generated assets and is idempot
     assert.equal(second.results.length, 1);
     assert.equal(f.service.listResults(created.task.id).length, 1);
     assert.equal(f.service.listAssets().filter((asset) => asset.kind === 'generated').length, 1);
+  } finally { await f.close(); }
+});
+
+test('does not mark an unrelated queue item as this job', async () => {
+  const f = await fixture([
+    jsonResponse({ prompt_id: 'job-123' }),
+    jsonResponse({ queue_running: [], queue_pending: [['1', 'other-job', { text: 'job-123 appears in unrelated payload' }]] }),
+  ]);
+  try {
+    const recipe = f.service.createRecipe({ name: 'queue-match', recipe: { workflow }, inputs: [] });
+    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'queue-match-key' });
+    const result = await f.service.reconcileTask(created.task.id);
+    assert.equal(result.retryable, true);
+    assert.equal(result.errorCode, 'temporary');
+    assert.equal(result.task.status, 'queued');
+  } finally { await f.close(); }
+});
+
+test('does not reuse a reference asset when generated output has the same SHA', async () => {
+  const f = await fixture([
+    jsonResponse({ prompt_id: 'prompt-reference-sha' }),
+    jsonResponse({ 'prompt-reference-sha': { status: { status_str: 'success', completed: true }, outputs: { '1': { images: [{ filename: 'same.png', subfolder: '', type: 'output' }] } } } }),
+    new Response(ONE_PIXEL_PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
+  ]);
+  try {
+    const recipe = f.service.createRecipe({ name: 'reference-sha', recipe: { workflow }, inputs: [] });
+    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'reference-sha-key' });
+    const result = await f.service.reconcileTask(created.task.id);
+    assert.equal(result.errorCode, 'output_conflict');
+    assert.equal(result.retryable, true);
+    assert.equal(result.results.length, 0);
+    assert.equal(f.service.listAssets().filter((asset) => asset.kind === 'generated').length, 0);
+  } finally { await f.close(); }
+});
+
+test('concurrent reconciliation returns one result and keeps the task successful', async () => {
+  const f = await fixture([
+    jsonResponse({ prompt_id: 'prompt-concurrent' }),
+    jsonResponse({ 'prompt-concurrent': { status: { status_str: 'success', completed: true }, outputs: { '1': { images: [{ filename: 'same.png', subfolder: '', type: 'output' }] } } } }),
+    jsonResponse({ 'prompt-concurrent': { status: { status_str: 'success', completed: true }, outputs: { '1': { images: [{ filename: 'same.png', subfolder: '', type: 'output' }] } } } }),
+    new Response(OUTPUT_PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
+    new Response(OUTPUT_PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
+  ]);
+  try {
+    const recipe = f.service.createRecipe({ name: 'concurrent', recipe: { workflow }, inputs: [] });
+    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'concurrent-key' });
+    const views = await Promise.all([f.service.reconcileTask(created.task.id), f.service.reconcileTask(created.task.id)]);
+    assert.equal(f.service.listResults(created.task.id).length, 1);
+    assert.equal(views.every((view) => view.task.status === 'succeeded'), true);
   } finally { await f.close(); }
 });
 

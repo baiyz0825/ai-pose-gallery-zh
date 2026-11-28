@@ -52,9 +52,17 @@ export type RenderTaskView = {
   task: TaskRecord;
   job: ComfyJobRecord | null;
   results: ResultRecord[];
+  outcome?: 'accepted' | 'unknown_submission' | 'temporary' | 'terminal_failure';
+  error?: string;
 };
 
-export type ReconcileView = RenderTaskView & { waiting?: boolean; error?: string };
+export type ReconcileView = RenderTaskView & {
+  waiting?: boolean;
+  retryable?: boolean;
+  error?: string;
+  errorCode?: 'unknown_submission' | 'temporary' | 'terminal_failure' | 'output_conflict';
+  outcome?: 'accepted' | 'unknown_submission' | 'temporary' | 'terminal_failure';
+};
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -77,9 +85,39 @@ function freezeDeep<T>(value: T, seen = new Set<object>()): T {
   return value;
 }
 
+const SECRET_KEY = /(api[_-]?key|token|secret|password|authorization)/i;
+const ABSOLUTE_PATH = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/]{1,2})/;
+
+function sanitizePublic<T>(value: T): T {
+  const visit = (current: unknown): unknown => {
+    if (Array.isArray(current)) return current.map(visit);
+    if (isObject(current)) {
+      const result: Record<string, unknown> = {};
+      for (const [key, child] of Object.entries(current)) {
+        if (SECRET_KEY.test(key)) result[key] = '[REDACTED]';
+        else result[key] = visit(child);
+      }
+      return result;
+    }
+    if (typeof current === 'string' && ABSOLUTE_PATH.test(current)) return '[REDACTED_PATH]';
+    return current;
+  };
+  return visit(value) as T;
+}
+
+function safePromptId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
+}
+
 function taskFingerprint(request: CreateTaskRequest): string {
   const payload = cloneJson({ recipeId: request.recipeId, workflow: request.workflow, inputs: request.inputs ?? null });
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function queueItemPromptId(item: unknown): string | undefined {
+  if (!Array.isArray(item) || item.length < 2) return undefined;
+  const candidate = item[1];
+  return safePromptId(candidate) ? candidate : undefined;
 }
 
 function outputImages(entry: ComfyHistoryEntry): Array<{ key: string; filename: string; subfolder: string; type: string }> {
@@ -88,12 +126,14 @@ function outputImages(entry: ComfyHistoryEntry): Array<{ key: string; filename: 
   for (const [nodeKey, output] of Object.entries(outputs)) {
     if (!isObject(output) || !Array.isArray(output.images)) continue;
     output.images.forEach((image, index) => {
-      if (!isObject(image) || typeof image.filename !== 'string') return;
+      if (!isObject(image) || typeof image.filename !== 'string' || image.filename.length === 0 || image.filename.length > 512) return;
+      if (image.type !== 'output' || typeof image.subfolder !== 'string') return;
+      if (image.filename === '.' || image.filename === '..' || /[\\/\u0000-\u001f\u007f?&#%]/.test(image.filename)) return;
       found.push({
         key: `${nodeKey}:${index}`,
         filename: image.filename,
-        subfolder: typeof image.subfolder === 'string' ? image.subfolder : '',
-        type: typeof image.type === 'string' ? image.type : 'output',
+        subfolder: image.subfolder,
+        type: 'output',
       });
     });
   }
@@ -120,6 +160,7 @@ export class RenderService {
     if (!('recipe' in input)) throw new RenderServiceError('VALIDATION_ERROR', 'recipe is required');
     const version = input.version ?? 1;
     if (!Number.isInteger(version) || version <= 0) throw new RenderServiceError('VALIDATION_ERROR', 'version must be a positive integer');
+    if (input.inputs !== undefined && !Array.isArray(input.inputs)) throw new RenderServiceError('VALIDATION_ERROR', 'inputs must be an array');
     const inputs = (input.inputs ?? []).map((item, position) => {
       if (!isObject(item) || typeof item.inputKind !== 'string' || item.inputKind.trim() === '') {
         throw new RenderServiceError('VALIDATION_ERROR', 'inputKind is required');
@@ -150,9 +191,9 @@ export class RenderService {
       return freezeDeep(this.render.createRecipe({
         name: input.name.trim(),
         version,
-        recipe: cloneJson(input.recipe),
-        snapshot: cloneJson({ name: input.name.trim(), version, recipe: input.recipe, inputs }),
-        inputs,
+        recipe: sanitizePublic(cloneJson(input.recipe)),
+        snapshot: sanitizePublic(cloneJson({ name: input.name.trim(), version, recipe: input.recipe, inputs })),
+        inputs: inputs.map((item) => ({ ...item, snapshot: sanitizePublic(item.snapshot) })),
       }));
     } catch (error) {
       if (error instanceof RenderServiceError) throw error;
@@ -161,13 +202,14 @@ export class RenderService {
   }
 
   public async createTask(input: CreateTaskRequest, idempotencyKey?: string): Promise<RenderTaskView> {
+    if (!isObject(input) || typeof input.recipeId !== 'string' || !isObject(input.workflow)) throw new RenderServiceError('VALIDATION_ERROR', 'recipeId and workflow are required');
+    if (input.idempotencyKey !== undefined && typeof input.idempotencyKey !== 'string') throw new RenderServiceError('VALIDATION_ERROR', 'idempotencyKey must be a string');
     const requestKey = idempotencyKey ?? input.idempotencyKey;
     if (!requestKey || requestKey.trim() === '') throw new RenderServiceError('IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required', 400);
-    if (!isObject(input) || typeof input.recipeId !== 'string' || !isObject(input.workflow)) throw new RenderServiceError('VALIDATION_ERROR', 'recipeId and workflow are required');
     const recipe = this.render.findRecipeById(input.recipeId);
     if (!recipe) throw new RenderServiceError('RECIPE_NOT_FOUND', 'Recipe was not found', 404);
     const fingerprint = taskFingerprint(input);
-    const snapshot = cloneJson({ recipeId: recipe.id, recipeVersion: recipe.version, workflow: input.workflow, inputs: input.inputs ?? null, requestFingerprint: fingerprint });
+    const snapshot = sanitizePublic(cloneJson({ recipeId: recipe.id, recipeVersion: recipe.version, workflow: input.workflow, inputs: input.inputs ?? null, requestFingerprint: fingerprint }));
     const existing = this.render.findTaskByIdempotencyKey(requestKey);
     if (existing) {
       if (JSON.stringify(existing.snapshot) !== JSON.stringify(snapshot)) throw new RenderServiceError('IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used for a different payload', 409);
@@ -191,7 +233,10 @@ export class RenderService {
         throw new RenderServiceError('COMFY_REJECTED', error.message, 422);
       }
       if (error instanceof ComfySubmissionUnknownError || (error instanceof ComfyClientError && error.code === 'unknown_submission')) {
-        return this.view(task.id);
+        return { ...this.view(task.id), outcome: 'unknown_submission', error: error.message };
+      }
+      if (error instanceof ComfyClientError && (error.code === 'temporary' || error.code === 'unavailable')) {
+        return { ...this.view(task.id), outcome: 'temporary', error: error.message };
       }
       this.render.updateComfyJobStatus(job.id, 'failed');
       this.render.updateTaskStatus(task.id, 'failed');
@@ -203,7 +248,8 @@ export class RenderService {
   public view(id: string): RenderTaskView {
     const task = this.render.findTaskById(id);
     if (!task) throw new RenderServiceError('TASK_NOT_FOUND', 'Task was not found', 404);
-    return { task, job: this.render.listComfyJobs(id)[0] ?? null, results: this.render.listResults(id) };
+    const job = this.render.listComfyJobs(id)[0] ?? null;
+    return { task: sanitizePublic(task), job: job ? sanitizePublic(job) : null, results: sanitizePublic(this.render.listResults(id)) };
   }
 
   public findTaskByIdempotencyKey(key: string): RenderTaskView | undefined {
@@ -219,28 +265,44 @@ export class RenderService {
     return this.assets.list();
   }
 
-  public async reconcileTask(id: string): Promise<ReconcileView> {
-    const current = this.view(id);
-    const job = current.job;
-    if (!job?.externalJobId) return { ...current, waiting: true, error: 'Submission has no external job id; wait for a known submission result' };
+  public async reconcileTask(id: string, recovery?: { promptId?: string; clientId?: string }): Promise<ReconcileView> {
+    let current = this.view(id);
+    let job = current.job;
+    if (!job?.externalJobId) {
+      if (recovery?.promptId !== undefined) {
+        if (!safePromptId(recovery.promptId)) throw new RenderServiceError('INVALID_PROMPT_ID', 'promptId is invalid', 422);
+        this.render.updateComfyJobExternalId(job?.id ?? '', recovery.promptId);
+        if (job) this.render.updateComfyJobStatus(job.id, 'queued');
+        this.render.updateTaskStatus(id, 'queued');
+        current = this.view(id);
+        job = current.job;
+      } else {
+        return { ...current, waiting: false, retryable: true, outcome: 'unknown_submission', errorCode: 'unknown_submission', error: 'Submission outcome is unknown; provide the known promptId to reconcile without resubmitting' };
+      }
+    }
+    if (!job?.externalJobId) return { ...current, waiting: false, retryable: true, outcome: 'unknown_submission', errorCode: 'unknown_submission', error: 'Submission outcome is unknown' };
     if (job.status === 'succeeded' || job.status === 'failed') return current;
     let history: ComfyHistoryEntry | undefined;
     try {
       history = await this.options.comfyClient.getHistory(job.externalJobId);
     } catch (error) {
       if (!(error instanceof ComfyClientError)) throw error;
-      return { ...this.view(id), waiting: true, error: error.message };
+      return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error.message };
     }
     if (!history) {
       try {
         const queue = await this.options.comfyClient.getQueue();
-        const queued = queue.queue_running.concat(queue.queue_pending).some((item) => JSON.stringify(item).includes(job.externalJobId as string));
-        const next = queued && queue.queue_running.some((item) => JSON.stringify(item).includes(job.externalJobId as string)) ? 'running' : 'queued';
+        const running = queue.queue_running.some((item) => queueItemPromptId(item) === job?.externalJobId);
+        const pending = queue.queue_pending.some((item) => queueItemPromptId(item) === job?.externalJobId);
+        if (!running && !pending) {
+          return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: 'Prompt is not present in history or queue; retry reconciliation or attach a known promptId' };
+        }
+        const next = running ? 'running' : 'queued';
         this.render.updateComfyJobStatus(job.id, next);
         this.render.updateTaskStatus(id, next);
         return this.view(id);
       } catch (error) {
-        return { ...this.view(id), waiting: true, error: error instanceof Error ? error.message : 'ComfyUI queue is unavailable' };
+        return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error instanceof Error ? error.message : 'ComfyUI queue is unavailable' };
       }
     }
     const status = history.status?.status_str?.toLowerCase();
@@ -252,20 +314,22 @@ export class RenderService {
     if (status === 'error' || status === 'failed') {
       this.render.updateComfyJobStatus(job.id, 'failed');
       this.render.updateTaskStatus(id, 'failed');
-      return { ...this.view(id), error: 'ComfyUI execution failed' };
+      return { ...this.view(id), outcome: 'terminal_failure', errorCode: 'terminal_failure', error: 'ComfyUI execution failed' };
     }
-    if (this.view(id).task.status === 'queued') this.render.updateTaskStatus(id, 'running');
+    if (this.view(id).task.status === 'queued' || this.view(id).task.status === 'pending') this.render.updateTaskStatus(id, 'running');
     for (const output of outputImages(history)) {
       if (this.render.findResultByOutputKey(id, output.key)) continue;
       try {
         const downloaded = await this.options.comfyClient.getView(output.filename, output.subfolder, output.type);
         const stored = await this.options.contentStore.put(downloaded.bytes, output.filename, downloaded.mimeType);
-        const asset = this.assets.findBySha256(stored.sha256) ?? this.assets.create({ kind: 'generated', source: `comfyui:${job.externalJobId}`, sha256: stored.sha256, mime: stored.mime, extension: stored.extension, byteSize: stored.byteSize, width: stored.width, height: stored.height, storageKey: stored.storageKey, metadataStatus: 'parsed' });
-        this.render.createResult({ taskId: id, comfyJobId: job.id, assetId: asset.id, outputKey: output.key, idempotencyKey: `${job.id}:${output.key}`, status: 'succeeded', snapshot: { output, assetId: asset.id } });
+        const existing = this.assets.findBySha256(stored.sha256);
+        if (existing && existing.kind !== 'generated') {
+          return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'output_conflict', error: 'Output bytes already belong to a non-generated asset' };
+        }
+        const asset = existing ?? this.assets.create({ kind: 'generated', source: `comfyui:${job.externalJobId}`, sha256: stored.sha256, mime: stored.mime, extension: stored.extension, byteSize: stored.byteSize, width: stored.width, height: stored.height, storageKey: stored.storageKey, metadataStatus: 'parsed' });
+        this.render.createResult({ taskId: id, comfyJobId: job.id, assetId: asset.id, outputKey: output.key, idempotencyKey: `${job.id}:${output.key}`, status: 'succeeded', snapshot: sanitizePublic({ output, assetId: asset.id, source: 'generated' }) });
       } catch (error) {
-        this.render.updateComfyJobStatus(job.id, 'failed');
-        this.render.updateTaskStatus(id, 'failed');
-        return { ...this.view(id), error: error instanceof Error ? error.message : 'Output download failed' };
+        return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error instanceof Error ? error.message : 'Output download failed' };
       }
     }
     this.render.updateComfyJobStatus(job.id, 'succeeded');

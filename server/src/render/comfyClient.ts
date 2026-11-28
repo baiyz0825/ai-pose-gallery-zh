@@ -234,7 +234,7 @@ export class ComfyClient {
         throw new ComfySubmissionUnknownError(response.status);
       }
       const promptId = jsonObject(body)?.prompt_id;
-      if (typeof promptId !== 'string' || promptId.trim() === '') {
+      if (typeof promptId !== 'string' || promptId.length === 0 || promptId.length > 256 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(promptId)) {
         throw new ComfySubmissionUnknownError(response.status);
       }
       return { promptId };

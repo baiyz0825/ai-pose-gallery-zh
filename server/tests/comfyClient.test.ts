@@ -101,6 +101,17 @@ test('maps network failures, timeouts, and missing prompt ids to unknown submiss
   assert.equal(timeoutMock.calls.length, 1);
 });
 
+test('rejects malformed prompt ids returned by ComfyUI before exposing them', async () => {
+  const mock = mockFetch([jsonResponse({ prompt_id: '../server-secret' })]);
+  const client = new ComfyClient({ baseUrl: 'https://comfy.example', fetch: mock.fetch });
+
+  await assert.rejects(client.submitPrompt(workflow), (error: unknown) => {
+    assert(error instanceof ComfySubmissionUnknownError);
+    assert.equal(error.code, 'unknown_submission');
+    return true;
+  });
+});
+
 test('returns history status and preserves the ComfyUI history payload', async () => {
   const history = {
     'prompt-123': {

@@ -10,6 +10,52 @@ import { createBusinessServer } from '../src/http/server.js';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
+test('malformed render request bodies return stable client errors', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'render-http-invalid-'));
+  const database = createDatabase(':memory:');
+  const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root), comfyClient: new ComfyClient({ baseUrl: 'http://comfy.test', fetch: async () => new Response('{}') }) });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    for (const [pathName, body] of [['recipes', 'null'], ['recipes', JSON.stringify({ name: 'missing-recipe' })], ['tasks', JSON.stringify(null)], ['tasks', JSON.stringify({ recipeId: 'x', workflow: {}, inputs: 'not-array' })]] as const) {
+      const response = await fetch(`${base}/api/render/${pathName}`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'body-key' }, body });
+      assert.ok(response.status === 400 || response.status === 422);
+      assert.match((await response.json() as any).error.code, /RENDER_|INVALID|IDEMPOTENCY/);
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('unknown reconcile outcome uses a non-success HTTP status', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'render-http-unknown-'));
+  const database = createDatabase(':memory:');
+  const comfyClient = new ComfyClient({ baseUrl: 'http://comfy.test', fetch: async () => { throw new Error('connection reset'); } });
+  const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root), comfyClient });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    const recipeResponse = await fetch(`${base}/api/render/recipes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'unknown-http', recipe: {}, inputs: [] }) });
+    const recipe = (await recipeResponse.json() as any).data;
+    const taskResponse = await fetch(`${base}/api/render/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'unknown-http-key' }, body: JSON.stringify({ recipeId: recipe.id, workflow: {} }) });
+    assert.equal(taskResponse.status, 202);
+    const task = (await taskResponse.json() as any).data;
+    const reconcile = await fetch(`${base}/api/render/tasks/${task.task.id}/reconcile`, { method: 'POST' });
+    assert.equal(reconcile.status, 409);
+    assert.equal((await reconcile.json() as any).error.code, 'RENDER_UNKNOWN_SUBMISSION');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('render HTTP routes create, query, reconcile, and return results', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-'));
   const database = createDatabase(':memory:');

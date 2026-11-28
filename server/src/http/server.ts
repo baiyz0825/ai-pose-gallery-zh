@@ -105,15 +105,20 @@ async function route(
   if (path.startsWith('/api/render/')) {
     if (!render) throw httpError(503, 'RENDER_UNAVAILABLE', 'Render service is not configured');
     if (method === 'POST' && path === '/api/render/recipes') {
-      const recipe = render.createRecipe(await readJsonBody(request) as Parameters<RenderService['createRecipe']>[0]);
+      const body = await readJsonBody(request);
+      validateRecipeBody(body);
+      const recipe = render.createRecipe(body as Parameters<RenderService['createRecipe']>[0]);
       sendJson(response, 201, { data: recipe });
       return;
     }
     if (method === 'POST' && path === '/api/render/tasks') {
       const key = request.headers['idempotency-key'];
       if (typeof key !== 'string' || key.trim() === '') throw httpError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required');
-      const task = await render.createTask(await readJsonBody(request) as Parameters<RenderService['createTask']>[0], key);
-      sendJson(response, 201, { data: task });
+      const body = await readJsonBody(request);
+      validateTaskBody(body);
+      const task = await render.createTask(body as Parameters<RenderService['createTask']>[0], key);
+      const status = task.outcome === 'unknown_submission' ? 202 : task.outcome === 'temporary' ? 503 : 201;
+      sendJson(response, status, { data: task, ...(task.error ? { error: { code: `RENDER_${task.outcome?.toUpperCase() ?? 'TEMPORARY'}`, message: task.error } } : {}) });
       return;
     }
     const taskMatch = /^\/api\/render\/tasks\/([^/]+)$/.exec(path);
@@ -125,8 +130,14 @@ async function route(
       return;
     }
     if (method === 'POST' && reconcileMatch) {
-      const view = await render.reconcileTask(decodePathPart(reconcileMatch[1]));
-      sendJson(response, 200, { data: view });
+      const recovery = await readOptionalRecovery(request, url);
+      const view = await render.reconcileTask(decodePathPart(reconcileMatch[1]), recovery);
+      const status = view.errorCode === 'unknown_submission' ? 409 : view.errorCode === 'terminal_failure' ? 422 : view.retryable ? 503 : 200;
+      if (view.error) {
+        sendJson(response, status, { data: view, error: { code: `RENDER_${(view.errorCode ?? view.outcome ?? 'temporary').toUpperCase()}`, message: view.error } });
+      } else {
+        sendJson(response, status, { data: view });
+      }
       return;
     }
     if (method === 'GET' && taskMatch) {
@@ -163,6 +174,36 @@ async function serveAssetContent(
   }
   response.writeHead(200, { 'Content-Type': asset.mime, 'Content-Length': bytes.byteLength });
   response.end(bytes);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateRecipeBody(value: unknown): asserts value is Record<string, unknown> {
+  if (!isRecord(value)) throw httpError(422, 'INVALID_RECIPE_BODY', 'Recipe body must be an object');
+  if (typeof value.name !== 'string' || value.name.trim() === '') throw httpError(422, 'INVALID_RECIPE_BODY', 'Recipe name is required');
+  if (!Object.hasOwn(value, 'recipe')) throw httpError(422, 'INVALID_RECIPE_BODY', 'Recipe value is required');
+  if (value.inputs !== undefined && !Array.isArray(value.inputs)) throw httpError(422, 'INVALID_RECIPE_BODY', 'inputs must be an array');
+}
+
+function validateTaskBody(value: unknown): asserts value is Record<string, unknown> {
+  if (!isRecord(value)) throw httpError(422, 'INVALID_TASK_BODY', 'Task body must be an object');
+  if (typeof value.recipeId !== 'string' || value.recipeId.trim() === '' || !isRecord(value.workflow)) throw httpError(422, 'INVALID_TASK_BODY', 'recipeId and workflow are required');
+  if (value.inputs !== undefined && !Array.isArray(value.inputs)) throw httpError(422, 'INVALID_TASK_BODY', 'inputs must be an array');
+  if (value.idempotencyKey !== undefined && typeof value.idempotencyKey !== 'string') throw httpError(422, 'INVALID_TASK_BODY', 'idempotencyKey must be a string');
+}
+
+async function readOptionalRecovery(request: IncomingMessage, url: URL): Promise<{ promptId?: string; clientId?: string } | undefined> {
+  let recovery: unknown;
+  const declaredLength = Number(request.headers['content-length']);
+  if (Number.isFinite(declaredLength) && declaredLength > 0) recovery = await readJsonBody(request);
+  else if (url.searchParams.has('promptId') || url.searchParams.has('clientId')) recovery = { promptId: url.searchParams.get('promptId') ?? undefined, clientId: url.searchParams.get('clientId') ?? undefined };
+  if (recovery === undefined) return undefined;
+  if (!isRecord(recovery) || (recovery.promptId !== undefined && typeof recovery.promptId !== 'string') || (recovery.clientId !== undefined && typeof recovery.clientId !== 'string')) {
+    throw httpError(422, 'INVALID_RECONCILE_BODY', 'promptId and clientId must be strings');
+  }
+  return { ...(typeof recovery.promptId === 'string' ? { promptId: recovery.promptId } : {}), ...(typeof recovery.clientId === 'string' ? { clientId: recovery.clientId } : {}) };
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
