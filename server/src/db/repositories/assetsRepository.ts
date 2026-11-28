@@ -367,15 +367,20 @@ export class AssetsRepository {
     const id = input.id ?? randomUUID();
     const createdAt = input.createdAt ?? utcNow();
     assertUtcIso(createdAt, 'createdAt');
-    const result = this.database
+    const existing = this.findLegacyAssetRef(input.sourceRoot, input.relativePath, input.legacyId);
+    this.database
       .prepare(
-        `INSERT OR IGNORE INTO legacy_asset_refs
+        `INSERT INTO legacy_asset_refs
           (id, source_root, relative_path, legacy_id, asset_id, import_batch_id, source_metadata_json, created_at)
          VALUES (@id, @sourceRoot, @relativePath, @legacyId, @assetId, @importBatchId,
-           @sourceMetadataJson, @createdAt)`,
+           @sourceMetadataJson, @createdAt)
+         ON CONFLICT (source_root, relative_path, legacy_id) DO UPDATE SET
+           asset_id = excluded.asset_id,
+           import_batch_id = excluded.import_batch_id,
+           source_metadata_json = excluded.source_metadata_json`,
       )
       .run({
-        id,
+        id: existing?.id ?? id,
         sourceRoot: input.sourceRoot,
         relativePath: input.relativePath,
         legacyId: input.legacyId,
@@ -388,15 +393,14 @@ export class AssetsRepository {
     if (!record) {
       throw new Error(`Legacy asset reference ${input.sourceRoot}/${input.relativePath} was not created or found`);
     }
-    return { record, created: result.changes > 0 };
+    return { record, created: !existing };
   }
 
   public createLegacyAssetRef(input: LegacyAssetRefInput): LegacyAssetRefRecord {
-    const result = this.insertOrIgnoreLegacyAssetRef({ ...input, id: input.id ?? randomUUID() });
-    if (!result.created) {
+    if (this.findLegacyAssetRef(input.sourceRoot, input.relativePath, input.legacyId)) {
       throw new Error('Legacy asset reference already exists');
     }
-    return result.record;
+    return this.insertOrIgnoreLegacyAssetRef({ ...input, id: input.id ?? randomUUID() }).record;
   }
 
   public upsertLegacyAssetRef(input: LegacyAssetRefInput): LegacyAssetRefInsertResult {

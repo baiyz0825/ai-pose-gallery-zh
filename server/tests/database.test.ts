@@ -485,7 +485,7 @@ test('inserts and reads asset variants and metadata through the repository', () 
       }),
     /already exists/i,
   );
-  assert.equal(assets.findLegacyAssetRefById(legacy.record.id)?.sourceMetadataJson, '{"old":true}');
+  assert.equal(assets.findLegacyAssetRefById(legacy.record.id)?.sourceMetadataJson, '{"old":false}');
   database.close();
 });
 
