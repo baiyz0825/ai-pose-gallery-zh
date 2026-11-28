@@ -61,6 +61,53 @@ class WardrobeModelsTest(unittest.TestCase):
         self.assertEqual(item["tags"], ["黑色", "短款"])
         self.assertEqual(item["attributes"]["material"], None)
 
+    def test_allowed_values_are_immutable(self):
+        for allowed in (ALLOWED_CATEGORIES, ALLOWED_STATUSES, ALLOWED_SET_SLOTS):
+            with self.subTest(allowed=allowed):
+                with self.assertRaises(AttributeError):
+                    allowed.add("unexpected")
+                with self.assertRaises(AttributeError):
+                    allowed.remove(next(iter(allowed)))
+
+        self.assertEqual(
+            validate_item_payload({"name": "x", "category": "upper"})["category"],
+            "upper",
+        )
+        with self.assertRaisesRegex(ValueError, "category"):
+            validate_item_payload({"name": "x", "category": "unexpected"})
+
+    def test_attributes_accept_json_safe_manual_values(self):
+        attributes = {
+            "color": "black",
+            "score": 0.75,
+            "enabled": True,
+            "empty": None,
+            "nested": {"values": [1, False, None, "manual"]},
+        }
+        item = validate_item_payload(
+            {"name": "x", "category": "upper", "attributes": attributes}
+        )
+        self.assertEqual(item["attributes"], attributes)
+
+    def test_attributes_reject_non_json_safe_values(self):
+        invalid_values = (
+            object(),
+            {"black"},
+            b"black",
+            {1: "non-string key"},
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            {"nested": {"bad": {"set-value"}}},
+        )
+        for value in invalid_values:
+            with self.subTest(value=repr(value)), self.assertRaisesRegex(
+                ValueError, "attributes"
+            ):
+                validate_item_payload(
+                    {"name": "x", "category": "upper", "attributes": value}
+                )
+
     def test_item_rejects_invalid_category_and_status(self):
         with self.assertRaisesRegex(ValueError, "category"):
             validate_item_payload({"name": "x", "category": "unknown"})

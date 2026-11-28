@@ -6,40 +6,44 @@ only validates client data and returns a normalized copy of the payload.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
 
-ALLOWED_CATEGORIES = {
-    "upper",
-    "lower",
-    "onepiece",
-    "outerwear",
-    "underwear",
-    "socks",
-    "shoes",
-    "accessory",
-    "other",
-}
-ALLOWED_STATUSES = {"draft", "confirmed", "archived"}
-ALLOWED_SET_SLOTS = {
-    "head",
-    "upper",
-    "outerwear",
-    "lower",
-    "onepiece",
-    "underwear",
-    "socks",
-    "shoes",
-    "accessory",
-}
+ALLOWED_CATEGORIES = frozenset(
+    {
+        "upper",
+        "lower",
+        "onepiece",
+        "outerwear",
+        "underwear",
+        "socks",
+        "shoes",
+        "accessory",
+        "other",
+    }
+)
+ALLOWED_STATUSES = frozenset({"draft", "confirmed", "archived"})
+ALLOWED_SET_SLOTS = frozenset(
+    {
+        "head",
+        "upper",
+        "outerwear",
+        "lower",
+        "onepiece",
+        "underwear",
+        "socks",
+        "shoes",
+        "accessory",
+    }
+)
 
 # Descriptive aliases keep the contract convenient for callers that distinguish
 # item categories and set slots in their own type definitions.
 ALLOWED_ITEM_CATEGORIES = ALLOWED_CATEGORIES
 ALLOWED_ITEM_STATUSES = ALLOWED_STATUSES
-ALLOWED_STATUSES = ALLOWED_STATUSES
 ALLOWED_SLOTS = ALLOWED_SET_SLOTS
 
 _ITEM_FIELDS = {
@@ -93,11 +97,24 @@ def _validate_status(value: Any) -> str:
 
 
 def _validate_attributes(value: Any) -> Any:
-    # Attributes are intentionally opaque manual data in the first release.
-    # In particular, this function never calls an AI/model recognizer.
-    if value is not None and not isinstance(value, Mapping):
-        raise ValueError("attributes must be an object or null")
-    return deepcopy(value)
+    """Validate and copy a JSON-safe value supplied by a human."""
+
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("attributes must contain finite numbers")
+        return value
+    if isinstance(value, list):
+        return [_validate_attributes(item) for item in value]
+    if isinstance(value, dict):
+        normalized: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("attributes object keys must be strings")
+            normalized[key] = _validate_attributes(item)
+        return normalized
+    raise ValueError("attributes must contain only JSON-safe values")
 
 
 def normalize_tags(tags: Sequence[Any]) -> list[str]:
