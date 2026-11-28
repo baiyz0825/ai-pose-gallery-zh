@@ -5,10 +5,17 @@ import {
   createWardrobeItem,
   createWardrobeVersion,
   wardrobeAssetsQuery,
+  wardrobeItemQuery,
   wardrobeItemsQuery,
 } from '../src/api/wardrobe'
 
 const nativeFetch = globalThis.fetch
+
+test('uses the stable query keys for wardrobe items, item details, and assets', () => {
+  assert.deepEqual(wardrobeItemsQuery.queryKey, ['wardrobe', 'items'])
+  assert.deepEqual(wardrobeItemQuery('item-1').queryKey, ['wardrobe', 'item', 'item-1'])
+  assert.deepEqual(wardrobeAssetsQuery.queryKey, ['assets'])
+})
 
 afterEach(() => {
   globalThis.fetch = nativeFetch
