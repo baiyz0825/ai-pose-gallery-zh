@@ -285,6 +285,12 @@ export class AssetsRepository {
     return row ? toAssetRecord(row) : undefined;
   }
 
+  public updateMetadataStatus(id: string, metadataStatus: MetadataStatus): AssetRecord {
+    const result = this.database.prepare('UPDATE asset_objects SET metadata_status = ? WHERE id = ?').run(metadataStatus, id);
+    if (result.changes === 0) throw new Error(`Asset ${id} was not found`);
+    return this.findById(id) as AssetRecord;
+  }
+
   public createVariant(input: CreateAssetVariantInput): AssetVariantRecord {
     const id = input.id ?? randomUUID();
     const createdAt = input.createdAt ?? utcNow();
@@ -305,6 +311,22 @@ export class AssetsRepository {
   public findVariantById(id: string): AssetVariantRecord | undefined {
     const row = this.database.prepare('SELECT * FROM asset_variants WHERE id = ?').get(id) as AssetVariantRow | undefined;
     return row ? toVariantRecord(row) : undefined;
+  }
+
+  public upsertVariant(input: CreateAssetVariantInput): AssetVariantRecord {
+    const existing = this.findVariant(input.assetId, input.variantKind);
+    if (!existing) return this.createVariant(input);
+    assertLocator(input.objectKey, 'objectKey');
+    assertLocator(input.objectPath, 'objectPath');
+    assertSha256(input.objectSha256, 'objectSha256');
+    this.database
+      .prepare(
+        `UPDATE asset_variants
+            SET object_key = @objectKey, object_sha256 = @objectSha256, object_path = @objectPath
+          WHERE id = @id`,
+      )
+      .run({ id: existing.id, objectKey: input.objectKey, objectSha256: input.objectSha256, objectPath: input.objectPath });
+    return this.findVariantById(existing.id) as AssetVariantRecord;
   }
 
   public findVariant(assetId: string, variantKind: string): AssetVariantRecord | undefined {
@@ -346,6 +368,27 @@ export class AssetsRepository {
   public findMetadataById(id: string): AssetMetadataRecord | undefined {
     const row = this.database.prepare('SELECT * FROM asset_metadata WHERE id = ?').get(id) as AssetMetadataRow | undefined;
     return row ? toMetadataRecord(row) : undefined;
+  }
+
+  public upsertMetadata(input: CreateAssetMetadataInput): AssetMetadataRecord {
+    const existing = this.findMetadata(input.assetId, input.version);
+    if (!existing) return this.createMetadata(input);
+    assertJson(input.dataJson, 'dataJson');
+    assertOptionalUtc(input.confirmedAt, 'confirmedAt');
+    this.database
+      .prepare(
+        `UPDATE asset_metadata
+            SET data_json = @dataJson, source = @source, confirmation = @confirmation, confirmed_at = @confirmedAt
+          WHERE id = @id`,
+      )
+      .run({
+        id: existing.id,
+        dataJson: input.dataJson,
+        source: input.source,
+        confirmation: input.confirmation ?? null,
+        confirmedAt: input.confirmedAt ?? null,
+      });
+    return this.findMetadataById(existing.id) as AssetMetadataRecord;
   }
 
   public findMetadata(assetId: string, version: number): AssetMetadataRecord | undefined {
