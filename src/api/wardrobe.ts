@@ -3,7 +3,6 @@ import type {
   AssetsResponse,
   CreateWardrobeItemPayload,
   CreateWardrobeVersionPayload,
-  WardrobeAssetSummary,
   WardrobeItem,
   WardrobeItemResponse,
   WardrobeItemsResponse,

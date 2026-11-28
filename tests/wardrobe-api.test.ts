@@ -2,6 +2,8 @@ import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   archiveWardrobeItem,
+  createWardrobeItem,
+  createWardrobeVersion,
   wardrobeAssetsQuery,
   wardrobeItemsQuery,
 } from '../src/api/wardrobe'
@@ -34,6 +36,45 @@ test('throws the nested API error message', async () => {
     wardrobeItemsQuery.queryFn!({} as never),
     (error: unknown) => error instanceof Error && error.message === 'Wardrobe unavailable',
   )
+})
+
+test('creates items and versions with JSON POST requests', async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  globalThis.fetch = (async (input, init) => {
+    calls.push({ url: String(input), init })
+    return new Response(JSON.stringify({ data: { id: calls.length === 1 ? 'item-1' : 'item-1-v2' } }), { status: 201 })
+  }) as typeof fetch
+
+  const createPayload = {
+    slug: 'blue-shirt',
+    name: 'Blue shirt',
+    category: 'upper' as const,
+    tags: ['blue'],
+    assetId: 'asset-1',
+  }
+  const versionPayload = { name: 'Blue shirt v2', assetId: 'asset-2' }
+  assert.deepEqual(await createWardrobeItem(createPayload), { id: 'item-1' })
+  assert.deepEqual(await createWardrobeVersion('item-1', versionPayload), { id: 'item-1-v2' })
+
+  assert.deepEqual(calls.map(({ url, init }) => ({
+    url,
+    method: init?.method,
+    contentType: new Headers(init?.headers).get('content-type'),
+    body: init?.body,
+  })), [
+    {
+      url: '/api/wardrobe/items',
+      method: 'POST',
+      contentType: 'application/json',
+      body: JSON.stringify(createPayload),
+    },
+    {
+      url: '/api/wardrobe/items/item-1/versions',
+      method: 'POST',
+      contentType: 'application/json',
+      body: JSON.stringify(versionPayload),
+    },
+  ])
 })
 
 test('archives an item without parsing a 204 response body', async () => {
