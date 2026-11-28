@@ -85,7 +85,7 @@ const PROVIDER_LIST: ImageProviderId[] = ['gemini', 'gpt', 'qwen', 'doubao', 'pi
 
 function StudioPage() {
   const {
-    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverPixAiTask,
+    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverPixAiTask, recoverServerRenderTask,
     recipe,
     apiConfig,
     history,
@@ -142,6 +142,7 @@ function StudioPage() {
   const defaultPrompt = buildRecipePrompt(activeProvider === 'pixai' ? { ...recipe, extraImages: [] } : recipe, apiConfig.stylePreset, activeWorkflowImages)
   const prompt = customPrompt ?? defaultPrompt
   const [recoveryTaskId, setRecoveryTaskId] = useState('')
+  const [serverRecoveryTaskId, setServerRecoveryTaskId] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [extraUrlInput, setExtraUrlInput] = useState('')
   const [showUrlInput, setShowUrlInput] = useState(false)
@@ -1569,13 +1570,17 @@ function StudioPage() {
             </div>
           </Section>
           {activeTask && <Section title={t('待确认任务')} className="@lg/section:grid-cols-1">
-            <p className="break-all text-xs">{activeTask.task ? t('任务 {id}：刷新后查询原任务，不重复提交。', { id: activeTask.task.provider === 'pixai' ? activeTask.task.taskId : activeTask.task.promptId }) : t('提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。')}</p>
-            {!activeTask.task && activeTask.provider === 'pixai' && <div className="flex flex-wrap gap-2">
+            <p className="break-all text-xs">{activeTask.serverTask ? t('服务器任务 {id}：刷新后查询原任务，不重复提交。', { id: activeTask.serverTask.taskId }) : activeTask.task ? t('任务 {id}：刷新后查询原任务，不重复提交。', { id: activeTask.task.provider === 'pixai' ? activeTask.task.taskId : activeTask.task.promptId }) : t('提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。')}</p>
+            {!activeTask.task && !activeTask.serverTask && activeTask.provider === 'pixai' && <div className="flex flex-wrap gap-2">
               <Input aria-label={t('PixAI 任务编号')} placeholder={t('已确认的 PixAI 任务编号')} value={recoveryTaskId} onChange={(e) => setRecoveryTaskId(e.target.value)} />
               <Button disabled={isGenerating || !recoveryTaskId.trim()} onClick={() => void recoverPixAiTask(recoveryTaskId)}>{t('按编号恢复（只查询）')}</Button>
             </div>}
+            {!activeTask.task && !activeTask.serverTask && activeTask.renderPath !== 'direct' && activeTask.provider === 'comfyui' && <div className="flex flex-wrap gap-2">
+              <Input aria-label={t('服务器渲染任务编号')} placeholder={t('已确认的服务器任务编号')} value={serverRecoveryTaskId} onChange={(e) => setServerRecoveryTaskId(e.target.value)} />
+              <Button disabled={isGenerating || !serverRecoveryTaskId.trim()} onClick={() => void recoverServerRenderTask(serverRecoveryTaskId)}>{t('按编号恢复（只查询）')}</Button>
+            </div>}
             <div className="flex flex-wrap gap-2">
-              <Button disabled={isGenerating || !activeTask.task} onClick={() => void resumeGeneration()}>{t('恢复跟踪')}</Button>
+              <Button disabled={isGenerating || (!activeTask.task && !activeTask.serverTask)} onClick={() => void resumeGeneration()}>{t('恢复跟踪')}</Button>
               <Button variant="outline" disabled={!isGenerating} onClick={() => void stopTracking()}>{t('暂停跟踪（保留记录）')}</Button>
               <Button variant="outline" disabled={isGenerating} onClick={() => void abandonTask()}>{t('放弃记录（不取消服务器任务）')}</Button>
             </div>

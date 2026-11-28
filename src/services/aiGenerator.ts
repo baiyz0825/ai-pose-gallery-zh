@@ -1386,6 +1386,7 @@ async function generateWithComfyUi(params: {
   apiKey: string
   onProgress?: (p: GenerationProgress) => void
   onSubmitting?: (prepared?: PreparedComfyGeneration) => Promise<void>
+  onServerSubmit?: (prepared: PreparedComfyGeneration) => Promise<GenerationResult | undefined>
   onSubmitted?: (task: ComfyTaskHandle) => Promise<void>
   signal?: AbortSignal
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
@@ -1506,8 +1507,11 @@ async function generateWithComfyUi(params: {
 
   // /prompt is not idempotent: never retry an ambiguous submission.
   checkTrackingSignal(params.signal)
-  await params.onSubmitting?.({ workflow: JSON.parse(JSON.stringify(workflow)) })
+  const prepared = { workflow: JSON.parse(JSON.stringify(workflow)) as Record<string, unknown> }
+  await params.onSubmitting?.(prepared)
   checkTrackingSignal(params.signal)
+  const serverResult = await params.onServerSubmit?.(prepared)
+  if (serverResult) return serverResult
   const clientId = `pose_studio_${crypto.randomUUID()}`
   const submittedAt = Date.now()
   report({ stage: 'queue', message: '正在提交工作流…' })
@@ -1553,6 +1557,7 @@ export async function generateCharacterImage(params: {
   config: ApiConfig
   onProgress?: (p: GenerationProgress) => void
   onSubmitting?: (prepared?: PreparedComfyGeneration | PreparedPixAiGeneration) => Promise<void>
+  onServerSubmit?: (prepared: PreparedComfyGeneration) => Promise<GenerationResult | undefined>
   onSubmitted?: (task: ComfyTaskHandle | PixAiTaskHandle) => Promise<void>
   signal?: AbortSignal
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
@@ -1588,7 +1593,7 @@ export async function generateCharacterImage(params: {
   const baseUrl = (pCfg.baseUrl.trim() || PROVIDER_META[provider].defaultBaseUrl).replace(/\/+$/, '')
 
   if (provider === 'comfyui') {
-    return generateWithComfyUi({ recipe, prompt, config, baseUrl, apiKey, onProgress, onSubmitting: params.onSubmitting, onSubmitted: params.onSubmitted, signal: params.signal })
+    return generateWithComfyUi({ recipe, prompt, config, baseUrl, apiKey, onProgress, onSubmitting: params.onSubmitting, onServerSubmit: params.onServerSubmit, onSubmitted: params.onSubmitted, signal: params.signal })
   }
 
   // 判断当前请求是否需要转换为本地 Base64：

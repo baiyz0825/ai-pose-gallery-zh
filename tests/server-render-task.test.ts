@@ -1,0 +1,112 @@
+import { afterEach, test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  createServerRenderTask,
+  getServerRenderResult,
+  publicGenerationSnapshot,
+  renderTaskIdempotencyKey,
+  reconcileServerRenderTask,
+  ServerRenderApiUnavailableError,
+} from '../src/services/serverRenderTask'
+
+const nativeFetch = globalThis.fetch
+
+const snapshot = {
+  recipe: { portrait: { 原图: 'data:image/png;base64,portrait' }, costume: null, pose: null },
+  prompt: 'make a studio image',
+  settings: { activeProvider: 'comfyui', comfyuiParams: { workflowJson: '{"1":{}}' } },
+  models: { comfyui: { model: 'local', customModel: '' } },
+} as const
+const workflow = {
+  '1': { class_type: 'SaveImage', inputs: { filename_prefix: 'studio' } },
+}
+const view = {
+  task: {
+    id: 'server-task-1',
+    kind: 'render',
+    status: 'queued',
+    snapshot: {},
+    idempotencyKey: 'render-123',
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  job: null,
+  results: [],
+}
+
+afterEach(() => {
+  globalThis.fetch = nativeFetch
+})
+
+test('creates a stable idempotency key and removes secret fields from public snapshots', async () => {
+  const withSecrets = { ...snapshot, settings: { ...snapshot.settings, apiKey: 'never-send', nested: { token: 'also-never-send', keep: 'yes' } } }
+  const publicSnapshot = publicGenerationSnapshot(withSecrets)
+  assert.deepEqual(publicSnapshot, {
+    recipe: snapshot.recipe,
+    prompt: snapshot.prompt,
+    settings: { activeProvider: 'comfyui', comfyuiParams: { workflowJson: '{"1":{}}' }, nested: { keep: 'yes' } },
+    models: snapshot.models,
+  })
+  const first = await renderTaskIdempotencyKey(publicSnapshot, workflow)
+  const second = await renderTaskIdempotencyKey(publicSnapshot, workflow)
+  assert.equal(first, second)
+  assert.match(first, /^studio-render-[a-f0-9]{64}$/)
+})
+
+test('creates one server recipe and task with the stable key and no browser secret', async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  globalThis.fetch = (async (input, init) => {
+    calls.push({ url: String(input), init })
+    if (calls.length === 1) return new Response(JSON.stringify({ data: { id: 'recipe-1', name: 'studio', version: 1, recipe: {}, snapshot: {}, createdAt: 'now' } }), { status: 201 })
+    return new Response(JSON.stringify({ data: view }), { status: 202 })
+  }) as typeof fetch
+
+  const result = await createServerRenderTask({ name: 'studio', snapshot, workflow })
+  assert.deepEqual(result.taskView, view)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0]?.url, '/api/render/recipes')
+  assert.equal(calls[1]?.url, '/api/render/tasks')
+  const taskHeaders = new Headers(calls[1]?.init?.headers)
+  assert.equal(taskHeaders.get('idempotency-key'), result.idempotencyKey)
+  assert.equal(String(calls[0]?.init?.body).includes('never-send'), false)
+  assert.equal(String(calls[1]?.init?.body).includes('apiKey'), false)
+})
+
+test('reconciles an existing task and maps a successful asset to the gallery URL', async () => {
+  const success = { ...view, task: { ...view.task, status: 'succeeded' }, results: [{ id: 'result-1', taskId: 'server-task-1', comfyJobId: null, assetId: 'asset-1', outputKey: 'output.png', idempotencyKey: 'result-1', status: 'succeeded', snapshot: {}, createdAt: 'now' }] }
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  globalThis.fetch = (async (input, init) => {
+    calls.push({ url: String(input), init })
+    return new Response(JSON.stringify({ data: success }), { status: 200 })
+  }) as typeof fetch
+
+  const reconciled = await reconcileServerRenderTask('server-task-1', 'prompt-1', 'client-1')
+  assert.deepEqual(reconciled, success)
+  assert.equal(calls[0]?.url, '/api/render/tasks/server-task-1/reconcile')
+  assert.equal(calls[0]?.init?.method, 'POST')
+  assert.equal(calls[0]?.init?.body, JSON.stringify({ promptId: 'prompt-1', clientId: 'client-1' }))
+  assert.deepEqual(getServerRenderResult(success), {
+    imageUrl: '/api/assets/asset-1/content',
+    modelUsed: 'ComfyUI 工作流',
+    providerUsed: 'comfyui',
+  })
+})
+
+test('classifies an unavailable business API so Studio can fall back to direct ComfyUI', async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: { code: 'RENDER_UNAVAILABLE', message: 'unavailable' } }), { status: 503 })) as typeof fetch
+  await assert.rejects(
+    createServerRenderTask({ name: 'studio', snapshot, workflow }),
+    (error: unknown) => error instanceof ServerRenderApiUnavailableError,
+  )
+})
+
+test('does not retry task creation after an ambiguous network failure', async () => {
+  let calls = 0
+  globalThis.fetch = (async () => {
+    calls += 1
+    if (calls === 1) return new Response(JSON.stringify({ data: { id: 'recipe-1', name: 'studio', version: 1, recipe: {}, snapshot: {}, createdAt: 'now' } }), { status: 201 })
+    throw new TypeError('network lost after request')
+  }) as typeof fetch
+
+  await assert.rejects(createServerRenderTask({ name: 'studio', snapshot, workflow }), /unknown/i)
+  assert.equal(calls, 2)
+})

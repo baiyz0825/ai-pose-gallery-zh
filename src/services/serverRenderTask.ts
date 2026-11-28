@@ -1,0 +1,188 @@
+import {
+  attachRenderPrompt,
+  createRenderRecipe,
+  createRenderTask,
+  getRenderTask,
+  reconcileRenderTask,
+  RenderApiError,
+} from '@/api/render'
+import type { RenderJsonObject, RenderJsonValue, RenderTaskView } from '@/types/render'
+import type { GenerationSnapshot } from '@/types/gallery'
+
+export interface ServerRenderTaskHandle {
+  provider: 'comfyui'
+  taskId: string
+  recipeId: string
+  idempotencyKey: string
+  submittedAt: number
+}
+
+export interface ServerRenderResult {
+  imageUrl: string
+  modelUsed: string
+  providerUsed: 'comfyui'
+}
+
+export interface CreateServerRenderTaskParams {
+  name: string
+  snapshot: unknown
+  workflow: Record<string, unknown>
+}
+
+export class ServerRenderApiUnavailableError extends Error {
+  constructor(message = 'Render API is unavailable') {
+    super(message)
+    this.name = 'ServerRenderApiUnavailableError'
+  }
+}
+
+export class ServerRenderTaskUnknownError extends Error {
+  constructor(message = 'Render task submission status is unknown') {
+    super(message)
+    this.name = 'ServerRenderTaskUnknownError'
+  }
+}
+
+export interface CreatedServerRenderTask {
+  handle: ServerRenderTaskHandle
+  taskView: RenderTaskView
+  idempotencyKey: string
+}
+
+const SECRET_FIELD = /(?:api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|secret|token)/i
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function publicValue(value: unknown): RenderJsonValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (Array.isArray(value)) return value.map(publicValue)
+  if (isRecord(value)) {
+    return Object.fromEntries(Object.entries(value)
+      .filter(([key]) => !SECRET_FIELD.test(key))
+      .map(([key, child]) => [key, publicValue(child)]))
+  }
+  return String(value)
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  return `{${Object.keys(value as Record<string, unknown>).sort().map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(',')}}`
+}
+
+async function digest(value: string): Promise<string> {
+  if (globalThis.crypto?.subtle) {
+    const bytes = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+    return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  }
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index += 1) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619)
+  return Array.from({ length: 8 }, (_, index) => (hash + index * 2654435761 >>> 0).toString(16).padStart(8, '0')).join('')
+}
+
+export function publicGenerationSnapshot(snapshot: unknown): RenderJsonValue {
+  return publicValue(snapshot)
+}
+
+export async function renderTaskIdempotencyKey(snapshot: unknown, workflow: unknown): Promise<string> {
+  return `studio-render-${await digest(stableJson({ snapshot: publicGenerationSnapshot(snapshot), workflow: publicGenerationSnapshot(workflow) }))}`
+}
+
+function taskViewOrThrow(view: RenderTaskView | undefined, operation: string): RenderTaskView {
+  if (!view) throw new Error(`${operation} returned no task`)
+  return view
+}
+
+export async function createServerRenderTask(params: CreateServerRenderTaskParams): Promise<CreatedServerRenderTask> {
+  const snapshot = publicGenerationSnapshot(params.snapshot)
+  const workflow = publicGenerationSnapshot(params.workflow) as RenderJsonObject
+  const idempotencyKey = await renderTaskIdempotencyKey(snapshot, workflow)
+  let recipe
+  try {
+    recipe = await createRenderRecipe({ name: params.name, version: 1, recipe: snapshot })
+  } catch (error) {
+    if (isRenderApiUnavailable(error) || !(error instanceof RenderApiError)) throw new ServerRenderApiUnavailableError('Render API is unavailable')
+    throw error
+  }
+  if (!recipe) throw new ServerRenderApiUnavailableError('Render recipe was not created')
+  let taskView: RenderTaskView | undefined
+  try {
+    taskView = await createRenderTask({ recipeId: recipe.id, workflow, inputs: snapshot }, idempotencyKey)
+  } catch (error) {
+    throw new ServerRenderTaskUnknownError('Render task submission status is unknown')
+  }
+  taskView = taskViewOrThrow(taskView, 'Render task creation')
+  return {
+    idempotencyKey,
+    taskView,
+    handle: {
+      provider: 'comfyui',
+      taskId: taskView.task.id,
+      recipeId: recipe.id,
+      idempotencyKey,
+      submittedAt: Date.now(),
+    },
+  }
+}
+
+export async function queryServerRenderTask(taskId: string): Promise<RenderTaskView> {
+  return taskViewOrThrow(await getRenderTask(taskId), 'Render task query')
+}
+
+export async function reconcileServerRenderTask(taskId: string, promptId?: string, clientId?: string): Promise<RenderTaskView> {
+  const view = promptId ? await attachRenderPrompt(taskId, promptId, clientId) : await reconcileRenderTask(taskId)
+  return taskViewOrThrow(view, 'Render task reconciliation')
+}
+
+export async function waitForServerRenderTask(
+  taskId: string,
+  options: { signal?: AbortSignal; onProgress?: (view: RenderTaskView) => void; intervalMs?: number } = {},
+): Promise<ServerRenderResult> {
+  while (true) {
+    options.signal?.throwIfAborted()
+    const view = await queryServerRenderTask(taskId)
+    options.onProgress?.(view)
+    const result = getServerRenderResult(view)
+    if (result) return result
+    if (isRenderTaskTerminal(view)) throw new Error(renderTaskError(view) || '服务器渲染任务未产生结果')
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, options.intervalMs ?? 1500)
+      const abort = () => { clearTimeout(timer); reject(new DOMException('已停止跟踪，后台任务继续执行', 'AbortError')) }
+      options.signal?.addEventListener('abort', abort, { once: true })
+      if (options.signal?.aborted) abort()
+    })
+  }
+}
+
+export function getServerRenderResult(view: RenderTaskView): ServerRenderResult | undefined {
+  const result = view.results.find((item) => item.status === 'succeeded' && item.assetId)
+  if (!result?.assetId) return undefined
+  return {
+    imageUrl: `/api/assets/${encodeURIComponent(result.assetId)}/content`,
+    modelUsed: 'ComfyUI 工作流',
+    providerUsed: 'comfyui',
+  }
+}
+
+export function isRenderApiUnavailable(error: unknown): boolean {
+  return error instanceof ServerRenderApiUnavailableError
+    || (error instanceof Error && 'status' in error && [404, 503].includes((error as RenderApiError).status))
+}
+
+export function isRenderTaskTerminal(view: RenderTaskView): boolean {
+  return ['succeeded', 'completed', 'failed', 'cancelled'].includes(view.task.status)
+}
+
+export function renderTaskError(view: RenderTaskView): string | undefined {
+  if (view.error) return view.error
+  if (view.task.status === 'failed') return '服务器渲染任务失败'
+  if (view.task.status === 'cancelled') return '服务器渲染任务已取消'
+  return undefined
+}
+
+export function generationSnapshotForRender(snapshot: GenerationSnapshot): RenderJsonValue {
+  return publicGenerationSnapshot(snapshot)
+}

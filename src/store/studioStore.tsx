@@ -30,6 +30,13 @@ import {
   PROVIDER_META,
   stitchRecipeCanvas,
 } from '@/services/aiGenerator'
+import {
+  createServerRenderTask,
+  isRenderApiUnavailable,
+  reconcileServerRenderTask,
+  waitForServerRenderTask,
+  type ServerRenderTaskHandle,
+} from '@/services/serverRenderTask'
 import type {
   ApiConfig,
   ComfyUiParams,
@@ -65,6 +72,7 @@ interface StudioContextValue {
   stopTracking: () => Promise<void>
   abandonTask: () => Promise<void>
   recoverPixAiTask: (taskId: string) => Promise<void>
+  recoverServerRenderTask: (taskId: string) => Promise<void>
   recipe: RecipeState
   apiConfig: ApiConfig
   history: GenerationHistoryItem[]
@@ -498,7 +506,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const imageUrl = await durableImage(result.imageUrl)
     signal.throwIfAborted()
     setPreviewUrl(imageUrl)
-    const id = taskHistoryId(record.task)
+    const id = taskHistoryId(record.task, record.serverTask)
     await persistHistory((current) => {
       signal.throwIfAborted()
       return [{ id, createdAt: Date.now(), imageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot }, ...current.filter((x) => x.id !== id)].slice(0, 30)
@@ -509,7 +517,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
   const resumeGeneration = async () => {
     const record = activeTaskRef.current
-    if (!record?.task || isGeneratingRef.current) return
+    if (!record || (!record.task && !record.serverTask) || isGeneratingRef.current) return
     isGeneratingRef.current = true
     setIsGenerating(true)
     setGenerationError('')
@@ -517,13 +525,21 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     trackingRef.current = controller
     try {
       await saveActive({ ...record, paused: false })
-      const result = record.task.provider === 'pixai'
-        ? await resumePixAiTask({ task: record.task, apiKey: apiConfig.providers.pixai.apiKey, onProgress: setGenerationProgress, signal: controller.signal })
-        : await resumeComfyTask({ task: record.task, apiKey: apiConfig.providers.comfyui.apiKey, timeoutSec: apiConfig.comfyuiParams.timeoutSec, onProgress: setGenerationProgress, signal: controller.signal })
+      const result = record.serverTask
+        ? await (async () => {
+          await reconcileServerRenderTask(record.serverTask!.taskId)
+          return waitForServerRenderTask(record.serverTask!.taskId, {
+            signal: controller.signal,
+            onProgress: (view) => setGenerationProgress({ stage: view.task.status === 'running' ? 'running' : 'queue', message: view.task.status === 'running' ? '服务器正在生成角色图…' : '服务器任务排队中…' }),
+          })
+        })()
+        : record.task!.provider === 'pixai'
+          ? await resumePixAiTask({ task: record.task, apiKey: apiConfig.providers.pixai.apiKey, onProgress: setGenerationProgress, signal: controller.signal })
+          : await resumeComfyTask({ task: record.task, apiKey: apiConfig.providers.comfyui.apiKey, timeoutSec: apiConfig.comfyuiParams.timeoutSec, onProgress: setGenerationProgress, signal: controller.signal })
       controller.signal.throwIfAborted()
       await completeGeneration(result, record, controller.signal)
     } catch (e) {
-      if (e instanceof PixAiRejectedError || e instanceof PixAiTerminalError || e instanceof ComfySubmissionRejectedError || (e instanceof ComfyTaskError && e.reason === 'failed')) { try { await saveActive(null) } catch { toast.error(t('任务记录清除失败')) } }
+      if (e instanceof PixAiRejectedError || e instanceof PixAiTerminalError || e instanceof ComfySubmissionRejectedError || (e instanceof ComfyTaskError && e.reason === 'failed') || (record.serverTask && e instanceof Error && /服务器渲染任务/.test(e.message))) { try { await saveActive(null) } catch { toast.error(t('任务记录清除失败')) } }
       if (!controller.signal.aborted) setGenerationError(e instanceof Error ? e.message : t('无法确认任务状态，记录已保留'))
     }
     finally { isGeneratingRef.current = false; setIsGenerating(false) }
@@ -543,10 +559,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
   const recoverPixAiTask = async (taskId: string) => {
     const record = activeTaskRef.current
-    if (!record || record.task || record.provider !== 'pixai' || isGeneratingRef.current) return
+    if (!record || record.task || record.serverTask || record.provider !== 'pixai' || isGeneratingRef.current) return
     if (!/^[a-zA-Z0-9_-]+$/.test(taskId.trim())) { toast.error(t('任务编号格式无效')); return }
     try {
       await saveActive({ ...record, unknown: false, task: { provider: 'pixai', taskId: taskId.trim(), baseUrl: record.baseUrl || PROVIDER_META.pixai.defaultBaseUrl, model: record.snapshot?.models.pixai?.model || PIXAI_MODEL, submittedAt: Date.now(), useProxy: true } })
+      await resumeGeneration()
+    } catch { toast.error(t('恢复记录保存失败')) }
+  }
+  const recoverServerRenderTask = async (taskId: string) => {
+    const record = activeTaskRef.current
+    if (!record || record.task || record.serverTask || record.renderPath === 'direct' || record.provider !== 'comfyui' || isGeneratingRef.current) return
+    if (!/^[a-zA-Z0-9_-]+$/.test(taskId.trim())) { toast.error(t('任务编号格式无效')); return }
+    try {
+      const handle: ServerRenderTaskHandle = { provider: 'comfyui', taskId: taskId.trim(), recipeId: '', idempotencyKey: 'manual-attach', submittedAt: Date.now() }
+      await saveActive({ ...record, unknown: false, serverTask: handle })
       await resumeGeneration()
     } catch { toast.error(t('恢复记录保存失败')) }
   }
@@ -555,7 +581,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!idbHydrated) return
     const resume = () => {
-      if (document.visibilityState === 'visible' && activeTaskRef.current?.task && !activeTaskRef.current.paused && !isGeneratingRef.current) resumeOnActivation()
+      if (document.visibilityState === 'visible' && activeTaskRef.current && (activeTaskRef.current.task || activeTaskRef.current.serverTask) && !activeTaskRef.current.paused && !isGeneratingRef.current) resumeOnActivation()
     }
     resume()
     window.addEventListener('online', resume)
@@ -591,8 +617,30 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           await saveActive({ ...record, unknown: true })
           controller.signal.throwIfAborted()
         },
+        onServerSubmit: async (prepared) => {
+          if (configSnapshot.activeProvider !== 'comfyui' || !record.snapshot) return undefined
+          setGenerationProgress({ stage: 'queue', message: '正在提交服务器渲染任务…' })
+          let created
+          try {
+            created = await createServerRenderTask({ name: record.summary, snapshot: record.snapshot, workflow: prepared.workflow })
+          } catch (error) {
+            if (isRenderApiUnavailable(error)) {
+              setGenerationProgress({ stage: 'check', message: '业务渲染服务暂不可用，已切换本地 ComfyUI' })
+              record = { ...record, renderPath: 'direct' }
+              await saveActive(record)
+              return undefined
+            }
+            throw error
+          }
+          record = { ...record, task: undefined, serverTask: created.handle, renderPath: 'server', unknown: created.taskView.outcome === 'unknown_submission', paused: controller.signal.aborted }
+          await saveActive(record)
+          return waitForServerRenderTask(created.handle.taskId, {
+            signal: controller.signal,
+            onProgress: (view) => setGenerationProgress({ stage: view.task.status === 'running' ? 'running' : 'queue', message: view.task.status === 'running' ? '服务器正在生成角色图…' : '服务器任务排队中…' }),
+          })
+        },
         onSubmitted: async (task) => {
-          record = { ...record, task, unknown: false, paused: controller.signal.aborted }
+          record = { ...record, task, serverTask: undefined, renderPath: 'direct', unknown: false, paused: controller.signal.aborted }
           activeTaskRef.current = record
           setActiveTask(record)
           await saveActive(record)
@@ -616,7 +664,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       value={{
         comfyConnection, checkComfyConnection, setComfyConnectionVisible,
         hydrated: idbHydrated,
-        activeTask, resumeGeneration, stopTracking, abandonTask, recoverPixAiTask,
+        activeTask, resumeGeneration, stopTracking, abandonTask, recoverPixAiTask, recoverServerRenderTask,
         recipe,
         apiConfig,
         history,
