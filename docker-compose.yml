@@ -1,0 +1,30 @@
+services:
+  business:
+    build:
+      context: ./server
+    expose:
+      - "8787"
+    volumes:
+      - business-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  ui:
+    build:
+      context: .
+      args:
+        VITE_COMFYUI_BASE_URL: /comfy
+    ports:
+      - "80:80"
+    environment:
+      BUSINESS_API_URL: http://business:8787
+      COMFYUI_URL: ${COMFYUI_URL:-http://host.docker.internal:8000}
+    depends_on:
+      business:
+        condition: service_healthy
+
+volumes:
+  business-data:
