@@ -257,6 +257,18 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
     name: 'wardrobe_item_status',
     sql: "ALTER TABLE wardrobe_items ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived'))",
   },
+  {
+    version: 4,
+    name: 'render_task_idempotency',
+    sql: `
+ALTER TABLE tasks ADD COLUMN idempotency_key TEXT;
+CREATE UNIQUE INDEX idx_tasks_idempotency_key ON tasks(idempotency_key) WHERE idempotency_key IS NOT NULL;
+ALTER TABLE results ADD COLUMN output_key TEXT;
+ALTER TABLE results ADD COLUMN idempotency_key TEXT;
+CREATE UNIQUE INDEX idx_results_task_output_key ON results(task_id, output_key) WHERE output_key IS NOT NULL;
+CREATE UNIQUE INDEX idx_results_idempotency_key ON results(idempotency_key) WHERE idempotency_key IS NOT NULL;
+    `,
+  },
 ];
 
 export function findSchemaMigration(version: number, name?: string): SchemaMigrationDefinition {

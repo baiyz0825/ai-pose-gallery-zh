@@ -57,6 +57,7 @@ test('upgrades a fa0509a version 1 database with the version 2 hardening migrati
         { version: 1, name: 'initial_business_schema' },
         { version: 2, name: 'harden_business_schema' },
         { version: 3, name: 'wardrobe_item_status' },
+        { version: 4, name: 'render_task_idempotency' },
       ],
     );
     const variantColumns = database.prepare('PRAGMA table_info(asset_variants)').all() as Array<{
@@ -99,6 +100,7 @@ test('upgrades an existing version 2 database with the version 3 wardrobe status
       { version: 1, name: 'initial_business_schema' },
       { version: 2, name: 'harden_business_schema' },
       { version: 3, name: 'wardrobe_item_status' },
+      { version: 4, name: 'render_task_idempotency' },
     ]);
     const statusColumn = (database.prepare('PRAGMA table_info(wardrobe_items)').all() as Array<{ name: string; notnull: number }>).
       find((column) => column.name === 'status');
@@ -110,6 +112,44 @@ test('upgrades an existing version 2 database with the version 3 wardrobe status
     assert.deepEqual(wardrobe.listItems(), []);
     assert.equal(wardrobe.listItems(true)[0]?.status, 'archived');
     database.close();
+  } finally {
+    temp.close();
+  }
+});
+
+test('upgrades version 3 databases with nullable task idempotency and keeps migration restart-idempotent', () => {
+  const temp = createTempDatabase();
+  try {
+    seedVersion2Database(temp.file);
+    const seeded = new BetterSqlite3(temp.file);
+    seeded.prepare("ALTER TABLE wardrobe_items ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived'))").run();
+    seeded.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(3, 'wardrobe_item_status', '2026-01-01T00:00:02.000Z');
+    seeded.close();
+
+    const database = createDatabase(temp.file);
+    const columns = database.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string; notnull: number }>;
+    assert.equal(columns.find((column) => column.name === 'idempotency_key')?.notnull, 0);
+    assert.deepEqual(new MigrationsRepository(database).list(), [
+      { version: 1, name: 'initial_business_schema' },
+      { version: 2, name: 'harden_business_schema' },
+      { version: 3, name: 'wardrobe_item_status' },
+      { version: 4, name: 'render_task_idempotency' },
+    ]);
+    database.prepare('INSERT INTO tasks (id, kind, status, snapshot_json, idempotency_key) VALUES (?, ?, ?, ?, ?)').run(
+      'task-v4', 'render', 'pending', '{}', 'same-request',
+    );
+    assert.throws(
+      () => database.prepare('INSERT INTO tasks (id, kind, status, snapshot_json, idempotency_key) VALUES (?, ?, ?, ?, ?)').run(
+        'task-v4-duplicate', 'render', 'pending', '{}', 'same-request',
+      ),
+      /unique/i,
+    );
+    database.close();
+
+    const restarted = createDatabase(temp.file);
+    assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count, 4);
+    assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM tasks').get() as { count: number }).count, 1);
+    restarted.close();
   } finally {
     temp.close();
   }
@@ -274,7 +314,7 @@ test('creates the complete schema on first open and preserves it after restart',
     const second = createDatabase(temp.file);
     assert.equal(
       (second.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-      3,
+      4,
     );
     second.close();
   } finally {
@@ -306,7 +346,7 @@ test('supports an in-memory database without requiring WAL mode', () => {
   assert.equal(database.pragma('busy_timeout', { simple: true }), 5000);
   assert.equal(
     (database.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-    3,
+    4,
   );
   database.close();
 });
@@ -320,12 +360,14 @@ test('applies schema versions idempotently', () => {
       { version: 1, name: 'initial_business_schema' },
       { version: 2, name: 'harden_business_schema' },
       { version: 3, name: 'wardrobe_item_status' },
+      { version: 4, name: 'render_task_idempotency' },
     ]);
     migrations.apply(1, 'initial_business_schema');
     assert.deepEqual(migrations.list(), [
       { version: 1, name: 'initial_business_schema' },
       { version: 2, name: 'harden_business_schema' },
       { version: 3, name: 'wardrobe_item_status' },
+      { version: 4, name: 'render_task_idempotency' },
     ]);
     assert.throws(() => migrations.apply(1, 'different_name'), /different name/i);
     database.close();
