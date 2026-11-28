@@ -173,6 +173,12 @@ function assertLocator(value: string, fieldName: string): void {
   }
 }
 
+function assertStorageKey(value: string): void {
+  if (!value.trim() || /^(?:[A-Za-z]:[\\/]|[\\/])/.test(value) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) {
+    throw new Error('storageKey must be a safe relative locator');
+  }
+}
+
 function assertOptionalUtc(value: string | null | undefined, fieldName: string): void {
   if (value !== null && value !== undefined) {
     assertUtcIso(value, fieldName);
@@ -241,6 +247,7 @@ export class AssetsRepository {
     const id = randomUUID();
     const createdAt = input.createdAt ?? utcNow();
     assertSha256(input.sha256, 'sha256');
+    assertStorageKey(input.storageKey);
     assertUtcIso(createdAt, 'createdAt');
     this.database
       .prepare(

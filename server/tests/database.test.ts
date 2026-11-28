@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import BetterSqlite3 from 'better-sqlite3';
 import { createDatabase } from '../src/db/database.js';
 import { AssetsRepository } from '../src/db/repositories/assetsRepository.js';
 import { MigrationsRepository } from '../src/db/repositories/migrationsRepository.js';
@@ -22,6 +23,183 @@ function createTempDatabase(): TempDatabase {
     close: () => fs.rmSync(directory, { recursive: true, force: true }),
   };
 }
+
+function seedFa0509aDatabase(file: string): void {
+  const database = new BetterSqlite3(file);
+  database.exec(fs.readFileSync(new URL('../src/db/schema.sql', import.meta.url), 'utf8'));
+  database
+    .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(1, 'initial_business_schema', '2026-01-01T00:00:00.000Z');
+  database.close();
+}
+
+test('upgrades a fa0509a version 1 database with the version 2 hardening migration', () => {
+  const temp = createTempDatabase();
+  try {
+    seedFa0509aDatabase(temp.file);
+    const database = createDatabase(temp.file);
+    assert.deepEqual(
+      new MigrationsRepository(database).list(),
+      [
+        { version: 1, name: 'initial_business_schema' },
+        { version: 2, name: 'harden_business_schema' },
+      ],
+    );
+    const variantColumns = database.prepare('PRAGMA table_info(asset_variants)').all() as Array<{
+      name: string;
+      notnull: number;
+    }>;
+    assert.equal(variantColumns.find((column) => column.name === 'object_key')?.notnull, 1);
+    const asset = database
+      .prepare(
+        `INSERT INTO asset_objects
+          (id, kind, source, sha256, mime, extension, byte_size, storage_key, metadata_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id`,
+      )
+      .get('upgrade-asset', 'reference', 'test', 'a'.repeat(64), 'image/png', 'png', 1, 'assets/a.png', 'pending') as { id: string };
+    assert.throws(
+      () =>
+        database
+          .prepare(
+            `INSERT INTO asset_variants
+              (id, asset_id, variant_kind, object_key, object_sha256, object_path)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run('upgrade-variant', asset.id, 'original', null, null, null),
+      /constraint|NOT NULL/i,
+    );
+    database.close();
+  } finally {
+    temp.close();
+  }
+});
+
+test('executes migration SQL before recording a migration', () => {
+  const database = createDatabase(':memory:');
+  const migrations = new MigrationsRepository(database);
+  migrations.apply({ version: 99, name: 'test_sql_migration', sql: 'CREATE TABLE migration_sql_was_executed (id INTEGER)' });
+  assert.equal(
+    (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'migration_sql_was_executed'").get() as
+      | { name: string }
+      | undefined)?.name,
+    'migration_sql_was_executed',
+  );
+  assert.equal(
+    (database.prepare('SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 99').get() as { count: number }).count,
+    1,
+  );
+  database.close();
+});
+
+test('rejects invalid asset hashes and unsafe storage keys at the database boundary', () => {
+  const database = createDatabase(':memory:');
+  const insert = database.prepare(
+    `INSERT INTO asset_objects
+      (id, kind, source, sha256, mime, extension, byte_size, storage_key, metadata_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  assert.throws(() => insert.run('bad-hash', 'reference', 'test', 'not-a-sha256', 'image/png', 'png', 1, 'assets/a.png', 'pending'), /constraint/i);
+  for (const [id, storageKey] of [
+    ['empty-key', ''],
+    ['absolute-key', '/tmp/a.png'],
+    ['traversal-key', '../a.png'],
+    ['nested-traversal-key', 'assets/../a.png'],
+    ['windows-absolute-key', 'C:\\tmp\\a.png'],
+    ['windows-traversal-key', 'assets\\..\\a.png'],
+  ]) {
+    assert.throws(
+      () => insert.run(id, 'reference', 'test', id.padEnd(64, 'a'), 'image/png', 'png', 1, storageKey, 'pending'),
+      /constraint/i,
+    );
+  }
+  database.close();
+});
+
+test('updates retryable migration entries and legacy references on upsert', () => {
+  const database = createDatabase(':memory:');
+  const assets = new AssetsRepository(database);
+  const asset = assets.create({
+    kind: 'reference',
+    source: 'legacy',
+    sha256: '9'.repeat(64),
+    mime: 'image/png',
+    extension: 'png',
+    byteSize: 1,
+    storageKey: 'assets/retry.png',
+    metadataStatus: 'pending',
+  });
+  const migrations = new MigrationsRepository(database);
+  const batch = migrations.createBatch({ sourceRoot: '/legacy', status: 'running' });
+  const retryBatch = migrations.createBatch({ sourceRoot: '/legacy', status: 'running' });
+  const firstEntry = migrations.upsertEntry(batch.id, {
+    relativePath: 'coat.png',
+    status: 'failed',
+    errorMessage: 'decode failed',
+    sourceMetadataJson: '{"attempt":1}',
+  });
+  const secondEntry = migrations.upsertEntry(batch.id, {
+    relativePath: 'coat.png',
+    status: 'imported',
+    assetId: asset.id,
+    errorMessage: null,
+    sourceMetadataJson: '{"attempt":2}',
+  });
+  assert.equal(firstEntry.created, true);
+  assert.equal(secondEntry.created, false);
+  assert.equal(secondEntry.record.id, firstEntry.record.id);
+  assert.deepEqual(
+    {
+      status: secondEntry.record.status,
+      assetId: secondEntry.record.assetId,
+      errorMessage: secondEntry.record.errorMessage,
+      sourceMetadataJson: secondEntry.record.sourceMetadataJson,
+    },
+    { status: 'imported', assetId: asset.id, errorMessage: null, sourceMetadataJson: '{"attempt":2}' },
+  );
+
+  const firstRef = migrations.upsertLegacyAssetRef({
+    sourceRoot: '/legacy',
+    relativePath: 'coat.png',
+    legacyId: 'coat-1',
+    importBatchId: batch.id,
+    sourceMetadataJson: '{"attempt":1}',
+  });
+  const secondRef = migrations.upsertLegacyAssetRef({
+    sourceRoot: '/legacy',
+    relativePath: 'coat.png',
+    legacyId: 'coat-1',
+    assetId: asset.id,
+    importBatchId: retryBatch.id,
+    sourceMetadataJson: '{"attempt":2}',
+  });
+  assert.equal(firstRef.created, true);
+  assert.equal(secondRef.created, false);
+  assert.deepEqual(
+    {
+      assetId: secondRef.record.assetId,
+      importBatchId: secondRef.record.importBatchId,
+      sourceMetadataJson: secondRef.record.sourceMetadataJson,
+    },
+    { assetId: asset.id, importBatchId: retryBatch.id, sourceMetadataJson: '{"attempt":2}' },
+  );
+  database.close();
+});
+
+test('finishes a migration batch with status, timestamp, and counts', () => {
+  const database = createDatabase(':memory:');
+  const migrations = new MigrationsRepository(database);
+  const batch = migrations.createBatch({ sourceRoot: '/legacy', status: 'running' });
+  const finished = migrations.finishBatch(batch.id, {
+    status: 'completed',
+    finishedAt: '2026-01-01T00:01:00.000Z',
+    counts: { total: 2, imported: 1, failed: 1 },
+  });
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.finishedAt, '2026-01-01T00:01:00.000Z');
+  assert.deepEqual(finished.counts, { total: 2, imported: 1, failed: 1 });
+  database.close();
+});
 
 test('creates the complete schema on first open and preserves it after restart', () => {
   const temp = createTempDatabase();
@@ -56,7 +234,7 @@ test('creates the complete schema on first open and preserves it after restart',
     const second = createDatabase(temp.file);
     assert.equal(
       (second.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-      1,
+      2,
     );
     second.close();
   } finally {
@@ -88,7 +266,7 @@ test('supports an in-memory database without requiring WAL mode', () => {
   assert.equal(database.pragma('busy_timeout', { simple: true }), 5000);
   assert.equal(
     (database.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-    1,
+    2,
   );
   database.close();
 });
@@ -98,9 +276,15 @@ test('applies schema versions idempotently', () => {
   try {
     const database = createDatabase(temp.file);
     const migrations = new MigrationsRepository(database);
-    assert.deepEqual(migrations.list(), [{ version: 1, name: 'initial_business_schema' }]);
+    assert.deepEqual(migrations.list(), [
+      { version: 1, name: 'initial_business_schema' },
+      { version: 2, name: 'harden_business_schema' },
+    ]);
     migrations.apply(1, 'initial_business_schema');
-    assert.deepEqual(migrations.list(), [{ version: 1, name: 'initial_business_schema' }]);
+    assert.deepEqual(migrations.list(), [
+      { version: 1, name: 'initial_business_schema' },
+      { version: 2, name: 'harden_business_schema' },
+    ]);
     assert.throws(() => migrations.apply(1, 'different_name'), /different name/i);
     database.close();
   } finally {
@@ -411,7 +595,8 @@ test('returns existing records for repeated legacy references and migration entr
   });
   assert.equal(firstLegacy.created, true);
   assert.equal(secondLegacy.created, false);
-  assert.deepEqual(secondLegacy.record, firstLegacy.record);
+  assert.equal(secondLegacy.record.id, firstLegacy.record.id);
+  assert.equal(secondLegacy.record.sourceMetadataJson, '{"legacy":false}');
 
   const firstEntry = migrations.insertOrIgnoreEntry(batch.id, {
     relativePath: 'coat.png',
@@ -423,7 +608,8 @@ test('returns existing records for repeated legacy references and migration entr
   });
   assert.equal(firstEntry.created, true);
   assert.equal(secondEntry.created, false);
-  assert.deepEqual(secondEntry.record, firstEntry.record);
+  assert.equal(secondEntry.record.id, firstEntry.record.id);
+  assert.equal(secondEntry.record.status, 'failed');
   const secondBatch = migrations.createBatch({ sourceRoot: '/rerun', status: 'running' });
   assert.notEqual(secondBatch.id, batch.id);
   database.close();

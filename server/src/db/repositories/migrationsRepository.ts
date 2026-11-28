@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { SqliteDatabase } from '../database.js';
 import { assertUtcIso, utcNow } from '../database.js';
+import {
+  applySchemaMigration,
+  findSchemaMigration,
+  type SchemaMigrationDefinition,
+} from '../migrations.js';
 
 export type SchemaMigration = {
   version: number;
@@ -8,6 +13,12 @@ export type SchemaMigration = {
 };
 
 export type MigrationBatchStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+export type MigrationBatchCounts = {
+  total: number;
+  imported: number;
+  failed: number;
+};
 
 export type MigrationBatchInput = {
   id?: string;
@@ -23,6 +34,7 @@ export type MigrationBatchRecord = {
   status: MigrationBatchStatus;
   startedAt: string;
   finishedAt: string | null;
+  counts: MigrationBatchCounts;
   createdAt: string;
 };
 
@@ -80,6 +92,9 @@ type MigrationBatchRow = {
   status: MigrationBatchStatus;
   started_at: string;
   finished_at: string | null;
+  total_count: number;
+  imported_count: number;
+  failed_count: number;
   created_at: string;
 };
 
@@ -116,6 +131,14 @@ function assertJson(value: string | null | undefined, fieldName: string): void {
   }
 }
 
+function assertCounts(counts: MigrationBatchCounts): void {
+  for (const [name, value] of Object.entries(counts)) {
+    if (!Number.isInteger(value) || value < 0) {
+      throw new Error(`counts.${name} must be a non-negative integer`);
+    }
+  }
+}
+
 function toBatchRecord(row: MigrationBatchRow): MigrationBatchRecord {
   return {
     id: row.id,
@@ -123,6 +146,11 @@ function toBatchRecord(row: MigrationBatchRow): MigrationBatchRecord {
     status: row.status,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
+    counts: {
+      total: row.total_count,
+      imported: row.imported_count,
+      failed: row.failed_count,
+    },
     createdAt: row.created_at,
   };
 }
@@ -162,23 +190,35 @@ export class MigrationsRepository {
       .all() as SchemaMigration[];
   }
 
-  public apply(version: number, name: string, appliedAt = utcNow()): void {
-    assertUtcIso(appliedAt, 'appliedAt');
-    const apply = this.database.transaction(() => {
+  public apply(
+    migration: number | SchemaMigrationDefinition,
+    nameOrAppliedAt?: string,
+    appliedAt = utcNow(),
+  ): void {
+    if (typeof migration === 'number') {
       const existing = this.database
         .prepare('SELECT version, name FROM schema_migrations WHERE version = ?')
-        .get(version) as SchemaMigration | undefined;
+        .get(migration) as SchemaMigration | undefined;
       if (existing) {
-        if (existing.name !== name) {
-          throw new Error(`Schema migration ${version} already has a different name`);
+        if (nameOrAppliedAt !== undefined && existing.name !== nameOrAppliedAt) {
+          throw new Error(`Schema migration ${migration} already has a different name`);
         }
         return;
       }
-      this.database
-        .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
-        .run(version, name, appliedAt);
-    });
-    apply();
+    }
+    const definition = typeof migration === 'number' ? findSchemaMigration(migration, nameOrAppliedAt) : migration;
+    const effectiveAppliedAt = typeof migration === 'number' ? appliedAt : nameOrAppliedAt ?? appliedAt;
+    assertUtcIso(effectiveAppliedAt, 'appliedAt');
+    const existing = this.database
+      .prepare('SELECT version, name FROM schema_migrations WHERE version = ?')
+      .get(definition.version) as SchemaMigration | undefined;
+    if (existing) {
+      if (existing.name !== definition.name) {
+        throw new Error(`Schema migration ${definition.version} already has a different name`);
+      }
+      return;
+    }
+    applySchemaMigration(this.database, definition, effectiveAppliedAt);
   }
 
   public createBatch(input: MigrationBatchInput): MigrationBatchRecord {
@@ -202,20 +242,57 @@ export class MigrationsRepository {
     return row ? toBatchRecord(row) : undefined;
   }
 
+  public finishBatch(
+    id: string,
+    input: { status: MigrationBatchStatus; finishedAt?: string | null; counts: MigrationBatchCounts },
+  ): MigrationBatchRecord {
+    const finishedAt = input.finishedAt ?? utcNow();
+    assertUtcIso(finishedAt, 'finishedAt');
+    assertCounts(input.counts);
+    const result = this.database
+      .prepare(
+        `UPDATE migration_batches
+            SET status = @status,
+                finished_at = @finishedAt,
+                total_count = @total,
+                imported_count = @imported,
+                failed_count = @failed
+          WHERE id = @id`,
+      )
+      .run({
+        id,
+        status: input.status,
+        finishedAt,
+        total: input.counts.total,
+        imported: input.counts.imported,
+        failed: input.counts.failed,
+      });
+    if (result.changes === 0) {
+      throw new Error(`Migration batch ${id} was not found`);
+    }
+    return this.findBatchById(id) as MigrationBatchRecord;
+  }
+
   public insertOrIgnoreEntry(batchId: string, input: MigrationEntryInput): InsertResult<MigrationEntryRecord> {
     assertJson(input.sourceMetadataJson, 'sourceMetadataJson');
     const id = input.id ?? randomUUID();
     const createdAt = input.createdAt ?? utcNow();
     assertUtcIso(createdAt, 'createdAt');
-    const result = this.database
+    const existing = this.findEntry(batchId, input.relativePath);
+    this.database
       .prepare(
-        `INSERT OR IGNORE INTO migration_entries
+        `INSERT INTO migration_entries
           (id, batch_id, relative_path, status, asset_id, error_message, source_metadata_json, created_at)
          VALUES (@id, @batchId, @relativePath, @status, @assetId, @errorMessage,
-           @sourceMetadataJson, @createdAt)`,
+           @sourceMetadataJson, @createdAt)
+         ON CONFLICT (batch_id, relative_path) DO UPDATE SET
+           status = excluded.status,
+           asset_id = excluded.asset_id,
+           error_message = excluded.error_message,
+           source_metadata_json = excluded.source_metadata_json`,
       )
       .run({
-        id,
+        id: existing?.id ?? id,
         batchId,
         relativePath: input.relativePath,
         status: input.status,
@@ -228,7 +305,7 @@ export class MigrationsRepository {
     if (!record) {
       throw new Error(`Migration entry ${batchId}/${input.relativePath} was not created or found`);
     }
-    return { record, created: result.changes > 0 };
+    return { record, created: !existing };
   }
 
   public upsertEntry(batchId: string, input: MigrationEntryInput): InsertResult<MigrationEntryRecord> {
@@ -262,15 +339,20 @@ export class MigrationsRepository {
     const id = input.id ?? randomUUID();
     const createdAt = input.createdAt ?? utcNow();
     assertUtcIso(createdAt, 'createdAt');
-    const result = this.database
+    const existing = this.findLegacyAssetRef(input.sourceRoot, input.relativePath, input.legacyId);
+    this.database
       .prepare(
-        `INSERT OR IGNORE INTO legacy_asset_refs
+        `INSERT INTO legacy_asset_refs
           (id, source_root, relative_path, legacy_id, asset_id, import_batch_id, source_metadata_json, created_at)
          VALUES (@id, @sourceRoot, @relativePath, @legacyId, @assetId, @importBatchId,
-           @sourceMetadataJson, @createdAt)`,
+           @sourceMetadataJson, @createdAt)
+         ON CONFLICT (source_root, relative_path, legacy_id) DO UPDATE SET
+           asset_id = excluded.asset_id,
+           import_batch_id = excluded.import_batch_id,
+           source_metadata_json = excluded.source_metadata_json`,
       )
       .run({
-        id,
+        id: existing?.id ?? id,
         sourceRoot: input.sourceRoot,
         relativePath: input.relativePath,
         legacyId: input.legacyId,
@@ -283,7 +365,7 @@ export class MigrationsRepository {
     if (!record) {
       throw new Error(`Legacy asset reference ${input.sourceRoot}/${input.relativePath} was not created or found`);
     }
-    return { record, created: result.changes > 0 };
+    return { record, created: !existing };
   }
 
   public upsertLegacyAssetRef(input: LegacyAssetRefInput): InsertResult<LegacyAssetRefRecord> {

@@ -1,19 +1,5 @@
-import fs from 'node:fs';
 import Database from 'better-sqlite3';
-
-const INITIAL_SCHEMA_VERSION = 1;
-const INITIAL_SCHEMA_NAME = 'initial_business_schema';
-const schemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
-
-type SchemaMigrationDefinition = {
-  version: number;
-  name: string;
-  sql: string;
-};
-
-const migrations: SchemaMigrationDefinition[] = [
-  { version: INITIAL_SCHEMA_VERSION, name: INITIAL_SCHEMA_NAME, sql: schemaSql },
-];
+import { applySchemaMigrations } from './migrations.js';
 
 export type SqliteDatabase = Database.Database;
 
@@ -27,32 +13,6 @@ export function assertUtcIso(value: string, fieldName: string): void {
   if (!UTC_ISO_PATTERN.test(value) || Number.isNaN(Date.parse(value))) {
     throw new Error(`${fieldName} must be a valid UTC ISO timestamp ending in Z`);
   }
-}
-
-function applySchemaMigrations(database: SqliteDatabase): void {
-  const apply = database.transaction(() => {
-    for (const migration of migrations.sort((left, right) => left.version - right.version)) {
-      const existing = database
-        .prepare('SELECT version, name FROM schema_migrations WHERE version = ?')
-        .get(migration.version) as { version: number; name: string } | undefined;
-
-      if (existing) {
-        if (existing.name !== migration.name) {
-          throw new Error(
-            `Schema migration ${migration.version} has name ${existing.name}, expected ${migration.name}`,
-          );
-        }
-        continue;
-      }
-
-      database.exec(migration.sql);
-      database
-        .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
-        .run(migration.version, migration.name, utcNow());
-    }
-  });
-
-  apply();
 }
 
 export function createDatabase(databasePath = ':memory:'): SqliteDatabase {
@@ -71,6 +31,6 @@ export function createDatabase(databasePath = ':memory:'): SqliteDatabase {
       applied_at TEXT NOT NULL
     )
   `);
-  applySchemaMigrations(database);
+  applySchemaMigrations(database, utcNow);
   return database;
 }
