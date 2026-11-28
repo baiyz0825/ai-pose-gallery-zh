@@ -25,9 +25,9 @@ CREATE TABLE IF NOT EXISTS asset_variants (
   id TEXT PRIMARY KEY NOT NULL,
   asset_id TEXT NOT NULL REFERENCES asset_objects(id) ON DELETE CASCADE,
   variant_kind TEXT NOT NULL CHECK (length(variant_kind) > 0),
-  object_key TEXT,
-  object_sha256 TEXT,
-  object_path TEXT,
+  object_key TEXT NOT NULL CHECK (length(object_key) > 0),
+  object_sha256 TEXT NOT NULL CHECK (length(object_sha256) = 64 AND object_sha256 NOT GLOB '*[^0-9A-Fa-f]*'),
+  object_path TEXT NOT NULL CHECK (length(object_path) > 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (asset_id, variant_kind)
 );
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS asset_metadata (
   id TEXT PRIMARY KEY NOT NULL,
   asset_id TEXT NOT NULL REFERENCES asset_objects(id) ON DELETE CASCADE,
   version INTEGER NOT NULL CHECK (version > 0),
-  data_json TEXT NOT NULL,
+  data_json TEXT NOT NULL CHECK (json_valid(data_json)),
   source TEXT NOT NULL,
   confirmation TEXT,
   confirmed_at TEXT,
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS migration_entries (
   status TEXT NOT NULL,
   asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
   error_message TEXT,
-  source_metadata_json TEXT,
+  source_metadata_json TEXT CHECK (source_metadata_json IS NULL OR json_valid(source_metadata_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (batch_id, relative_path)
 );
@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS legacy_asset_refs (
   legacy_id TEXT NOT NULL,
   asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
   import_batch_id TEXT REFERENCES migration_batches(id) ON DELETE SET NULL,
-  source_metadata_json TEXT,
+  source_metadata_json TEXT CHECK (source_metadata_json IS NULL OR json_valid(source_metadata_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (source_root, relative_path, legacy_id)
 );
@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS wardrobe_item_versions (
   wardrobe_item_id TEXT NOT NULL REFERENCES wardrobe_items(id) ON DELETE CASCADE,
   version INTEGER NOT NULL CHECK (version > 0),
   asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
-  snapshot_json TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (wardrobe_item_id, version)
 );
@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS outfit_versions (
   id TEXT PRIMARY KEY NOT NULL,
   outfit_id TEXT NOT NULL REFERENCES outfits(id) ON DELETE CASCADE,
   version INTEGER NOT NULL CHECK (version > 0),
-  snapshot_json TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (outfit_id, version)
 );
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS outfit_version_members (
   outfit_version_id TEXT NOT NULL REFERENCES outfit_versions(id) ON DELETE CASCADE,
   wardrobe_item_version_id TEXT NOT NULL REFERENCES wardrobe_item_versions(id) ON DELETE RESTRICT,
   slot TEXT NOT NULL,
-  snapshot_json TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (outfit_version_id, slot),
   UNIQUE (outfit_version_id, wardrobe_item_version_id)
@@ -123,8 +123,8 @@ CREATE TABLE IF NOT EXISTS render_recipes (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL,
   version INTEGER NOT NULL CHECK (version > 0),
-  recipe_json TEXT NOT NULL,
-  snapshot_json TEXT NOT NULL,
+  recipe_json TEXT NOT NULL CHECK (json_valid(recipe_json)),
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (name, version)
 );
@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS render_recipe_inputs (
   asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
   wardrobe_item_version_id TEXT REFERENCES wardrobe_item_versions(id) ON DELETE SET NULL,
   outfit_version_id TEXT REFERENCES outfit_versions(id) ON DELETE SET NULL,
-  snapshot_json TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
   position INTEGER NOT NULL CHECK (position >= 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (render_recipe_id, position)
@@ -146,7 +146,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY NOT NULL,
   kind TEXT NOT NULL,
   status TEXT NOT NULL,
-  snapshot_json TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -155,8 +155,8 @@ CREATE TABLE IF NOT EXISTS comfy_jobs (
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   external_job_id TEXT UNIQUE,
   status TEXT NOT NULL,
-  workflow_json TEXT NOT NULL,
-  snapshot_json TEXT NOT NULL,
+  workflow_json TEXT NOT NULL CHECK (json_valid(workflow_json)),
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -166,7 +166,7 @@ CREATE TABLE IF NOT EXISTS results (
   comfy_job_id TEXT REFERENCES comfy_jobs(id) ON DELETE SET NULL,
   asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
   status TEXT NOT NULL,
-  snapshot_json TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 

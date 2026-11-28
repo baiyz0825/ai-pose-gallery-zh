@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SqliteDatabase } from '../database.js';
-import { utcNow } from '../database.js';
+import { assertUtcIso, utcNow } from '../database.js';
 
 export type AssetKind = 'reference' | 'wardrobe' | 'generated';
 export type MetadataStatus = 'pending' | 'parsed' | 'confirmed' | 'failed';
@@ -34,6 +34,75 @@ export type AssetRecord = {
   createdAt: string;
 };
 
+export type CreateAssetVariantInput = {
+  id?: string;
+  assetId: string;
+  variantKind: string;
+  objectKey: string;
+  objectSha256: string;
+  objectPath: string;
+  createdAt?: string;
+};
+
+export type AssetVariantRecord = {
+  id: string;
+  assetId: string;
+  variantKind: string;
+  objectKey: string;
+  objectSha256: string;
+  objectPath: string;
+  createdAt: string;
+};
+
+export type CreateAssetMetadataInput = {
+  id?: string;
+  assetId: string;
+  version: number;
+  dataJson: string;
+  source: string;
+  confirmation?: string | null;
+  confirmedAt?: string | null;
+  createdAt?: string;
+};
+
+export type AssetMetadataRecord = {
+  id: string;
+  assetId: string;
+  version: number;
+  dataJson: string;
+  source: string;
+  confirmation: string | null;
+  confirmedAt: string | null;
+  createdAt: string;
+};
+
+export type LegacyAssetRefInput = {
+  id?: string;
+  sourceRoot: string;
+  relativePath: string;
+  legacyId: string;
+  assetId?: string | null;
+  importBatchId?: string | null;
+  sourceMetadataJson?: string | null;
+  createdAt?: string;
+};
+
+export type LegacyAssetRefRecord = {
+  id: string;
+  sourceRoot: string;
+  relativePath: string;
+  legacyId: string;
+  assetId: string | null;
+  importBatchId: string | null;
+  sourceMetadataJson: string | null;
+  createdAt: string;
+};
+
+export type LegacyAssetRefInsertResult = {
+  record: LegacyAssetRefRecord;
+  created: boolean;
+};
+
 type AssetRow = {
   id: string;
   kind: AssetKind;
@@ -48,6 +117,67 @@ type AssetRow = {
   metadata_status: MetadataStatus;
   created_at: string;
 };
+
+type AssetVariantRow = {
+  id: string;
+  asset_id: string;
+  variant_kind: string;
+  object_key: string;
+  object_sha256: string;
+  object_path: string;
+  created_at: string;
+};
+
+type AssetMetadataRow = {
+  id: string;
+  asset_id: string;
+  version: number;
+  data_json: string;
+  source: string;
+  confirmation: string | null;
+  confirmed_at: string | null;
+  created_at: string;
+};
+
+type LegacyAssetRefRow = {
+  id: string;
+  source_root: string;
+  relative_path: string;
+  legacy_id: string;
+  asset_id: string | null;
+  import_batch_id: string | null;
+  source_metadata_json: string | null;
+  created_at: string;
+};
+
+function assertSha256(value: string, fieldName: string): void {
+  if (!/^[0-9a-f]{64}$/i.test(value)) {
+    throw new Error(`${fieldName} must be a 64-character hexadecimal SHA-256`);
+  }
+}
+
+function assertJson(value: string | null | undefined, fieldName: string): void {
+  if (value === null || value === undefined) {
+    return;
+  }
+  try {
+    JSON.parse(value);
+  } catch {
+    throw new Error(`${fieldName} contains invalid JSON`);
+  }
+}
+
+function assertLocator(value: string, fieldName: string): void {
+  if (!value.trim()) {
+    throw new Error(`${fieldName} must be a non-empty locator`);
+  }
+}
+
+function assertOptionalUtc(value: string | null | undefined, fieldName: string): void {
+  if (value !== null && value !== undefined) {
+    assertUtcIso(value, fieldName);
+  }
+}
 
 function toAssetRecord(row: AssetRow): AssetRecord {
   return {
@@ -66,11 +196,52 @@ function toAssetRecord(row: AssetRow): AssetRecord {
   };
 }
 
+function toVariantRecord(row: AssetVariantRow): AssetVariantRecord {
+  return {
+    id: row.id,
+    assetId: row.asset_id,
+    variantKind: row.variant_kind,
+    objectKey: row.object_key,
+    objectSha256: row.object_sha256,
+    objectPath: row.object_path,
+    createdAt: row.created_at,
+  };
+}
+
+function toMetadataRecord(row: AssetMetadataRow): AssetMetadataRecord {
+  return {
+    id: row.id,
+    assetId: row.asset_id,
+    version: row.version,
+    dataJson: row.data_json,
+    source: row.source,
+    confirmation: row.confirmation,
+    confirmedAt: row.confirmed_at,
+    createdAt: row.created_at,
+  };
+}
+
+function toLegacyRecord(row: LegacyAssetRefRow): LegacyAssetRefRecord {
+  return {
+    id: row.id,
+    sourceRoot: row.source_root,
+    relativePath: row.relative_path,
+    legacyId: row.legacy_id,
+    assetId: row.asset_id,
+    importBatchId: row.import_batch_id,
+    sourceMetadataJson: row.source_metadata_json,
+    createdAt: row.created_at,
+  };
+}
+
 export class AssetsRepository {
   public constructor(private readonly database: SqliteDatabase) {}
 
   public create(input: CreateAssetInput): AssetRecord {
     const id = randomUUID();
+    const createdAt = input.createdAt ?? utcNow();
+    assertSha256(input.sha256, 'sha256');
+    assertUtcIso(createdAt, 'createdAt');
     this.database
       .prepare(
         `INSERT INTO asset_objects
@@ -91,23 +262,161 @@ export class AssetsRepository {
         height: input.height ?? null,
         storageKey: input.storageKey,
         metadataStatus: input.metadataStatus,
-        createdAt: input.createdAt ?? utcNow(),
+        createdAt,
       });
 
     return this.findById(id) as AssetRecord;
   }
 
   public findById(id: string): AssetRecord | undefined {
-    const row = this.database
-      .prepare('SELECT * FROM asset_objects WHERE id = ?')
-      .get(id) as AssetRow | undefined;
+    const row = this.database.prepare('SELECT * FROM asset_objects WHERE id = ?').get(id) as AssetRow | undefined;
     return row ? toAssetRecord(row) : undefined;
   }
 
   public findBySha256(sha256: string): AssetRecord | undefined {
-    const row = this.database
-      .prepare('SELECT * FROM asset_objects WHERE sha256 = ?')
-      .get(sha256) as AssetRow | undefined;
+    const row = this.database.prepare('SELECT * FROM asset_objects WHERE sha256 = ?').get(sha256) as AssetRow | undefined;
     return row ? toAssetRecord(row) : undefined;
+  }
+
+  public createVariant(input: CreateAssetVariantInput): AssetVariantRecord {
+    const id = input.id ?? randomUUID();
+    const createdAt = input.createdAt ?? utcNow();
+    assertLocator(input.objectKey, 'objectKey');
+    assertLocator(input.objectPath, 'objectPath');
+    assertSha256(input.objectSha256, 'objectSha256');
+    assertUtcIso(createdAt, 'createdAt');
+    this.database
+      .prepare(
+        `INSERT INTO asset_variants
+          (id, asset_id, variant_kind, object_key, object_sha256, object_path, created_at)
+         VALUES (@id, @assetId, @variantKind, @objectKey, @objectSha256, @objectPath, @createdAt)`,
+      )
+      .run({ ...input, id, createdAt });
+    return this.findVariantById(id) as AssetVariantRecord;
+  }
+
+  public findVariantById(id: string): AssetVariantRecord | undefined {
+    const row = this.database.prepare('SELECT * FROM asset_variants WHERE id = ?').get(id) as AssetVariantRow | undefined;
+    return row ? toVariantRecord(row) : undefined;
+  }
+
+  public findVariant(assetId: string, variantKind: string): AssetVariantRecord | undefined {
+    const row = this.database
+      .prepare('SELECT * FROM asset_variants WHERE asset_id = ? AND variant_kind = ?')
+      .get(assetId, variantKind) as AssetVariantRow | undefined;
+    return row ? toVariantRecord(row) : undefined;
+  }
+
+  public listVariants(assetId: string): AssetVariantRecord[] {
+    const rows = this.database
+      .prepare('SELECT * FROM asset_variants WHERE asset_id = ? ORDER BY variant_kind')
+      .all(assetId) as AssetVariantRow[];
+    return rows.map(toVariantRecord);
+  }
+
+  public createMetadata(input: CreateAssetMetadataInput): AssetMetadataRecord {
+    const id = input.id ?? randomUUID();
+    const createdAt = input.createdAt ?? utcNow();
+    assertJson(input.dataJson, 'dataJson');
+    assertOptionalUtc(input.confirmedAt, 'confirmedAt');
+    assertUtcIso(createdAt, 'createdAt');
+    this.database
+      .prepare(
+        `INSERT INTO asset_metadata
+          (id, asset_id, version, data_json, source, confirmation, confirmed_at, created_at)
+         VALUES (@id, @assetId, @version, @dataJson, @source, @confirmation, @confirmedAt, @createdAt)`,
+      )
+      .run({
+        ...input,
+        id,
+        confirmation: input.confirmation ?? null,
+        confirmedAt: input.confirmedAt ?? null,
+        createdAt,
+      });
+    return this.findMetadataById(id) as AssetMetadataRecord;
+  }
+
+  public findMetadataById(id: string): AssetMetadataRecord | undefined {
+    const row = this.database.prepare('SELECT * FROM asset_metadata WHERE id = ?').get(id) as AssetMetadataRow | undefined;
+    return row ? toMetadataRecord(row) : undefined;
+  }
+
+  public findMetadata(assetId: string, version: number): AssetMetadataRecord | undefined {
+    const row = this.database
+      .prepare('SELECT * FROM asset_metadata WHERE asset_id = ? AND version = ?')
+      .get(assetId, version) as AssetMetadataRow | undefined;
+    return row ? toMetadataRecord(row) : undefined;
+  }
+
+  public listMetadata(assetId: string): AssetMetadataRecord[] {
+    const rows = this.database
+      .prepare('SELECT * FROM asset_metadata WHERE asset_id = ? ORDER BY version')
+      .all(assetId) as AssetMetadataRow[];
+    return rows.map(toMetadataRecord);
+  }
+
+  public insertOrIgnoreLegacyAssetRef(input: LegacyAssetRefInput): LegacyAssetRefInsertResult {
+    assertJson(input.sourceMetadataJson, 'sourceMetadataJson');
+    const id = input.id ?? randomUUID();
+    const createdAt = input.createdAt ?? utcNow();
+    assertUtcIso(createdAt, 'createdAt');
+    const result = this.database
+      .prepare(
+        `INSERT OR IGNORE INTO legacy_asset_refs
+          (id, source_root, relative_path, legacy_id, asset_id, import_batch_id, source_metadata_json, created_at)
+         VALUES (@id, @sourceRoot, @relativePath, @legacyId, @assetId, @importBatchId,
+           @sourceMetadataJson, @createdAt)`,
+      )
+      .run({
+        id,
+        sourceRoot: input.sourceRoot,
+        relativePath: input.relativePath,
+        legacyId: input.legacyId,
+        assetId: input.assetId ?? null,
+        importBatchId: input.importBatchId ?? null,
+        sourceMetadataJson: input.sourceMetadataJson ?? null,
+        createdAt,
+      });
+    const record = this.findLegacyAssetRef(input.sourceRoot, input.relativePath, input.legacyId);
+    if (!record) {
+      throw new Error(`Legacy asset reference ${input.sourceRoot}/${input.relativePath} was not created or found`);
+    }
+    return { record, created: result.changes > 0 };
+  }
+
+  public createLegacyAssetRef(input: LegacyAssetRefInput): LegacyAssetRefRecord {
+    const result = this.insertOrIgnoreLegacyAssetRef({ ...input, id: input.id ?? randomUUID() });
+    if (!result.created) {
+      throw new Error('Legacy asset reference already exists');
+    }
+    return result.record;
+  }
+
+  public upsertLegacyAssetRef(input: LegacyAssetRefInput): LegacyAssetRefInsertResult {
+    return this.insertOrIgnoreLegacyAssetRef(input);
+  }
+
+  public findLegacyAssetRef(sourceRoot: string, relativePath: string, legacyId: string): LegacyAssetRefRecord | undefined {
+    const row = this.database
+      .prepare(
+        `SELECT * FROM legacy_asset_refs
+         WHERE source_root = ? AND relative_path = ? AND legacy_id = ?`,
+      )
+      .get(sourceRoot, relativePath, legacyId) as LegacyAssetRefRow | undefined;
+    return row ? toLegacyRecord(row) : undefined;
+  }
+
+  public findLegacyAssetRefById(id: string): LegacyAssetRefRecord | undefined {
+    const row = this.database.prepare('SELECT * FROM legacy_asset_refs WHERE id = ?').get(id) as LegacyAssetRefRow | undefined;
+    return row ? toLegacyRecord(row) : undefined;
+  }
+
+  public listLegacyAssetRefs(sourceRoot?: string): LegacyAssetRefRecord[] {
+    const rows = sourceRoot
+      ? this.database
+          .prepare('SELECT * FROM legacy_asset_refs WHERE source_root = ? ORDER BY relative_path, legacy_id')
+          .all(sourceRoot)
+      : this.database.prepare('SELECT * FROM legacy_asset_refs ORDER BY source_root, relative_path, legacy_id').all();
+    return (rows as LegacyAssetRefRow[]).map(toLegacyRecord);
   }
 }

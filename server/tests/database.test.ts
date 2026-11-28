@@ -241,6 +241,234 @@ test('makes legacy references and migration entries idempotent', () => {
   database.close();
 });
 
+test('inserts and reads asset variants and metadata through the repository', () => {
+  const database = createDatabase(':memory:');
+  const assets = new AssetsRepository(database);
+  const asset = assets.create({
+    kind: 'reference',
+    source: 'fixture',
+    sha256: '2'.repeat(64),
+    mime: 'image/png',
+    extension: 'png',
+    byteSize: 4,
+    storageKey: 'assets/two.png',
+    metadataStatus: 'pending',
+  });
+
+  const variant = assets.createVariant({
+    assetId: asset.id,
+    variantKind: 'original',
+    objectKey: 'objects/two',
+    objectSha256: '3'.repeat(64),
+    objectPath: '/data/objects/two.png',
+  });
+  assert.equal(assets.findVariantById(variant.id)?.objectSha256, '3'.repeat(64));
+  assert.deepEqual(assets.listVariants(asset.id), [variant]);
+
+  const metadata = assets.createMetadata({
+    assetId: asset.id,
+    version: 1,
+    dataJson: '{"label":"coat"}',
+    source: 'import',
+  });
+  assert.deepEqual(assets.findMetadataById(metadata.id), metadata);
+  assert.deepEqual(assets.listMetadata(asset.id), [metadata]);
+
+  const legacy = assets.insertOrIgnoreLegacyAssetRef({
+    sourceRoot: '/fixtures',
+    relativePath: 'two.png',
+    legacyId: 'legacy-two',
+    assetId: asset.id,
+    sourceMetadataJson: '{"old":true}',
+  });
+  assert.equal(legacy.created, true);
+  assert.deepEqual(assets.findLegacyAssetRefById(legacy.record.id), legacy.record);
+  database.close();
+});
+
+test('rejects invalid business JSON at the repository and schema boundaries', () => {
+  const database = createDatabase(':memory:');
+  const assets = new AssetsRepository(database);
+  const asset = assets.create({
+    kind: 'wardrobe',
+    source: 'fixture',
+    sha256: '4'.repeat(64),
+    mime: 'image/jpeg',
+    extension: 'jpg',
+    byteSize: 4,
+    storageKey: 'assets/four.jpg',
+    metadataStatus: 'pending',
+  });
+  assert.throws(
+    () => assets.createMetadata({ assetId: asset.id, version: 1, dataJson: '{broken', source: 'import' }),
+    /invalid JSON/i,
+  );
+  const migrations = new MigrationsRepository(database);
+  const batch = migrations.createBatch({ sourceRoot: '/json', status: 'running' });
+  assert.throws(
+    () => migrations.insertOrIgnoreEntry(batch.id, { relativePath: 'bad-entry', status: 'failed', sourceMetadataJson: '{broken' }),
+    /invalid JSON/i,
+  );
+  assert.throws(
+    () =>
+      migrations.insertOrIgnoreLegacyAssetRef({
+        sourceRoot: '/json',
+        relativePath: 'bad-legacy',
+        legacyId: 'bad',
+        sourceMetadataJson: '{broken',
+      }),
+    /invalid JSON/i,
+  );
+  database
+    .prepare(
+      `INSERT INTO migration_batches (id, source_root, status, started_at)
+       VALUES (?, ?, ?, ?)`,
+    )
+    .run('json-batch', '/json', 'running', '2026-01-01T00:00:00.000Z');
+  assert.throws(
+    () =>
+      database
+        .prepare(
+          `INSERT INTO migration_entries
+             (id, batch_id, relative_path, status, source_metadata_json)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run('json-entry', 'json-batch', 'bad.json', 'failed', '{broken'),
+    /check|constraint/i,
+  );
+  database.prepare(`INSERT INTO wardrobe_items (id, slug) VALUES (?, ?);`).run('json-wardrobe', 'json-wardrobe');
+  assert.throws(
+    () =>
+      database
+        .prepare(
+          `INSERT INTO wardrobe_item_versions
+             (id, wardrobe_item_id, version, snapshot_json)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run('json-version', 'json-wardrobe', 1, '{broken'),
+    /check|constraint/i,
+  );
+  database.close();
+});
+
+test('rejects empty variant locators and non-hex variant hashes', () => {
+  const database = createDatabase(':memory:');
+  const assets = new AssetsRepository(database);
+  const asset = assets.create({
+    kind: 'reference',
+    source: 'fixture',
+    sha256: '5'.repeat(64),
+    mime: 'image/png',
+    extension: 'png',
+    byteSize: 4,
+    storageKey: 'assets/five.png',
+    metadataStatus: 'pending',
+  });
+  for (const field of ['objectKey', 'objectPath'] as const) {
+    assert.throws(
+      () =>
+        assets.createVariant({
+          assetId: asset.id,
+          variantKind: 'bad-' + field,
+          objectKey: field === 'objectKey' ? '' : 'objects/five',
+          objectSha256: '6'.repeat(64),
+          objectPath: field === 'objectPath' ? '' : '/data/five.png',
+        }),
+      /locator|empty|variant/i,
+    );
+  }
+  assert.throws(
+    () =>
+      assets.createVariant({
+        assetId: asset.id,
+        variantKind: 'bad-hash',
+        objectKey: 'objects/five',
+        objectSha256: 'not-a-sha256',
+        objectPath: '/data/five.png',
+      }),
+    /sha256|64|hex/i,
+  );
+  database.close();
+});
+
+test('returns existing records for repeated legacy references and migration entries', () => {
+  const database = createDatabase(':memory:');
+  const migrations = new MigrationsRepository(database);
+  const batch = migrations.createBatch({ sourceRoot: '/rerun', status: 'running' });
+  const firstLegacy = migrations.insertOrIgnoreLegacyAssetRef({
+    sourceRoot: '/rerun',
+    relativePath: 'coat.png',
+    legacyId: 'legacy-coat',
+    importBatchId: batch.id,
+    sourceMetadataJson: '{"legacy":true}',
+  });
+  const secondLegacy = migrations.insertOrIgnoreLegacyAssetRef({
+    sourceRoot: '/rerun',
+    relativePath: 'coat.png',
+    legacyId: 'legacy-coat',
+    importBatchId: batch.id,
+    sourceMetadataJson: '{"legacy":false}',
+  });
+  assert.equal(firstLegacy.created, true);
+  assert.equal(secondLegacy.created, false);
+  assert.deepEqual(secondLegacy.record, firstLegacy.record);
+
+  const firstEntry = migrations.insertOrIgnoreEntry(batch.id, {
+    relativePath: 'coat.png',
+    status: 'imported',
+  });
+  const secondEntry = migrations.insertOrIgnoreEntry(batch.id, {
+    relativePath: 'coat.png',
+    status: 'failed',
+  });
+  assert.equal(firstEntry.created, true);
+  assert.equal(secondEntry.created, false);
+  assert.deepEqual(secondEntry.record, firstEntry.record);
+  const secondBatch = migrations.createBatch({ sourceRoot: '/rerun', status: 'running' });
+  assert.notEqual(secondBatch.id, batch.id);
+  database.close();
+});
+
+test('generates UTC timestamps and rejects non-UTC caller timestamps', () => {
+  const database = createDatabase(':memory:');
+  const assets = new AssetsRepository(database);
+  const migrations = new MigrationsRepository(database);
+  const asset = assets.create({
+    kind: 'reference',
+    source: 'fixture',
+    sha256: '7'.repeat(64),
+    mime: 'image/png',
+    extension: 'png',
+    byteSize: 4,
+    storageKey: 'assets/seven.png',
+    metadataStatus: 'pending',
+  });
+  assert.match(asset.createdAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.throws(
+    () =>
+      assets.create({
+        kind: 'reference',
+        source: 'fixture',
+        sha256: '8'.repeat(64),
+        mime: 'image/png',
+        extension: 'png',
+        byteSize: 4,
+        storageKey: 'assets/eight.png',
+        metadataStatus: 'pending',
+        createdAt: '2026-01-01T08:00:00+08:00',
+      }),
+    /UTC|timestamp|ISO/i,
+  );
+  assert.throws(
+    () => migrations.createBatch({ sourceRoot: '/bad-time', status: 'running', startedAt: '2026-01-01T00:00:00' }),
+    /UTC|timestamp|ISO/i,
+  );
+  const batch = migrations.createBatch({ sourceRoot: '/good-time', status: 'running' });
+  assert.match(batch.startedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.match(batch.createdAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  database.close();
+});
+
 test('rolls back a failed migration transaction atomically', () => {
   const database = createDatabase(':memory:');
   assert.throws(() => {
