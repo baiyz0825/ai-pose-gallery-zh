@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS render_recipe_inputs (
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY NOT NULL,
   kind TEXT NOT NULL,
-  status TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'completed')),
   snapshot_json TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
@@ -154,10 +154,11 @@ CREATE TABLE IF NOT EXISTS comfy_jobs (
   id TEXT PRIMARY KEY NOT NULL,
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   external_job_id TEXT UNIQUE,
-  status TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'completed')),
   workflow_json TEXT NOT NULL,
   snapshot_json TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (task_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS results (
@@ -165,7 +166,7 @@ CREATE TABLE IF NOT EXISTS results (
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   comfy_job_id TEXT REFERENCES comfy_jobs(id) ON DELETE SET NULL,
   asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
-  status TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'completed')),
   snapshot_json TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
@@ -175,3 +176,25 @@ CREATE INDEX IF NOT EXISTS idx_asset_metadata_asset_id ON asset_metadata(asset_i
 CREATE INDEX IF NOT EXISTS idx_migration_entries_batch_id ON migration_entries(batch_id);
 CREATE INDEX IF NOT EXISTS idx_legacy_asset_refs_asset_id ON legacy_asset_refs(asset_id);
 CREATE INDEX IF NOT EXISTS idx_results_task_id ON results(task_id);
+
+CREATE TRIGGER IF NOT EXISTS results_comfy_job_task_match_insert
+BEFORE INSERT ON results
+WHEN NEW.comfy_job_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM comfy_jobs
+    WHERE id = NEW.comfy_job_id AND task_id = NEW.task_id
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'result Comfy job belongs to a different task');
+END;
+
+CREATE TRIGGER IF NOT EXISTS results_comfy_job_task_match_update
+BEFORE UPDATE OF task_id, comfy_job_id ON results
+WHEN NEW.comfy_job_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM comfy_jobs
+    WHERE id = NEW.comfy_job_id AND task_id = NEW.task_id
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'result Comfy job belongs to a different task');
+END;

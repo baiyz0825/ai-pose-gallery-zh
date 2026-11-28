@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import BetterSqlite3 from 'better-sqlite3';
-import { createDatabase } from '../src/db/database.js';
+import { assertUtcIso, createDatabase } from '../src/db/database.js';
 import { AssetsRepository } from '../src/db/repositories/assetsRepository.js';
 import { MigrationsRepository } from '../src/db/repositories/migrationsRepository.js';
 import { WardrobeRepository } from '../src/wardrobe/wardrobeRepository.js';
@@ -58,6 +58,7 @@ test('upgrades a fa0509a version 1 database with the version 2 hardening migrati
         { version: 2, name: 'harden_business_schema' },
         { version: 3, name: 'wardrobe_item_status' },
         { version: 4, name: 'render_task_idempotency' },
+        { version: 5, name: 'render_persistence_invariants' },
       ],
     );
     const variantColumns = database.prepare('PRAGMA table_info(asset_variants)').all() as Array<{
@@ -101,6 +102,7 @@ test('upgrades an existing version 2 database with the version 3 wardrobe status
       { version: 2, name: 'harden_business_schema' },
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
+      { version: 5, name: 'render_persistence_invariants' },
     ]);
     const statusColumn = (database.prepare('PRAGMA table_info(wardrobe_items)').all() as Array<{ name: string; notnull: number }>).
       find((column) => column.name === 'status');
@@ -134,6 +136,7 @@ test('upgrades version 3 databases with nullable task idempotency and keeps migr
       { version: 2, name: 'harden_business_schema' },
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
+      { version: 5, name: 'render_persistence_invariants' },
     ]);
     database.prepare('INSERT INTO tasks (id, kind, status, snapshot_json, idempotency_key) VALUES (?, ?, ?, ?, ?)').run(
       'task-v4', 'render', 'pending', '{}', 'same-request',
@@ -147,7 +150,7 @@ test('upgrades version 3 databases with nullable task idempotency and keeps migr
     database.close();
 
     const restarted = createDatabase(temp.file);
-    assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count, 4);
+    assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count, 5);
     assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM tasks').get() as { count: number }).count, 1);
     restarted.close();
   } finally {
@@ -314,11 +317,48 @@ test('creates the complete schema on first open and preserves it after restart',
     const second = createDatabase(temp.file);
     assert.equal(
       (second.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-      4,
+      5,
     );
     second.close();
   } finally {
     temp.close();
+  }
+});
+
+test('enforces render statuses and Comfy result task ownership at the database boundary', () => {
+  const database = createDatabase(':memory:');
+  try {
+    const insertTask = database.prepare(
+      'INSERT INTO tasks (id, kind, status, snapshot_json) VALUES (?, ?, ?, ?)',
+    );
+    insertTask.run('db-task-1', 'render', 'pending', '{}');
+    insertTask.run('db-task-2', 'render', 'pending', '{}');
+    assert.throws(() => insertTask.run('db-task-invalid-status', 'render', 'constructor', '{}'), /check|constraint/i);
+
+    const insertJob = database.prepare(
+      `INSERT INTO comfy_jobs (id, task_id, external_job_id, status, workflow_json, snapshot_json)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    insertJob.run('db-job-1', 'db-task-1', 'db-external-1', 'queued', '{}', '{}');
+    assert.throws(
+      () => insertJob.run('db-job-invalid-status', 'db-task-1', 'db-external-invalid', 'toString', '{}', '{}'),
+      /check|constraint/i,
+    );
+
+    const insertResult = database.prepare(
+      `INSERT INTO results (id, task_id, comfy_job_id, status, snapshot_json)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    assert.throws(
+      () => insertResult.run('db-result-mismatch', 'db-task-2', 'db-job-1', 'succeeded', '{}'),
+      /task|mismatch|constraint|comfy/i,
+    );
+    assert.throws(
+      () => insertResult.run('db-result-invalid-status', 'db-task-1', 'db-job-1', 'constructor', '{}'),
+      /check|constraint/i,
+    );
+  } finally {
+    database.close();
   }
 });
 
@@ -346,7 +386,7 @@ test('supports an in-memory database without requiring WAL mode', () => {
   assert.equal(database.pragma('busy_timeout', { simple: true }), 5000);
   assert.equal(
     (database.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-    4,
+    5,
   );
   database.close();
 });
@@ -361,6 +401,7 @@ test('applies schema versions idempotently', () => {
       { version: 2, name: 'harden_business_schema' },
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
+      { version: 5, name: 'render_persistence_invariants' },
     ]);
     migrations.apply(1, 'initial_business_schema');
     assert.deepEqual(migrations.list(), [
@@ -368,6 +409,7 @@ test('applies schema versions idempotently', () => {
       { version: 2, name: 'harden_business_schema' },
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
+      { version: 5, name: 'render_persistence_invariants' },
     ]);
     assert.throws(() => migrations.apply(1, 'different_name'), /different name/i);
     database.close();
@@ -716,6 +758,28 @@ test('returns existing records for repeated legacy references and migration entr
   const secondBatch = migrations.createBatch({ sourceRoot: '/rerun', status: 'running' });
   assert.notEqual(secondBatch.id, batch.id);
   database.close();
+});
+
+test('strictly rejects impossible UTC calendar dates and times', () => {
+  for (const value of [
+    '2024-02-30T00:00:00.000Z',
+    '2023-02-29T00:00:00.000Z',
+    '2024-04-31T00:00:00.000Z',
+    '2024-00-10T00:00:00.000Z',
+    '2024-13-10T00:00:00.000Z',
+    '2024-01-10T24:00:00.000Z',
+    '2024-01-10T23:60:00.000Z',
+    '2024-01-10T23:59:60.000Z',
+  ]) {
+    assert.throws(() => assertUtcIso(value, 'timestamp'), /UTC|timestamp|ISO/i);
+  }
+  for (const value of [
+    '2024-02-29T23:59:59.999Z',
+    '2023-02-28T00:00:00Z',
+    '2024-12-31T23:59:59.123456789Z',
+  ]) {
+    assert.doesNotThrow(() => assertUtcIso(value, 'timestamp'));
+  }
 });
 
 test('generates UTC timestamps and rejects non-UTC caller timestamps', () => {

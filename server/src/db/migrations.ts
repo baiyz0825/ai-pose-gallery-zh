@@ -16,6 +16,9 @@ export type AppliedSchemaMigration = {
 const initialSchemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 
 const hardeningSchemaSql = `
+DROP TRIGGER IF EXISTS results_comfy_job_task_match_insert;
+DROP TRIGGER IF EXISTS results_comfy_job_task_match_update;
+
 CREATE TABLE asset_objects_v2 (
   id TEXT PRIMARY KEY NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('reference', 'wardrobe', 'generated')),
@@ -249,6 +252,108 @@ CREATE INDEX IF NOT EXISTS idx_legacy_asset_refs_asset_id ON legacy_asset_refs(a
 CREATE INDEX IF NOT EXISTS idx_results_task_id ON results(task_id);
 `;
 
+const renderPersistenceSchemaSql = `
+CREATE TABLE tasks_v5 (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'completed')),
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
+  idempotency_key TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE comfy_jobs_v5 (
+  id TEXT PRIMARY KEY NOT NULL,
+  task_id TEXT NOT NULL REFERENCES tasks_v5(id) ON DELETE CASCADE,
+  external_job_id TEXT UNIQUE,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'completed')),
+  workflow_json TEXT NOT NULL CHECK (json_valid(workflow_json)),
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (task_id, id)
+);
+
+CREATE TABLE results_v5 (
+  id TEXT PRIMARY KEY NOT NULL,
+  task_id TEXT NOT NULL REFERENCES tasks_v5(id) ON DELETE CASCADE,
+  comfy_job_id TEXT REFERENCES comfy_jobs_v5(id) ON DELETE SET NULL,
+  asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
+  output_key TEXT,
+  idempotency_key TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'completed')),
+  snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+INSERT INTO tasks_v5 (id, kind, status, snapshot_json, idempotency_key, created_at)
+SELECT id, kind, status, snapshot_json, idempotency_key, created_at FROM tasks;
+INSERT INTO comfy_jobs_v5 (id, task_id, external_job_id, status, workflow_json, snapshot_json, created_at)
+SELECT id, task_id, external_job_id, status, workflow_json, snapshot_json, created_at FROM comfy_jobs;
+INSERT INTO results_v5 (id, task_id, comfy_job_id, asset_id, output_key, idempotency_key, status, snapshot_json, created_at)
+SELECT id, task_id, comfy_job_id, asset_id, output_key, idempotency_key, status, snapshot_json, created_at FROM results;
+
+DROP TABLE results;
+DROP TABLE comfy_jobs;
+DROP TABLE tasks;
+ALTER TABLE tasks_v5 RENAME TO tasks;
+ALTER TABLE comfy_jobs_v5 RENAME TO comfy_jobs;
+ALTER TABLE results_v5 RENAME TO results;
+
+CREATE UNIQUE INDEX idx_tasks_idempotency_key ON tasks(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX idx_results_task_output_key ON results(task_id, output_key) WHERE output_key IS NOT NULL;
+CREATE UNIQUE INDEX idx_results_idempotency_key ON results(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_results_task_id ON results(task_id);
+
+CREATE TRIGGER results_comfy_job_task_match_insert
+BEFORE INSERT ON results
+WHEN NEW.comfy_job_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM comfy_jobs
+    WHERE id = NEW.comfy_job_id AND task_id = NEW.task_id
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'result Comfy job belongs to a different task');
+END;
+
+CREATE TRIGGER results_comfy_job_task_match_update
+BEFORE UPDATE OF task_id, comfy_job_id ON results
+WHEN NEW.comfy_job_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM comfy_jobs
+    WHERE id = NEW.comfy_job_id AND task_id = NEW.task_id
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'result Comfy job belongs to a different task');
+END;
+`;
+
+const renderStatuses = "'pending', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'completed'";
+
+function assertRenderPersistenceDataCompatible(database: SqliteDatabase): void {
+  const invalidTask = database.prepare(`SELECT id FROM tasks WHERE status NOT IN (${renderStatuses}) LIMIT 1`).get() as { id: string } | undefined;
+  if (invalidTask) throw new Error(`Cannot harden render task statuses: task ${invalidTask.id} has an unsupported status`);
+  const invalidJob = database.prepare(`SELECT id FROM comfy_jobs WHERE status NOT IN (${renderStatuses}) LIMIT 1`).get() as { id: string } | undefined;
+  if (invalidJob) throw new Error(`Cannot harden Comfy job statuses: job ${invalidJob.id} has an unsupported status`);
+  const invalidResult = database.prepare(`SELECT id FROM results WHERE status NOT IN (${renderStatuses}) LIMIT 1`).get() as { id: string } | undefined;
+  if (invalidResult) throw new Error(`Cannot harden result statuses: result ${invalidResult.id} has an unsupported status`);
+  const orphanedResult = database.prepare(`
+    SELECT results.id
+    FROM results
+    LEFT JOIN comfy_jobs ON comfy_jobs.id = results.comfy_job_id
+    WHERE results.comfy_job_id IS NOT NULL AND comfy_jobs.id IS NULL
+    LIMIT 1
+  `).get() as { id: string } | undefined;
+  if (orphanedResult) throw new Error(`Cannot harden result task ownership: result ${orphanedResult.id} references a missing Comfy job`);
+  const mismatchedResult = database.prepare(`
+    SELECT results.id
+    FROM results
+    JOIN comfy_jobs ON comfy_jobs.id = results.comfy_job_id
+    WHERE results.comfy_job_id IS NOT NULL AND results.task_id <> comfy_jobs.task_id
+    LIMIT 1
+  `).get() as { id: string } | undefined;
+  if (mismatchedResult) throw new Error(`Cannot harden result task ownership: result ${mismatchedResult.id} references a Comfy job for another task`);
+}
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { version: 1, name: 'initial_business_schema', sql: initialSchemaSql },
   { version: 2, name: 'harden_business_schema', sql: hardeningSchemaSql },
@@ -269,6 +374,11 @@ CREATE UNIQUE INDEX idx_results_task_output_key ON results(task_id, output_key) 
 CREATE UNIQUE INDEX idx_results_idempotency_key ON results(idempotency_key) WHERE idempotency_key IS NOT NULL;
     `,
   },
+  {
+    version: 5,
+    name: 'render_persistence_invariants',
+    sql: renderPersistenceSchemaSql,
+  },
 ];
 
 export function findSchemaMigration(version: number, name?: string): SchemaMigrationDefinition {
@@ -288,10 +398,11 @@ export function applySchemaMigration(
   appliedAt: string,
 ): void {
   const foreignKeys = database.pragma('foreign_keys', { simple: true }) as number;
-  if (migration.version === 2) {
+  if (migration.version === 2 || migration.version === 5) {
     database.pragma('foreign_keys = OFF');
   }
   try {
+    if (migration.version === 5) assertRenderPersistenceDataCompatible(database);
     const apply = database.transaction(() => {
       database.exec(migration.sql);
       database

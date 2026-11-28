@@ -91,6 +91,30 @@ test('makes task creation idempotent and rejects a conflicting payload for the s
       () => render.createTask({ kind: 'render', status: 'pending', idempotencyKey: 'request-2', snapshot: { bad: Number.NaN } }),
       /JSON|finite|serializable/i,
     );
+    assert.throws(
+      () => render.createTask({ kind: 'render', status: 'queued', idempotencyKey: 'request-1', snapshot: { recipeId: 'recipe-1' } }),
+      /idempotency|conflict/i,
+    );
+    const explicit = render.createTask({
+      id: 'task-explicit-id',
+      kind: 'render',
+      status: 'pending',
+      idempotencyKey: 'request-explicit-id',
+      snapshot: { recipeId: 'recipe-1' },
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    assert.equal(explicit.id, 'task-explicit-id');
+    assert.throws(
+      () => render.createTask({
+        id: 'task-different-id',
+        kind: 'render',
+        status: 'pending',
+        idempotencyKey: 'request-explicit-id',
+        snapshot: { recipeId: 'recipe-1' },
+        createdAt: '2026-01-01T00:00:01.000Z',
+      }),
+      /idempotency|conflict/i,
+    );
   } finally {
     database.close();
   }
@@ -106,6 +130,49 @@ test('enforces task status transitions and preserves parsed snapshot isolation',
     const snapshot = render.findTaskById(task.id)?.snapshot as { attempts: number };
     snapshot.attempts = 10;
     assert.equal((render.findTaskById(task.id)?.snapshot as { attempts: number }).attempts, 0);
+  } finally {
+    database.close();
+  }
+});
+
+test('rejects inherited status names at every render status entry point', () => {
+  const { database, render } = repository();
+  try {
+    assert.throws(
+      () => render.createTask({ kind: 'render', status: 'toString' as TaskStatus, snapshot: {} }),
+      /unknown.*status/i,
+    );
+    const task = render.createTask({ kind: 'render', snapshot: {} });
+    assert.throws(
+      () => render.createComfyJob({
+        taskId: task.id,
+        externalJobId: 'comfy-inherited-status',
+        status: 'constructor' as TaskStatus,
+        workflow: {},
+        snapshot: {},
+      }),
+      /unknown.*status/i,
+    );
+    const job = render.createComfyJob({
+      taskId: task.id,
+      externalJobId: 'comfy-valid-status',
+      status: 'queued',
+      workflow: {},
+      snapshot: {},
+    });
+    assert.throws(
+      () => render.createResult({
+        taskId: task.id,
+        comfyJobId: job.id,
+        status: 'toString' as TaskStatus,
+        snapshot: {},
+      }),
+      /unknown.*status/i,
+    );
+    assert.throws(() => render.updateTaskStatus(task.id, 'constructor' as TaskStatus), /unknown.*status/i);
+    assert.throws(() => render.updateComfyJobStatus(job.id, 'toString' as TaskStatus), /unknown.*status/i);
+    const result = render.createResult({ taskId: task.id, comfyJobId: job.id, status: 'succeeded', snapshot: {} });
+    assert.throws(() => render.updateResultStatus(result.id, 'constructor' as TaskStatus), /unknown.*status/i);
   } finally {
     database.close();
   }
@@ -150,6 +217,27 @@ test('persists unique Comfy jobs and multiple idempotent result outputs', () => 
     assert.throws(
       () => render.createResult({ taskId: task.id, outputKey: 'image-0', idempotencyKey: 'result-conflict', status: 'succeeded', snapshot: {} }),
       /output|duplicate|unique/i,
+    );
+  } finally {
+    database.close();
+  }
+});
+
+test('rejects a result whose Comfy job belongs to another task', () => {
+  const { database, render } = repository();
+  try {
+    const firstTask = render.createTask({ kind: 'render', snapshot: {} });
+    const secondTask = render.createTask({ kind: 'render', snapshot: {} });
+    const job = render.createComfyJob({
+      taskId: firstTask.id,
+      externalJobId: 'comfy-task-ownership',
+      status: 'queued',
+      workflow: {},
+      snapshot: {},
+    });
+    assert.throws(
+      () => render.createResult({ taskId: secondTask.id, comfyJobId: job.id, status: 'succeeded', snapshot: {} }),
+      /task|comfy|mismatch|belong/i,
     );
   } finally {
     database.close();

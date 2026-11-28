@@ -300,7 +300,7 @@ const taskTransitions: Record<TaskStatus, readonly TaskStatus[]> = {
 };
 
 function assertTaskStatus(value: string): asserts value is TaskStatus {
-  if (!(value in taskTransitions)) throw new Error(`Unknown task status: ${value}`);
+  if (!Object.hasOwn(taskTransitions, value)) throw new Error(`Unknown task status: ${value}`);
 }
 
 function assertTransition(from: TaskStatus, to: TaskStatus): void {
@@ -413,7 +413,13 @@ export class RenderTasksRepository {
       if (input.idempotencyKey) {
         const existing = this.database.prepare('SELECT * FROM tasks WHERE idempotency_key = ?').get(input.idempotencyKey) as TaskRow | undefined;
         if (existing) {
-          if (existing.kind !== input.kind || !sameJson(existing.snapshot_json, snapshotJson)) {
+          if (
+            existing.id !== (input.id ?? existing.id) ||
+            existing.kind !== input.kind ||
+            existing.status !== status ||
+            (input.createdAt !== undefined && existing.created_at !== createdAt) ||
+            !sameJson(existing.snapshot_json, snapshotJson)
+          ) {
             throw new Error(`Task idempotency conflict for key ${input.idempotencyKey}`);
           }
           return existing.id;
@@ -499,6 +505,7 @@ export class RenderTasksRepository {
     assertComfyStatus(status);
     const row = this.database.prepare('SELECT * FROM comfy_jobs WHERE id = ?').get(id) as ComfyJobRow | undefined;
     if (!row) throw new Error(`Comfy job ${id} was not found`);
+    assertComfyStatus(row.status);
     if (row.status !== status && !comfyTransitions[row.status].includes(status)) {
       throw new Error(`Invalid Comfy job status transition from ${row.status} to ${status}`);
     }
@@ -516,6 +523,13 @@ export class RenderTasksRepository {
     assertUtcIso(createdAt, 'createdAt');
     const id = input.id ?? randomUUID();
     const resultId = this.database.transaction(() => {
+      if (input.comfyJobId) {
+        const job = this.database.prepare('SELECT task_id FROM comfy_jobs WHERE id = ?').get(input.comfyJobId) as { task_id: string } | undefined;
+        if (!job) throw new Error(`Comfy job ${input.comfyJobId} was not found`);
+        if (job.task_id !== input.taskId) {
+          throw new Error(`Comfy job ${input.comfyJobId} belongs to task ${job.task_id}, not ${input.taskId}`);
+        }
+      }
       if (input.idempotencyKey) {
         const existing = this.database.prepare('SELECT * FROM results WHERE idempotency_key = ?').get(input.idempotencyKey) as ResultRow | undefined;
         if (existing) {
@@ -569,6 +583,7 @@ export class RenderTasksRepository {
     assertResultStatus(status);
     const row = this.database.prepare('SELECT * FROM results WHERE id = ?').get(id) as ResultRow | undefined;
     if (!row) throw new Error(`Result ${id} was not found`);
+    assertResultStatus(row.status);
     if (row.status !== status && !comfyTransitions[row.status].includes(status)) {
       throw new Error(`Invalid result status transition from ${row.status} to ${status}`);
     }
@@ -604,9 +619,9 @@ const comfyTransitions: Record<ComfyJobStatus, readonly ComfyJobStatus[]> = {
 };
 
 function assertComfyStatus(value: string): asserts value is ComfyJobStatus {
-  if (!(value in comfyTransitions)) throw new Error(`Unknown Comfy job status: ${value}`);
+  if (!Object.hasOwn(comfyTransitions, value)) throw new Error(`Unknown Comfy job status: ${value}`);
 }
 
 function assertResultStatus(value: string): asserts value is ResultStatus {
-  if (!(value in comfyTransitions)) throw new Error(`Unknown result status: ${value}`);
+  if (!Object.hasOwn(comfyTransitions, value)) throw new Error(`Unknown result status: ${value}`);
 }
