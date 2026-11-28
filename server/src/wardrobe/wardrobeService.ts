@@ -234,8 +234,8 @@ export class WardrobeService {
     this.wardrobe = new WardrobeRepository(database);
   }
 
-  public list(): WardrobeItemView[] {
-    return this.wardrobe.listCurrentVersions().map(({ item, version }) => this.toView(item, version));
+  public list(includeArchived = false): WardrobeItemView[] {
+    return this.wardrobe.listCurrentVersions(includeArchived).map(({ item, version }) => this.toView(item, version));
   }
 
   public find(id: string): WardrobeItemView | undefined {
@@ -318,7 +318,7 @@ export class WardrobeService {
     return {
       id: item.id,
       slug: item.slug,
-      status: snapshot.status as string,
+      status: item.status === 'archived' ? 'archived' : snapshot.status as string,
       createdAt: item.createdAt,
       currentVersion: output,
     };

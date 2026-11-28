@@ -42,9 +42,12 @@ export async function requestNoContent(input: RequestInfo | URL, init?: RequestI
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
-export const wardrobeItemsQuery = queryOptions({
-  queryKey: ['wardrobe', 'items'] as const,
-  queryFn: async () => (await requestJson<WardrobeItemsResponse>('/api/wardrobe/items')).data,
+export const wardrobeItemsQuery = (includeArchived = false) => queryOptions({
+  queryKey: ['wardrobe', 'items', { includeArchived }] as const,
+  queryFn: async () => {
+    const query = includeArchived ? '?includeArchived=true' : ''
+    return (await requestJson<WardrobeItemsResponse>(`/api/wardrobe/items${query}`)).data
+  },
 })
 
 export const wardrobeItemQuery = (id: string) => queryOptions({

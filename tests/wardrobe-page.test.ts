@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { filterWardrobeItems } from '../src/routes/wardrobe'
+import { buildWardrobeVersionPayload, filterWardrobeItems } from '../src/routes/wardrobe'
 import type { WardrobeItem } from '../src/types/wardrobe'
 
 const item = (overrides: Partial<WardrobeItem>): WardrobeItem => ({
@@ -53,4 +53,17 @@ test('shows archived items only when archived status is selected', () => {
 
   assert.deepEqual(filterWardrobeItems([active, archived], { query: '', category: 'all', status: 'active' }).map((entry) => entry.id), ['active'])
   assert.deepEqual(filterWardrobeItems([active, archived], { query: '', category: 'all', status: 'archived' }).map((entry) => entry.id), ['archived'])
+})
+
+test('sends explicit null when editing an item and clearing attributes', () => {
+  const current = item({ currentVersion: { ...item({}).currentVersion, attributes: { color: 'blue' } } }).currentVersion
+
+  assert.deepEqual(buildWardrobeVersionPayload({
+    name: current.name,
+    category: current.category,
+    status: current.status,
+    tags: current.tags,
+    attributes: undefined,
+    assetId: current.assetId,
+  }, current), { attributes: null })
 })

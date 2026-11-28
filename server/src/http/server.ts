@@ -67,7 +67,8 @@ async function route(
   }
 
   if (method === 'GET' && path === '/api/wardrobe/items') {
-    sendJson(response, 200, { data: wardrobe.list() });
+    const includeArchived = url.searchParams.get('includeArchived') === 'true';
+    sendJson(response, 200, { data: wardrobe.list(includeArchived) });
     return;
   }
 

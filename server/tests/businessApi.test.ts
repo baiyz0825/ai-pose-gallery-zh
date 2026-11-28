@@ -84,6 +84,27 @@ test('health and empty wardrobe list return the envelope contract', async () => 
   });
 });
 
+test('wardrobe list defaults to active items and includes archived items explicitly', async () => {
+  await withFixture(async ({ baseUrl, assetId }) => {
+    const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'archivable', name: 'Archivable', category: 'upper', assetId }),
+    });
+    const archived = await fetch(`${baseUrl}/api/wardrobe/items/${created.body.data.id}`, { method: 'DELETE' });
+    assert.equal(archived.status, 204);
+
+    const activeOnly = await jsonRequest(baseUrl, '/api/wardrobe/items');
+    assert.equal(activeOnly.response.status, 200);
+    assert.deepEqual(activeOnly.body, { data: [] });
+
+    const withArchived = await jsonRequest(baseUrl, '/api/wardrobe/items?includeArchived=true');
+    assert.equal(withArchived.response.status, 200);
+    assert.equal(withArchived.body.data.length, 1);
+    assert.equal(withArchived.body.data[0].status, 'archived');
+  });
+});
+
 test('asset summaries and content endpoint never expose an absolute path', async () => {
   await withFixture(async ({ baseUrl, assetId }) => {
     const list = await jsonRequest(baseUrl, '/api/assets');
@@ -177,6 +198,23 @@ test('item versions increment and preserve the old snapshot', async () => {
     assert.equal(afterAssetMutation.body.data.currentVersion.name, 'Second');
     assert.equal(afterAssetMutation.body.data.currentVersion.category, 'outerwear');
     assert.equal(afterAssetMutation.body.data.currentVersion.assetId, assetId);
+  });
+});
+
+test('item versions accept null attributes to clear the previous value', async () => {
+  await withFixture(async ({ baseUrl, assetId }) => {
+    const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'clear-attributes', name: 'Clear attributes', category: 'upper', assetId, attributes: { color: 'blue' } }),
+    });
+    const id = created.body.data.id;
+
+    const cleared = await jsonRequest(baseUrl, `/api/wardrobe/items/${id}/versions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ attributes: null }),
+    });
+    assert.equal(cleared.response.status, 201);
+    assert.equal(cleared.body.data.currentVersion.attributes, null);
   });
 });
 

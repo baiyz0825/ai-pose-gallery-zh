@@ -24,7 +24,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/lib/notifications'
-import type { WardrobeAssetSummary, WardrobeCategory, WardrobeItem, WardrobeStatus } from '@/types/wardrobe'
+import type { CreateWardrobeVersionPayload, WardrobeAssetSummary, WardrobeCategory, WardrobeItem, WardrobeStatus } from '@/types/wardrobe'
 
 const CATEGORY_OPTIONS: Array<{ value: WardrobeCategory; label: string }> = [
   { value: 'upper', label: '上装' },
@@ -92,7 +92,7 @@ function getErrorMessage(error: unknown): string {
 export const Route = createFileRoute('/wardrobe')({
   staticData: { title: '衣橱' },
   loader: ({ context }) => Promise.all([
-    context.queryClient.ensureQueryData(wardrobeItemsQuery),
+    context.queryClient.ensureQueryData(wardrobeItemsQuery(false)),
     context.queryClient.ensureQueryData(wardrobeAssetsQuery),
   ]),
   pendingComponent: () => <Skeleton className="h-[540px] rounded-[22px]" />,
@@ -108,6 +108,27 @@ type EditorForm = {
   tags: string
   attributes: string
   assetId: string
+}
+
+export function buildWardrobeVersionPayload(
+  form: {
+    name: string
+    category: WardrobeCategory
+    status: WardrobeStatus
+    tags: string[]
+    attributes: unknown | undefined
+    assetId: string
+  },
+  current: WardrobeItem['currentVersion'],
+): CreateWardrobeVersionPayload | null {
+  const payload: CreateWardrobeVersionPayload = {}
+  if (form.name !== current.name) payload.name = form.name
+  if (form.category !== current.category) payload.category = form.category
+  if (form.status !== current.status) payload.status = form.status
+  if (!valuesEqual(form.tags, current.tags)) payload.tags = form.tags
+  if (!valuesEqual(form.attributes, current.attributes)) payload.attributes = form.attributes === undefined ? null : form.attributes
+  if (form.assetId !== current.assetId) payload.assetId = form.assetId
+  return Object.keys(payload).length === 0 ? null : payload
 }
 
 function emptyEditorForm(assets: WardrobeAssetSummary[]): EditorForm {
@@ -137,10 +158,11 @@ function editorFormForItem(item: WardrobeItem): EditorForm {
 
 function WardrobePage() {
   const queryClient = useQueryClient()
-  const { data: items } = useSuspenseQuery(wardrobeItemsQuery)
+  const [filters, setFilters] = useState<WardrobeFilters>({ query: '', category: 'all', status: 'active' })
+  const includeArchived = filters.status === 'archived'
+  const { data: items } = useSuspenseQuery(wardrobeItemsQuery(includeArchived))
   const { data: assets } = useSuspenseQuery(wardrobeAssetsQuery)
   const wardrobeAssets = useMemo(() => assets.filter((asset) => asset.kind === 'wardrobe'), [assets])
-  const [filters, setFilters] = useState<WardrobeFilters>({ query: '', category: 'all', status: 'active' })
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingItem, setEditingItem] = useState<WardrobeItem | null>(null)
   const [form, setForm] = useState<EditorForm>(() => emptyEditorForm(wardrobeAssets))
@@ -180,7 +202,7 @@ function WardrobePage() {
   }
 
   const invalidateWardrobeQueries = async (itemId?: string) => {
-    const invalidations = [queryClient.invalidateQueries({ queryKey: wardrobeItemsQuery.queryKey })]
+    const invalidations = [queryClient.invalidateQueries({ queryKey: ['wardrobe', 'items'] })]
     if (itemId) invalidations.push(queryClient.invalidateQueries({ queryKey: wardrobeItemQuery(itemId).queryKey }))
     await Promise.all(invalidations)
   }
@@ -212,15 +234,16 @@ function WardrobePage() {
       if (editingItem) {
         const current = editingItem.currentVersion
         const tags = form.tags.split(',').map((tag) => tag.trim()).filter(Boolean)
-        const payload: Record<string, unknown> = {}
-        if (name !== current.name) payload.name = name
-        if (form.category !== current.category) payload.category = form.category
-        if (form.status !== current.status) payload.status = form.status
-        if (!valuesEqual(tags, current.tags)) payload.tags = tags
-        if (!valuesEqual(attributes, current.attributes)) payload.attributes = attributes
-        if (form.assetId !== current.assetId) payload.assetId = form.assetId
+        const payload = buildWardrobeVersionPayload({
+          name,
+          category: form.category,
+          status: form.status,
+          tags,
+          attributes,
+          assetId: form.assetId,
+        }, current)
 
-        if (Object.keys(payload).length === 0) {
+        if (!payload) {
           setFormError('请至少修改一项内容')
           return
         }
