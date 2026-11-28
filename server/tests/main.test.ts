@@ -8,6 +8,7 @@ test('runtime config uses business defaults', () => {
     port: 8787,
     databasePath: '/data/business.sqlite',
     assetsRoot: '/data/assets',
+    comfyuiUrl: 'http://127.0.0.1:8188',
   });
 });
 
@@ -17,10 +18,14 @@ test('runtime config reads business environment values', () => {
     BUSINESS_PORT: '9000',
     BUSINESS_DB_PATH: '/tmp/business.sqlite',
     BUSINESS_ASSETS_ROOT: '/tmp/assets',
+    COMFYUI_URL: 'http://comfy:8188',
+    COMFYUI_API_KEY: 'runtime-secret',
   }), {
     host: '127.0.0.1',
     port: 9000,
     databasePath: '/tmp/business.sqlite',
     assetsRoot: '/tmp/assets',
+    comfyuiUrl: 'http://comfy:8188',
+    comfyuiApiKey: 'runtime-secret',
   });
 });

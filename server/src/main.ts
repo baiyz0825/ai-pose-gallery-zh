@@ -4,12 +4,15 @@ import { fileURLToPath } from 'node:url';
 import { ContentAddressedStore } from './assets/contentAddressedStore.js';
 import { createDatabase, type SqliteDatabase } from './db/database.js';
 import { createBusinessServer } from './http/server.js';
+import { ComfyClient } from './render/comfyClient.js';
 
 export type RuntimeConfig = {
   host: string;
   port: number;
   databasePath: string;
   assetsRoot: string;
+  comfyuiUrl: string;
+  comfyuiApiKey?: string;
 };
 
 export function readRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
@@ -22,6 +25,8 @@ export function readRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
     port,
     databasePath: env.BUSINESS_DB_PATH || '/data/business.sqlite',
     assetsRoot: env.BUSINESS_ASSETS_ROOT || '/data/assets',
+    comfyuiUrl: env.COMFYUI_URL || 'http://127.0.0.1:8188',
+    ...(env.COMFYUI_API_KEY ? { comfyuiApiKey: env.COMFYUI_API_KEY } : {}),
   };
 }
 
@@ -31,7 +36,8 @@ export async function startBusinessServer(config = readRuntimeConfig()): Promise
   await Promise.all([mkdir(dirname(config.databasePath), { recursive: true }), mkdir(config.assetsRoot, { recursive: true })]);
   const database = createDatabase(config.databasePath);
   const contentStore = new ContentAddressedStore(config.assetsRoot);
-  const server = createBusinessServer({ database, contentStore });
+  const comfyClient = new ComfyClient({ baseUrl: config.comfyuiUrl, ...(config.comfyuiApiKey ? { apiKey: config.comfyuiApiKey } : {}) });
+  const server = createBusinessServer({ database, contentStore, comfyClient });
 
   try {
     await new Promise<void>((resolveListen, rejectListen) => {

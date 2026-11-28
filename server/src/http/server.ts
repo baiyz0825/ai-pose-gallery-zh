@@ -4,12 +4,15 @@ import { ContentAddressedStore, ContentAddressedStoreError } from '../assets/con
 import type { SqliteDatabase } from '../db/database.js';
 import { AssetsRepository } from '../db/repositories/assetsRepository.js';
 import { assetSummary, WardrobeService, WardrobeServiceError } from '../wardrobe/wardrobeService.js';
+import { ComfyClient } from '../render/comfyClient.js';
+import { RenderService, RenderServiceError } from '../render/renderService.js';
 
 const MAX_JSON_BYTES = 1024 * 1024;
 
 type BusinessServerOptions = {
   database: SqliteDatabase;
   contentStore: ContentAddressedStore;
+  comfyClient?: ComfyClient;
 };
 
 type HttpError = {
@@ -18,13 +21,14 @@ type HttpError = {
   message: string;
 };
 
-export function createBusinessServer({ database, contentStore }: BusinessServerOptions): Server {
+export function createBusinessServer({ database, contentStore, comfyClient }: BusinessServerOptions): Server {
   const assets = new AssetsRepository(database);
   const wardrobe = new WardrobeService(database);
+  const render = comfyClient ? new RenderService({ database, contentStore, comfyClient }) : undefined;
 
   return createServer(async (request, response) => {
     try {
-      await route(request, response, assets, wardrobe, contentStore);
+      await route(request, response, assets, wardrobe, contentStore, render);
     } catch (error) {
       const mapped = mapError(error);
       sendJson(response, mapped.status, { error: { code: mapped.code, message: mapped.message } });
@@ -38,6 +42,7 @@ async function route(
   assets: AssetsRepository,
   wardrobe: WardrobeService,
   contentStore: ContentAddressedStore,
+  render: RenderService | undefined,
 ): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://localhost');
   const path = url.pathname;
@@ -95,6 +100,39 @@ async function route(
     response.writeHead(204);
     response.end();
     return;
+  }
+
+  if (path.startsWith('/api/render/')) {
+    if (!render) throw httpError(503, 'RENDER_UNAVAILABLE', 'Render service is not configured');
+    if (method === 'POST' && path === '/api/render/recipes') {
+      const recipe = render.createRecipe(await readJsonBody(request) as Parameters<RenderService['createRecipe']>[0]);
+      sendJson(response, 201, { data: recipe });
+      return;
+    }
+    if (method === 'POST' && path === '/api/render/tasks') {
+      const key = request.headers['idempotency-key'];
+      if (typeof key !== 'string' || key.trim() === '') throw httpError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required');
+      const task = await render.createTask(await readJsonBody(request) as Parameters<RenderService['createTask']>[0], key);
+      sendJson(response, 201, { data: task });
+      return;
+    }
+    const taskMatch = /^\/api\/render\/tasks\/([^/]+)$/.exec(path);
+    const resultsMatch = /^\/api\/render\/tasks\/([^/]+)\/results$/.exec(path);
+    const reconcileMatch = /^\/api\/render\/tasks\/([^/]+)\/reconcile$/.exec(path);
+    if (method === 'GET' && resultsMatch) {
+      const view = render.view(decodePathPart(resultsMatch[1]));
+      sendJson(response, 200, { data: view.results });
+      return;
+    }
+    if (method === 'POST' && reconcileMatch) {
+      const view = await render.reconcileTask(decodePathPart(reconcileMatch[1]));
+      sendJson(response, 200, { data: view });
+      return;
+    }
+    if (method === 'GET' && taskMatch) {
+      sendJson(response, 200, { data: render.view(decodePathPart(taskMatch[1])) });
+      return;
+    }
   }
 
   throw httpError(404, 'NOT_FOUND', 'Route was not found');
@@ -165,6 +203,9 @@ function httpError(status: number, code: string, message: string): HttpError {
 
 function mapError(error: unknown): HttpError {
   if (isHttpError(error)) return error;
+  if (error instanceof RenderServiceError) {
+    return httpError(error.status, `RENDER_${error.code}`, error.message);
+  }
   if (error instanceof WardrobeServiceError) {
     switch (error.code) {
       case 'ITEM_NOT_FOUND': return httpError(404, 'WARDROBE_NOT_FOUND', error.message);

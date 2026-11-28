@@ -52,6 +52,11 @@ export type CreateTaskInput = {
   createdAt?: string;
 };
 
+export type CreateTaskWithComfyJobInput = {
+  task: CreateTaskInput;
+  job: Omit<CreateComfyJobInput, 'taskId'>;
+};
+
 export type TaskRecord = {
   id: string;
   kind: string;
@@ -64,7 +69,7 @@ export type TaskRecord = {
 export type CreateComfyJobInput = {
   id?: string;
   taskId: string;
-  externalJobId: string;
+  externalJobId?: string | null;
   status: ComfyJobStatus;
   workflow: unknown;
   snapshot: unknown;
@@ -74,7 +79,7 @@ export type CreateComfyJobInput = {
 export type ComfyJobRecord = {
   id: string;
   taskId: string;
-  externalJobId: string;
+  externalJobId: string | null;
   status: ComfyJobStatus;
   workflow: unknown;
   snapshot: unknown;
@@ -436,6 +441,40 @@ export class RenderTasksRepository {
     return task;
   }
 
+  public createTaskWithComfyJob(input: CreateTaskWithComfyJobInput): { task: TaskRecord; job: ComfyJobRecord } {
+    const taskInput = input.task;
+    assertNonEmpty(taskInput.kind, 'kind');
+    const taskStatus = taskInput.status ?? 'pending';
+    assertTaskStatus(taskStatus);
+    const taskSnapshotJson = encodeJson(taskInput.snapshot, 'task snapshot');
+    assertOptionalKey(taskInput.idempotencyKey, 'idempotencyKey');
+    const taskCreatedAt = taskInput.createdAt ?? utcNow();
+    assertUtcIso(taskCreatedAt, 'createdAt');
+    const taskId = taskInput.id ?? randomUUID();
+    const jobInput = input.job;
+    assertComfyStatus(jobInput.status);
+    if (jobInput.externalJobId !== null && jobInput.externalJobId !== undefined) assertNonEmpty(jobInput.externalJobId, 'externalJobId');
+    const workflowJson = encodeJson(jobInput.workflow, 'Comfy job workflow');
+    const jobSnapshotJson = encodeJson(jobInput.snapshot, 'Comfy job snapshot');
+    const jobCreatedAt = jobInput.createdAt ?? taskCreatedAt;
+    assertUtcIso(jobCreatedAt, 'createdAt');
+    const jobId = jobInput.id ?? randomUUID();
+    this.database.transaction(() => {
+      this.database.prepare(`
+        INSERT INTO tasks (id, kind, status, snapshot_json, idempotency_key, created_at)
+        VALUES (@id, @kind, @status, @snapshotJson, @idempotencyKey, @createdAt)
+      `).run({ id: taskId, kind: taskInput.kind, status: taskStatus, snapshotJson: taskSnapshotJson, idempotencyKey: taskInput.idempotencyKey ?? null, createdAt: taskCreatedAt });
+      this.database.prepare(`
+        INSERT INTO comfy_jobs (id, task_id, external_job_id, status, workflow_json, snapshot_json, created_at)
+        VALUES (@id, @taskId, @externalJobId, @status, @workflowJson, @snapshotJson, @createdAt)
+      `).run({ id: jobId, taskId, externalJobId: jobInput.externalJobId ?? null, status: jobInput.status, workflowJson, snapshotJson: jobSnapshotJson, createdAt: jobCreatedAt });
+    })();
+    const task = this.findTaskById(taskId);
+    const job = this.findComfyJobById(jobId);
+    if (!task || !job) throw new Error('Render task or Comfy job was not created');
+    return { task, job };
+  }
+
   public findTaskById(id: string): TaskRecord | undefined {
     const row = this.database.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
     return row ? toTask(row) : undefined;
@@ -469,7 +508,7 @@ export class RenderTasksRepository {
 
   public createComfyJob(input: CreateComfyJobInput): ComfyJobRecord {
     assertNonEmpty(input.taskId, 'taskId');
-    assertNonEmpty(input.externalJobId, 'externalJobId');
+    if (input.externalJobId !== null && input.externalJobId !== undefined) assertNonEmpty(input.externalJobId, 'externalJobId');
     assertComfyStatus(input.status);
     const workflowJson = encodeJson(input.workflow, 'Comfy job workflow');
     const snapshotJson = encodeJson(input.snapshot, 'Comfy job snapshot');
@@ -480,7 +519,7 @@ export class RenderTasksRepository {
       this.database.prepare(`
         INSERT INTO comfy_jobs (id, task_id, external_job_id, status, workflow_json, snapshot_json, created_at)
         VALUES (@id, @taskId, @externalJobId, @status, @workflowJson, @snapshotJson, @createdAt)
-      `).run({ id, taskId: input.taskId, externalJobId: input.externalJobId, status: input.status, workflowJson, snapshotJson, createdAt });
+      `).run({ id, taskId: input.taskId, externalJobId: input.externalJobId ?? null, status: input.status, workflowJson, snapshotJson, createdAt });
     })();
     const job = this.findComfyJobById(id);
     if (!job) throw new Error(`Comfy job ${id} was not created`);
@@ -495,6 +534,13 @@ export class RenderTasksRepository {
   public findComfyJobByExternalId(externalJobId: string): ComfyJobRecord | undefined {
     const row = this.database.prepare('SELECT * FROM comfy_jobs WHERE external_job_id = ?').get(externalJobId) as ComfyJobRow | undefined;
     return row ? toComfyJob(row) : undefined;
+  }
+
+  public updateComfyJobExternalId(id: string, externalJobId: string | null): ComfyJobRecord {
+    if (externalJobId !== null) assertNonEmpty(externalJobId, 'externalJobId');
+    const result = this.database.prepare('UPDATE comfy_jobs SET external_job_id = ? WHERE id = ?').run(externalJobId, id);
+    if (result.changes === 0) throw new Error(`Comfy job ${id} was not found`);
+    return this.findComfyJobById(id) as ComfyJobRecord;
   }
 
   public listComfyJobs(taskId: string): ComfyJobRecord[] {
