@@ -56,6 +56,38 @@ test('unknown reconcile outcome uses a non-success HTTP status', async () => {
   }
 });
 
+test('completed history without output images returns a retryable HTTP outcome', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'render-http-empty-output-'));
+  const database = createDatabase(':memory:');
+  let call = 0;
+  const comfyClient = new ComfyClient({ baseUrl: 'http://comfy.test', fetch: async () => {
+    call += 1;
+    if (call === 1) return new Response(JSON.stringify({ prompt_id: 'empty-output-prompt' }), { headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify({ 'empty-output-prompt': { status: { status_str: 'success', completed: true }, outputs: {} } }), { headers: { 'content-type': 'application/json' } });
+  } });
+  const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root), comfyClient });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    const recipeResponse = await fetch(`${base}/api/render/recipes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'empty-output-http', recipe: {}, inputs: [] }) });
+    const recipe = (await recipeResponse.json() as any).data;
+    const taskResponse = await fetch(`${base}/api/render/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'empty-output-http-key' }, body: JSON.stringify({ recipeId: recipe.id, workflow: {} }) });
+    const task = (await taskResponse.json() as any).data;
+    const reconcile = await fetch(`${base}/api/render/tasks/${task.task.id}/reconcile`, { method: 'POST' });
+    assert.equal(reconcile.status, 503);
+    const body = await reconcile.json() as any;
+    assert.equal(body.data.task.status, 'failed');
+    assert.equal(body.data.retryable, true);
+    assert.equal(body.error.code, 'RENDER_TEMPORARY');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('render HTTP routes create, query, reconcile, and return results', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-'));
   const database = createDatabase(':memory:');

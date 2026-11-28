@@ -158,7 +158,7 @@ export class RenderService {
       throw new RenderServiceError('VALIDATION_ERROR', 'name is required');
     }
     if (!('recipe' in input)) throw new RenderServiceError('VALIDATION_ERROR', 'recipe is required');
-    const version = input.version ?? 1;
+    let version = input.version ?? 1;
     if (!Number.isInteger(version) || version <= 0) throw new RenderServiceError('VALIDATION_ERROR', 'version must be a positive integer');
     if (input.inputs !== undefined && !Array.isArray(input.inputs)) throw new RenderServiceError('VALIDATION_ERROR', 'inputs must be an array');
     const inputs = (input.inputs ?? []).map((item, position) => {
@@ -187,17 +187,23 @@ export class RenderService {
         position: resolvedPosition,
       };
     });
-    try {
-      return freezeDeep(this.render.createRecipe({
-        name: input.name.trim(),
-        version,
-        recipe: sanitizePublic(cloneJson(input.recipe)),
-        snapshot: sanitizePublic(cloneJson({ name: input.name.trim(), version, recipe: input.recipe, inputs })),
-        inputs: inputs.map((item) => ({ ...item, snapshot: sanitizePublic(item.snapshot) })),
-      }));
-    } catch (error) {
-      if (error instanceof RenderServiceError) throw error;
-      throw new RenderServiceError('RECIPE_CONFLICT', error instanceof Error ? error.message : 'Recipe could not be created', 409);
+    const name = input.name.trim();
+    const recipe = sanitizePublic(cloneJson(input.recipe));
+    const persistedInputs = inputs.map((item) => ({ ...item, snapshot: sanitizePublic(item.snapshot) }));
+    while (true) {
+      const snapshot = sanitizePublic(cloneJson({ name, version, recipe: input.recipe, inputs }));
+      const existing = this.render.findRecipeByNameAndVersion(name, version);
+      if (existing) {
+        if (JSON.stringify(existing.snapshot) === JSON.stringify(snapshot)) return freezeDeep(existing);
+        version += 1;
+        continue;
+      }
+      try {
+        return freezeDeep(this.render.createRecipe({ name, version, recipe, snapshot, inputs: persistedInputs }));
+      } catch (error) {
+        if (error instanceof RenderServiceError) throw error;
+        throw new RenderServiceError('RECIPE_CONFLICT', error instanceof Error ? error.message : 'Recipe could not be created', 409);
+      }
     }
   }
 
@@ -215,12 +221,19 @@ export class RenderService {
       if (JSON.stringify(existing.snapshot) !== JSON.stringify(snapshot)) throw new RenderServiceError('IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used for a different payload', 409);
       return this.view(existing.id);
     }
-    const created = this.render.createTaskWithComfyJob({
-      task: { kind: 'render', status: 'pending', snapshot, idempotencyKey: requestKey },
-      job: { externalJobId: null, status: 'pending', workflow: input.workflow, snapshot: { recipeId: recipe.id, recipeVersion: recipe.version, requestFingerprint: fingerprint } },
-    });
+    let created;
+    try {
+      created = this.render.createTaskWithComfyJob({
+        task: { kind: 'render', status: 'pending', snapshot, idempotencyKey: requestKey },
+        job: { externalJobId: null, status: 'pending', workflow: input.workflow, snapshot: { recipeId: recipe.id, recipeVersion: recipe.version, requestFingerprint: fingerprint } },
+      });
+    } catch (error) {
+      if (error instanceof Error && /idempotency conflict/i.test(error.message)) throw new RenderServiceError('IDEMPOTENCY_CONFLICT', error.message, 409);
+      throw error;
+    }
     const task = created.task;
     const job = created.job;
+    if (created.reused) return this.view(task.id);
     try {
       const submitted = await this.options.comfyClient.submitPrompt(input.workflow);
       this.render.updateComfyJobExternalId(job.id, submitted.promptId);
@@ -316,8 +329,14 @@ export class RenderService {
       this.render.updateTaskStatus(id, 'failed');
       return { ...this.view(id), outcome: 'terminal_failure', errorCode: 'terminal_failure', error: 'ComfyUI execution failed' };
     }
+    const outputs = outputImages(history);
+    if (outputs.length === 0) {
+      this.render.updateComfyJobStatus(job.id, 'failed');
+      this.render.updateTaskStatus(id, 'failed');
+      return { ...this.view(id), retryable: true, outcome: 'temporary', errorCode: 'temporary', error: 'ComfyUI completed without valid output images' };
+    }
     if (this.view(id).task.status === 'queued' || this.view(id).task.status === 'pending') this.render.updateTaskStatus(id, 'running');
-    for (const output of outputImages(history)) {
+    for (const output of outputs) {
       if (this.render.findResultByOutputKey(id, output.key)) continue;
       try {
         const downloaded = await this.options.comfyClient.getView(output.filename, output.subfolder, output.type);

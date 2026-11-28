@@ -50,18 +50,21 @@ export interface CreatedServerRenderTask {
 }
 
 const SECRET_FIELD = /(?:api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|secret|token)/i
+const PRIVATE_PATH_FIELD = /(?:^|[_-])(?:file)?path$|(?:^|[_-])storagekey$/i
+const ABSOLUTE_PATH = /^(?:file:\/\/|[A-Za-z]:[\\/]|\\\\|\/)/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function publicValue(value: unknown): RenderJsonValue {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'string') return ABSOLUTE_PATH.test(value) ? '[REDACTED_PATH]' : value
+  if (value === null || typeof value === 'boolean') return value
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   if (Array.isArray(value)) return value.map(publicValue)
   if (isRecord(value)) {
     return Object.fromEntries(Object.entries(value)
-      .filter(([key]) => !SECRET_FIELD.test(key))
+      .filter(([key]) => !SECRET_FIELD.test(key) && !PRIVATE_PATH_FIELD.test(key))
       .map(([key, child]) => [key, publicValue(child)]))
   }
   return String(value)
@@ -83,6 +86,28 @@ async function digest(value: string): Promise<string> {
   return Array.from({ length: 8 }, (_, index) => (hash + index * 2654435761 >>> 0).toString(16).padStart(8, '0')).join('')
 }
 
+function recipeInputs(snapshot: RenderJsonValue): Array<{ inputKind: string; position: number; snapshot: RenderJsonValue }> {
+  const recipe = isRecord(snapshot) && isRecord(snapshot.recipe) ? snapshot.recipe : {}
+  const entries: Array<{ inputKind: string; value: unknown }> = []
+  for (const inputKind of ['portrait', 'costume', 'pose']) {
+    const value = recipe[inputKind]
+    if (value !== null && value !== undefined) entries.push({ inputKind, value })
+  }
+  if (isRecord(recipe.workflowImages)) {
+    for (const value of Object.values(recipe.workflowImages)) entries.push({ inputKind: 'workflow-image', value })
+  }
+  if (Array.isArray(recipe.extraImages)) {
+    for (const value of recipe.extraImages) entries.push({ inputKind: 'extra-image', value })
+  }
+  return entries.map(({ inputKind, value }, position) => ({ inputKind, position, snapshot: publicValue(value) }))
+}
+
+async function stableRecipeName(name: string, snapshot: RenderJsonValue): Promise<string> {
+  const base = name.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'studio'
+  const hash = await digest(stableJson(snapshot))
+  return `${base}-${hash.slice(0, 16)}`
+}
+
 export function publicGenerationSnapshot(snapshot: unknown): RenderJsonValue {
   return publicValue(snapshot)
 }
@@ -99,10 +124,11 @@ function taskViewOrThrow(view: RenderTaskView | undefined, operation: string): R
 export async function createServerRenderTask(params: CreateServerRenderTaskParams): Promise<CreatedServerRenderTask> {
   const snapshot = publicGenerationSnapshot(params.snapshot)
   const workflow = publicGenerationSnapshot(params.workflow) as RenderJsonObject
+  const inputs = recipeInputs(snapshot)
   const idempotencyKey = await renderTaskIdempotencyKey(snapshot, workflow)
   let recipe
   try {
-    recipe = await createRenderRecipe({ name: params.name, version: 1, recipe: snapshot })
+    recipe = await createRenderRecipe({ name: await stableRecipeName(params.name, snapshot), version: 1, recipe: snapshot, inputs })
   } catch (error) {
     if (isRenderApiUnavailable(error) || !(error instanceof RenderApiError)) throw new ServerRenderApiUnavailableError('Render API is unavailable')
     throw error
@@ -110,7 +136,7 @@ export async function createServerRenderTask(params: CreateServerRenderTaskParam
   if (!recipe) throw new ServerRenderApiUnavailableError('Render recipe was not created')
   let taskView: RenderTaskView | undefined
   try {
-    taskView = await createRenderTask({ recipeId: recipe.id, workflow, inputs: snapshot }, idempotencyKey)
+    taskView = await createRenderTask({ recipeId: recipe.id, workflow, inputs }, idempotencyKey)
   } catch (error) {
     throw new ServerRenderTaskUnknownError('Render task submission status is unknown')
   }
@@ -149,8 +175,21 @@ export async function waitForServerRenderTask(
     if (result) return result
     if (isRenderTaskTerminal(view)) throw new Error(renderTaskError(view) || '服务器渲染任务未产生结果')
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, options.intervalMs ?? 1500)
-      const abort = () => { clearTimeout(timer); reject(new DOMException('已停止跟踪，后台任务继续执行', 'AbortError')) }
+      let settled = false
+      const abort = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        options.signal?.removeEventListener('abort', abort)
+        reject(new DOMException('已停止跟踪，后台任务继续执行', 'AbortError'))
+      }
+      const complete = () => {
+        if (settled) return
+        settled = true
+        options.signal?.removeEventListener('abort', abort)
+        resolve()
+      }
+      const timer = setTimeout(complete, options.intervalMs ?? 1500)
       options.signal?.addEventListener('abort', abort, { once: true })
       if (options.signal?.aborted) abort()
     })

@@ -63,7 +63,7 @@ test('redacts secrets and server paths from recipe, task, and persisted snapshot
   } finally { await f.close(); }
 });
 
-test('unknown submission remains recoverable through explicit prompt attachment', async () => {
+test('does not mark a completed history with no valid output images as succeeded', async () => {
   const f = await fixture([new Error('connection reset'), jsonResponse({ 'recover-prompt': { status: { status_str: 'success', completed: true }, outputs: {} } })]);
   try {
     const recipe = f.service.createRecipe({ name: 'recover', recipe: { workflow }, inputs: [] });
@@ -72,7 +72,22 @@ test('unknown submission remains recoverable through explicit prompt attachment'
     const unknown = await f.service.reconcileTask(created.task.id);
     assert.equal(unknown.errorCode, 'unknown_submission');
     const recovered = await f.service.reconcileTask(created.task.id, { promptId: 'recover-prompt' });
-    assert.equal(recovered.task.status, 'succeeded');
+    assert.equal(recovered.task.status, 'failed');
+    assert.equal(recovered.job?.status, 'failed');
+    assert.equal(recovered.retryable, true);
+    assert.equal(recovered.outcome, 'temporary');
+    assert.equal(recovered.results.length, 0);
+  } finally { await f.close(); }
+});
+
+test('reuses an identical recipe snapshot and creates a new recipe for a changed snapshot', async () => {
+  const f = await fixture([]);
+  try {
+    const first = f.service.createRecipe({ name: 'repeatable', version: 1, recipe: { workflow, seed: 1 }, inputs: [] });
+    const repeated = f.service.createRecipe({ name: 'repeatable', version: 1, recipe: { workflow, seed: 1 }, inputs: [] });
+    const changed = f.service.createRecipe({ name: 'repeatable', version: 1, recipe: { workflow, seed: 2 }, inputs: [] });
+    assert.equal(repeated.id, first.id);
+    assert.notEqual(changed.id, first.id);
   } finally { await f.close(); }
 });
 
@@ -102,6 +117,23 @@ test('filters temporary outputs and retries a failed download without failing th
     assert.equal(second.task.status, 'succeeded');
     assert.equal(second.results.length, 1);
     assert.equal(second.results[0]?.snapshot && JSON.stringify(second.results[0].snapshot).includes('final.png'), true);
+  } finally { await f.close(); }
+});
+
+test('concurrent task creation returns one task when both checks initially miss', async () => {
+  const f = await fixture([jsonResponse({ prompt_id: 'prompt-race' })]);
+  try {
+    const recipe = f.service.createRecipe({ name: 'race', recipe: { workflow }, inputs: [] });
+    const repository = f.service.taskRepository;
+    const originalLookup = repository.findTaskByIdempotencyKey.bind(repository);
+    let checks = 0;
+    repository.findTaskByIdempotencyKey = (key) => checks++ < 2 ? undefined : originalLookup(key);
+    const [first, second] = await Promise.all([
+      f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'race-key' }),
+      f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'race-key' }),
+    ]);
+    assert.equal(first.task.id, second.task.id);
+    assert.deepEqual(f.database.prepare('SELECT COUNT(*) AS count FROM tasks').get(), { count: 1 });
   } finally { await f.close(); }
 });
 

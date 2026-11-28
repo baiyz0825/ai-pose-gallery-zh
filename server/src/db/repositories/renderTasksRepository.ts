@@ -233,6 +233,10 @@ function sameJson(left: string, right: string): boolean {
   return isDeepStrictEqual(parseJson(left, 'value'), parseJson(right, 'value'));
 }
 
+function isUniqueConstraint(error: unknown): boolean {
+  return error instanceof Error && /unique constraint|SQLITE_CONSTRAINT_UNIQUE/i.test(error.message);
+}
+
 function toRecipe(row: RecipeRow): RenderRecipeRecord {
   return {
     id: row.id,
@@ -441,7 +445,7 @@ export class RenderTasksRepository {
     return task;
   }
 
-  public createTaskWithComfyJob(input: CreateTaskWithComfyJobInput): { task: TaskRecord; job: ComfyJobRecord } {
+  public createTaskWithComfyJob(input: CreateTaskWithComfyJobInput): { task: TaskRecord; job: ComfyJobRecord; reused?: boolean } {
     const taskInput = input.task;
     assertNonEmpty(taskInput.kind, 'kind');
     const taskStatus = taskInput.status ?? 'pending';
@@ -459,7 +463,23 @@ export class RenderTasksRepository {
     const jobCreatedAt = jobInput.createdAt ?? taskCreatedAt;
     assertUtcIso(jobCreatedAt, 'createdAt');
     const jobId = jobInput.id ?? randomUUID();
-    this.database.transaction(() => {
+    let created: { taskId: string; jobId: string; reused: boolean };
+    try {
+      created = this.database.transaction(() => {
+      if (taskInput.idempotencyKey) {
+        const existing = this.database.prepare('SELECT * FROM tasks WHERE idempotency_key = ?').get(taskInput.idempotencyKey) as TaskRow | undefined;
+        if (existing) {
+          if (
+            existing.id !== (taskInput.id ?? existing.id) ||
+            existing.kind !== taskInput.kind ||
+            (taskInput.createdAt !== undefined && existing.created_at !== taskCreatedAt) ||
+            !sameJson(existing.snapshot_json, taskSnapshotJson)
+          ) throw new Error(`Task idempotency conflict for key ${taskInput.idempotencyKey}`);
+          const existingJob = this.database.prepare('SELECT id FROM comfy_jobs WHERE task_id = ? ORDER BY created_at, id LIMIT 1').get(existing.id) as { id: string } | undefined;
+          if (!existingJob) throw new Error(`Task ${existing.id} has no Comfy job`);
+          return { taskId: existing.id, jobId: existingJob.id, reused: true };
+        }
+      }
       this.database.prepare(`
         INSERT INTO tasks (id, kind, status, snapshot_json, idempotency_key, created_at)
         VALUES (@id, @kind, @status, @snapshotJson, @idempotencyKey, @createdAt)
@@ -468,9 +488,24 @@ export class RenderTasksRepository {
         INSERT INTO comfy_jobs (id, task_id, external_job_id, status, workflow_json, snapshot_json, created_at)
         VALUES (@id, @taskId, @externalJobId, @status, @workflowJson, @snapshotJson, @createdAt)
       `).run({ id: jobId, taskId, externalJobId: jobInput.externalJobId ?? null, status: jobInput.status, workflowJson, snapshotJson: jobSnapshotJson, createdAt: jobCreatedAt });
-    })();
-    const task = this.findTaskById(taskId);
-    const job = this.findComfyJobById(jobId);
+      return { taskId, jobId, reused: false };
+      })();
+    } catch (error) {
+      if (!taskInput.idempotencyKey || !isUniqueConstraint(error)) throw error;
+      const existing = this.findTaskByIdempotencyKey(taskInput.idempotencyKey);
+      if (!existing) throw error;
+      if (
+        existing.id !== (taskInput.id ?? existing.id) ||
+        existing.kind !== taskInput.kind ||
+        (taskInput.createdAt !== undefined && existing.createdAt !== taskCreatedAt) ||
+        !sameJson(JSON.stringify(existing.snapshot), taskSnapshotJson)
+      ) throw new Error(`Task idempotency conflict for key ${taskInput.idempotencyKey}`);
+      const existingJob = this.listComfyJobs(existing.id)[0];
+      if (!existingJob) throw new Error(`Task ${existing.id} has no Comfy job`);
+      created = { taskId: existing.id, jobId: existingJob.id, reused: true };
+    }
+    const task = this.findTaskById(created.taskId);
+    const job = this.findComfyJobById(created.jobId);
     if (!task || !job) throw new Error('Render task or Comfy job was not created');
     return { task, job };
   }

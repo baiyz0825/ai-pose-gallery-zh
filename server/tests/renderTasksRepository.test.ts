@@ -120,6 +120,28 @@ test('makes task creation idempotent and rejects a conflicting payload for the s
   }
 });
 
+test('reuses an existing task and job when a repeated idempotency insert races', () => {
+  const { database, render } = repository()
+  try {
+    const first = render.createTaskWithComfyJob({
+      task: { kind: 'render', status: 'pending', idempotencyKey: 'race-key', snapshot: { recipeId: 'recipe-1', requestFingerprint: 'same' } },
+      job: { status: 'pending', workflow: { node: 1 }, snapshot: { requestFingerprint: 'same' } },
+    })
+    const repeated = render.createTaskWithComfyJob({
+      task: { kind: 'render', status: 'pending', idempotencyKey: 'race-key', snapshot: { recipeId: 'recipe-1', requestFingerprint: 'same' } },
+      job: { status: 'pending', workflow: { node: 1 }, snapshot: { requestFingerprint: 'same' } },
+    })
+    assert.equal(repeated.task.id, first.task.id)
+    assert.equal(repeated.job.id, first.job.id)
+    assert.throws(() => render.createTaskWithComfyJob({
+      task: { kind: 'render', status: 'pending', idempotencyKey: 'race-key', snapshot: { recipeId: 'recipe-2', requestFingerprint: 'different' } },
+      job: { status: 'pending', workflow: { node: 2 }, snapshot: { requestFingerprint: 'different' } },
+    }), /idempotency|conflict/i)
+  } finally {
+    database.close()
+  }
+})
+
 test('enforces task status transitions and preserves parsed snapshot isolation', () => {
   const { database, render } = repository();
   try {
