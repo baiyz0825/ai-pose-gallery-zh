@@ -1,0 +1,78 @@
+import { mkdir } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ContentAddressedStore } from './assets/contentAddressedStore.js';
+import { createDatabase, type SqliteDatabase } from './db/database.js';
+import { createBusinessServer } from './http/server.js';
+
+export type RuntimeConfig = {
+  host: string;
+  port: number;
+  databasePath: string;
+  assetsRoot: string;
+};
+
+export function readRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
+  const port = Number(env.BUSINESS_PORT ?? '8787');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('BUSINESS_PORT must be an integer between 1 and 65535');
+  }
+  return {
+    host: env.BUSINESS_HOST || '0.0.0.0',
+    port,
+    databasePath: env.BUSINESS_DB_PATH || '/data/business.sqlite',
+    assetsRoot: env.BUSINESS_ASSETS_ROOT || '/data/assets',
+  };
+}
+
+export async function startBusinessServer(config = readRuntimeConfig()): Promise<{
+  close: () => Promise<void>;
+}> {
+  await Promise.all([mkdir(dirname(config.databasePath), { recursive: true }), mkdir(config.assetsRoot, { recursive: true })]);
+  const database = createDatabase(config.databasePath);
+  const contentStore = new ContentAddressedStore(config.assetsRoot);
+  const server = createBusinessServer({ database, contentStore });
+
+  try {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', rejectListen);
+      server.listen(config.port, config.host, () => {
+        server.off('error', rejectListen);
+        resolveListen();
+      });
+    });
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+
+  let closed = false;
+  const close = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    await new Promise<void>((resolveClose, rejectClose) => {
+      server.close((error) => (error ? rejectClose(error) : resolveClose()));
+    });
+    database.close();
+  };
+
+  return { close };
+}
+
+async function main(): Promise<void> {
+  const config = readRuntimeConfig();
+  const running = await startBusinessServer(config);
+  const shutdown = async () => {
+    await running.close();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+  console.log(`Wardrobe business server listening on ${config.host}:${config.port}`);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  void main().catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

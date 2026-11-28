@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "tsx --test",
+    "start": "tsx src/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "migrate:legacy": "tsx src/cli/migrateLegacy.ts"
   },
