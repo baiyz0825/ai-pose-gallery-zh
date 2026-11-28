@@ -7,6 +7,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import { createDatabase } from '../src/db/database.js';
 import { AssetsRepository } from '../src/db/repositories/assetsRepository.js';
 import { MigrationsRepository } from '../src/db/repositories/migrationsRepository.js';
+import { WardrobeRepository } from '../src/wardrobe/wardrobeRepository.js';
 
 type TempDatabase = {
   directory: string;
@@ -33,6 +34,18 @@ function seedFa0509aDatabase(file: string): void {
   database.close();
 }
 
+function seedVersion2Database(file: string): void {
+  const database = new BetterSqlite3(file);
+  database.exec(fs.readFileSync(new URL('../src/db/schema.sql', import.meta.url), 'utf8'));
+  database
+    .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(1, 'initial_business_schema', '2026-01-01T00:00:00.000Z');
+  database
+    .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(2, 'harden_business_schema', '2026-01-01T00:00:01.000Z');
+  database.close();
+}
+
 test('upgrades a fa0509a version 1 database with the version 2 hardening migration', () => {
   const temp = createTempDatabase();
   try {
@@ -43,6 +56,7 @@ test('upgrades a fa0509a version 1 database with the version 2 hardening migrati
       [
         { version: 1, name: 'initial_business_schema' },
         { version: 2, name: 'harden_business_schema' },
+        { version: 3, name: 'wardrobe_item_status' },
       ],
     );
     const variantColumns = database.prepare('PRAGMA table_info(asset_variants)').all() as Array<{
@@ -69,6 +83,32 @@ test('upgrades a fa0509a version 1 database with the version 2 hardening migrati
           .run('upgrade-variant', asset.id, 'original', null, null, null),
       /constraint|NOT NULL/i,
     );
+    database.close();
+  } finally {
+    temp.close();
+  }
+});
+
+test('upgrades an existing version 2 database with the version 3 wardrobe status migration', () => {
+  const temp = createTempDatabase();
+  try {
+    seedVersion2Database(temp.file);
+
+    const database = createDatabase(temp.file);
+    assert.deepEqual(new MigrationsRepository(database).list(), [
+      { version: 1, name: 'initial_business_schema' },
+      { version: 2, name: 'harden_business_schema' },
+      { version: 3, name: 'wardrobe_item_status' },
+    ]);
+    const statusColumn = (database.prepare('PRAGMA table_info(wardrobe_items)').all() as Array<{ name: string; notnull: number }>).
+      find((column) => column.name === 'status');
+    assert.equal(statusColumn?.notnull, 1);
+    const wardrobe = new WardrobeRepository(database);
+    const item = wardrobe.createItem('v2-item', '2026-01-01T00:00:02.000Z');
+    assert.equal(item.status, 'active');
+    assert.equal(wardrobe.archiveItem(item.id, '2026-01-01T00:00:03.000Z')?.status, 'archived');
+    assert.deepEqual(wardrobe.listItems(), []);
+    assert.equal(wardrobe.listItems(true)[0]?.status, 'archived');
     database.close();
   } finally {
     temp.close();
@@ -234,7 +274,7 @@ test('creates the complete schema on first open and preserves it after restart',
     const second = createDatabase(temp.file);
     assert.equal(
       (second.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-      2,
+      3,
     );
     second.close();
   } finally {
@@ -266,7 +306,7 @@ test('supports an in-memory database without requiring WAL mode', () => {
   assert.equal(database.pragma('busy_timeout', { simple: true }), 5000);
   assert.equal(
     (database.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-    2,
+    3,
   );
   database.close();
 });
@@ -279,11 +319,13 @@ test('applies schema versions idempotently', () => {
     assert.deepEqual(migrations.list(), [
       { version: 1, name: 'initial_business_schema' },
       { version: 2, name: 'harden_business_schema' },
+      { version: 3, name: 'wardrobe_item_status' },
     ]);
     migrations.apply(1, 'initial_business_schema');
     assert.deepEqual(migrations.list(), [
       { version: 1, name: 'initial_business_schema' },
       { version: 2, name: 'harden_business_schema' },
+      { version: 3, name: 'wardrobe_item_status' },
     ]);
     assert.throws(() => migrations.apply(1, 'different_name'), /different name/i);
     database.close();

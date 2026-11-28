@@ -252,6 +252,11 @@ CREATE INDEX IF NOT EXISTS idx_results_task_id ON results(task_id);
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { version: 1, name: 'initial_business_schema', sql: initialSchemaSql },
   { version: 2, name: 'harden_business_schema', sql: hardeningSchemaSql },
+  {
+    version: 3,
+    name: 'wardrobe_item_status',
+    sql: "ALTER TABLE wardrobe_items ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived'))",
+  },
 ];
 
 export function findSchemaMigration(version: number, name?: string): SchemaMigrationDefinition {
