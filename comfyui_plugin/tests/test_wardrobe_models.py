@@ -1,3 +1,4 @@
+import threading
 import unittest
 
 from comfyui_plugin.wardrobe_models import (
@@ -107,6 +108,83 @@ class WardrobeModelsTest(unittest.TestCase):
                 validate_item_payload(
                     {"name": "x", "category": "upper", "attributes": value}
                 )
+
+    def test_attributes_reject_cyclic_containers(self):
+        self_referencing_list = []
+        self_referencing_list.append(self_referencing_list)
+
+        cyclic_dict = {}
+        cyclic_list = [cyclic_dict]
+        cyclic_dict["nested"] = cyclic_list
+
+        for value in (self_referencing_list, cyclic_dict):
+            with self.subTest(value_type=type(value).__name__), self.assertRaisesRegex(
+                ValueError, "attributes"
+            ):
+                validate_item_payload(
+                    {"name": "x", "category": "upper", "attributes": value}
+                )
+
+    def test_attributes_reject_nested_non_finite_numbers_and_non_string_keys(self):
+        invalid_values = (
+            {"nested": [float("nan")]},
+            {"nested": {"values": [float("inf"), float("-inf")]}},
+            {"nested": {1: "non-string key"}},
+        )
+        for value in invalid_values:
+            with self.subTest(value=repr(value)), self.assertRaisesRegex(
+                ValueError, "attributes"
+            ):
+                validate_item_payload(
+                    {"name": "x", "category": "upper", "attributes": value}
+                )
+
+    def test_invalid_attributes_and_fields_raise_value_error_before_deepcopy(self):
+        invalid_payloads = (
+            {"name": "x", "category": "upper", "attributes": {"bad"}},
+            {
+                "name": "x",
+                "category": "upper",
+                "attributes": threading.Lock(),
+            },
+            {
+                "name": "x",
+                "category": "upper",
+                "attributes": {"nested": threading.Lock()},
+            },
+        )
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload), self.assertRaisesRegex(
+                ValueError, "attributes"
+            ):
+                validate_item_payload(payload)
+
+        for payload in (
+            {"name": "x", "category": "upper", "image": threading.Lock()},
+            {"name": "x", "attributes": threading.Lock()},
+            {"name": "x", "cover": threading.Lock()},
+        ):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                validator = (
+                    validate_item_payload
+                    if "category" in payload
+                    else validate_set_payload
+                )
+                validator(payload)
+
+    def test_json_safe_attributes_are_deep_copied(self):
+        attributes = {"nested": {"values": ["black", {"score": 0.75}]}}
+        item = validate_item_payload(
+            {"name": "x", "category": "upper", "attributes": attributes}
+        )
+
+        self.assertEqual(item["attributes"], attributes)
+        self.assertIsNot(item["attributes"], attributes)
+        self.assertIsNot(item["attributes"]["nested"], attributes["nested"])
+        self.assertIsNot(
+            item["attributes"]["nested"]["values"],
+            attributes["nested"]["values"],
+        )
 
     def test_item_rejects_invalid_category_and_status(self):
         with self.assertRaisesRegex(ValueError, "category"):

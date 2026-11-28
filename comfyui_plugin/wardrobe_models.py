@@ -96,7 +96,7 @@ def _validate_status(value: Any) -> str:
     return value
 
 
-def _validate_attributes(value: Any) -> Any:
+def _validate_attributes(value: Any, _active_ids: set[int] | None = None) -> Any:
     """Validate and copy a JSON-safe value supplied by a human."""
 
     if value is None or isinstance(value, (str, bool, int)):
@@ -105,16 +105,43 @@ def _validate_attributes(value: Any) -> Any:
         if not math.isfinite(value):
             raise ValueError("attributes must contain finite numbers")
         return value
-    if isinstance(value, list):
-        return [_validate_attributes(item) for item in value]
-    if isinstance(value, dict):
-        normalized: dict[str, Any] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise ValueError("attributes object keys must be strings")
-            normalized[key] = _validate_attributes(item)
-        return normalized
+
+    if isinstance(value, (list, dict)):
+        if _active_ids is None:
+            _active_ids = set()
+        value_id = id(value)
+        if value_id in _active_ids:
+            raise ValueError("attributes must not contain cyclic containers")
+        _active_ids.add(value_id)
+        try:
+            if isinstance(value, list):
+                return [_validate_attributes(item, _active_ids) for item in value]
+
+            normalized: dict[str, Any] = {}
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise ValueError("attributes object keys must be strings")
+                normalized[key] = _validate_attributes(item, _active_ids)
+            return normalized
+        finally:
+            _active_ids.remove(value_id)
+
     raise ValueError("attributes must contain only JSON-safe values")
+
+
+def _copy_payload_fields(payload: Mapping[str, Any]) -> dict[str, Any]:
+    normalized_attributes = None
+    if "attributes" in payload:
+        normalized_attributes = _validate_attributes(payload["attributes"])
+
+    try:
+        result = {key: deepcopy(value) for key, value in payload.items()}
+    except Exception as exc:
+        raise ValueError("payload fields must be deepcopy-able") from exc
+
+    if "attributes" in payload:
+        result["attributes"] = normalized_attributes
+    return result
 
 
 def normalize_tags(tags: Sequence[Any]) -> list[str]:
@@ -147,7 +174,7 @@ def _validate_item_fields(payload: Mapping[str, Any], *, patch: bool) -> dict[st
     if not patch and "category" not in payload:
         raise ValueError("category is required")
 
-    result = {key: deepcopy(value) for key, value in payload.items()}
+    result = _copy_payload_fields(payload)
     if "name" in payload:
         result["name"] = _validate_name(payload["name"])
     if "category" in payload:
@@ -234,7 +261,7 @@ def _validate_set_fields(payload: Mapping[str, Any], *, patch: bool) -> dict[str
     if has_items and has_members:
         raise ValueError("set payload cannot include both items and members")
 
-    result = {key: deepcopy(value) for key, value in payload.items()}
+    result = _copy_payload_fields(payload)
     if "name" in payload:
         result["name"] = _validate_name(payload["name"])
     if "status" in payload:
