@@ -467,6 +467,25 @@ test('inserts and reads asset variants and metadata through the repository', () 
   });
   assert.equal(legacy.created, true);
   assert.deepEqual(assets.findLegacyAssetRefById(legacy.record.id), legacy.record);
+  const updatedLegacy = assets.upsertLegacyAssetRef({
+    sourceRoot: '/fixtures',
+    relativePath: 'two.png',
+    legacyId: 'legacy-two',
+    sourceMetadataJson: '{"old":false}',
+  });
+  assert.equal(updatedLegacy.created, false);
+  assert.equal(updatedLegacy.record.sourceMetadataJson, '{"old":false}');
+  assert.throws(
+    () =>
+      assets.createLegacyAssetRef({
+        sourceRoot: '/fixtures',
+        relativePath: 'two.png',
+        legacyId: 'legacy-two',
+        sourceMetadataJson: '{"old":false}',
+      }),
+    /already exists/i,
+  );
+  assert.equal(assets.findLegacyAssetRefById(legacy.record.id)?.sourceMetadataJson, '{"old":true}');
   database.close();
 });
 
