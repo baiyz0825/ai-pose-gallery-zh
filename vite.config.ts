@@ -100,6 +100,13 @@ const comfyProxy = {
     },
   },
 }
+const BUSINESS_API_URL = process.env.BUSINESS_API_URL || 'http://127.0.0.1:8787'
+const businessApiProxy = {
+  '/api': {
+    target: BUSINESS_API_URL,
+    changeOrigin: true,
+  },
+}
 
 export default defineConfig({
   publicDir: false,
@@ -127,9 +134,9 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    proxy: comfyProxy,
+    proxy: { ...comfyProxy, ...businessApiProxy },
   },
   preview: {
-    proxy: comfyProxy,
+    proxy: { ...comfyProxy, ...businessApiProxy },
   },
 })
