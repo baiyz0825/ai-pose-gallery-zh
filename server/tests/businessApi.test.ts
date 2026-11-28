@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createDatabase } from '../src/db/database.js';
+import { AssetsRepository } from '../src/db/repositories/assetsRepository.js';
+import { ContentAddressedStore } from '../src/assets/contentAddressedStore.js';
+import { createBusinessServer } from '../src/http/server.js';
+
+type Fixture = {
+  baseUrl: string;
+  server: ReturnType<typeof createBusinessServer>;
+  database: ReturnType<typeof createDatabase>;
+  store: ContentAddressedStore;
+  assetId: string;
+  close: () => Promise<void>;
+};
+
+const ONE_PIXEL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+
+async function fixture(): Promise<Fixture> {
+  const root = await mkdtemp(path.join(tmpdir(), 'wardrobe-api-'));
+  const database = createDatabase(':memory:');
+  const store = new ContentAddressedStore(root);
+  const stored = await store.put(ONE_PIXEL_PNG, 'shirt.png');
+  const asset = new AssetsRepository(database).create({
+    kind: 'wardrobe',
+    source: 'test',
+    sha256: stored.sha256,
+    mime: stored.mime,
+    extension: stored.extension,
+    byteSize: stored.byteSize,
+    width: stored.width,
+    height: stored.height,
+    storageKey: stored.storageKey,
+    metadataStatus: 'parsed',
+  });
+  const server = createBusinessServer({ database, contentStore: store });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    server,
+    database,
+    store,
+    assetId: asset.id,
+    close: async () => {
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+      database.close();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
+  const f = await fixture();
+  try {
+    await run(f);
+  } finally {
+    await f.close();
+  }
+}
+
+async function jsonRequest(baseUrl: string, route: string, init?: RequestInit): Promise<{ response: Response; body: any }> {
+  const response = await fetch(`${baseUrl}${route}`, init);
+  const text = await response.text();
+  return { response, body: text ? JSON.parse(text) : undefined };
+}
+
+test('health and empty wardrobe list return the envelope contract', async () => {
+  await withFixture(async ({ baseUrl }) => {
+    const health = await jsonRequest(baseUrl, '/healthz');
+    assert.equal(health.response.status, 200);
+    assert.deepEqual(health.body, { data: { status: 'ok' } });
+
+    const items = await jsonRequest(baseUrl, '/api/wardrobe/items');
+    assert.equal(items.response.status, 200);
+    assert.deepEqual(items.body, { data: [] });
+  });
+});
+
+test('asset summaries and content endpoint never expose an absolute path', async () => {
+  await withFixture(async ({ baseUrl, assetId }) => {
+    const list = await jsonRequest(baseUrl, '/api/assets');
+    assert.equal(list.response.status, 200);
+    assert.equal(list.body.data[0].id, assetId);
+    assert.equal(typeof list.body.data[0].contentUrl, 'string');
+    assert.equal(JSON.stringify(list.body).includes(process.cwd()), false);
+
+    const detail = await jsonRequest(baseUrl, `/api/assets/${assetId}`);
+    assert.equal(detail.response.status, 200);
+    assert.equal(detail.body.data.id, assetId);
+    assert.equal('storageKey' in detail.body.data, false);
+    assert.equal(JSON.stringify(detail.body).includes(process.cwd()), false);
+
+    const content = await fetch(`${baseUrl}/api/assets/${assetId}/content`);
+    assert.equal(content.status, 200);
+    assert.equal(content.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await content.arrayBuffer()), ONE_PIXEL_PNG);
+  });
+});
+
+test('creates an item with frozen version one snapshot and rejects unknown assets', async () => {
+  await withFixture(async ({ baseUrl, assetId }) => {
+    const missing = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'missing', name: 'Missing', category: 'upper', assetId: 'missing-asset' }),
+    });
+    assert.equal(missing.response.status, 422);
+
+    const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'blue-shirt', name: ' Blue Shirt ', category: 'upper', tags: [' summer ', 'summer'],
+        attributes: { material: 'cotton', nested: [1, true] }, assetId,
+      }),
+    });
+    assert.equal(created.response.status, 201);
+    assert.equal(created.body.data.slug, 'blue-shirt');
+    assert.equal(created.body.data.currentVersion.version, 1);
+    assert.equal(created.body.data.currentVersion.name, 'Blue Shirt');
+    assert.deepEqual(created.body.data.currentVersion.tags, ['summer']);
+    assert.equal(created.body.data.currentVersion.assetId, assetId);
+    assert.match(created.body.data.currentVersion.assetContentUrl, /\/api\/assets\/.+\/content$/);
+    assert.equal(JSON.stringify(created.body).includes(process.cwd()), false);
+
+    const duplicate = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'blue-shirt', name: 'Again', category: 'upper', assetId }),
+    });
+    assert.equal(duplicate.response.status, 409);
+  });
+});
+
+test('item versions increment and preserve the old snapshot', async () => {
+  await withFixture(async ({ baseUrl, assetId, database }) => {
+    const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'versioned', name: 'First', category: 'upper', tags: ['summer'], assetId }),
+    });
+    const id = created.body.data.id;
+    const next = await jsonRequest(baseUrl, `/api/wardrobe/items/${id}/versions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Second', category: 'outerwear', assetId }),
+    });
+    assert.equal(next.response.status, 201);
+    assert.equal(next.body.data.currentVersion.version, 2);
+    assert.equal(next.body.data.currentVersion.name, 'Second');
+
+    const detail = await jsonRequest(baseUrl, `/api/wardrobe/items/${id}`);
+    assert.equal(detail.response.status, 200);
+    assert.equal(detail.body.data.currentVersion.version, 2);
+    assert.equal(detail.body.data.currentVersion.category, 'outerwear');
+
+    const versions = database.prepare(
+      'SELECT version, asset_id, snapshot_json FROM wardrobe_item_versions WHERE wardrobe_item_id = ? ORDER BY version',
+    ).all(id) as Array<{ version: number; asset_id: string; snapshot_json: string }>;
+    assert.equal(versions.length, 2);
+    assert.deepEqual(JSON.parse(versions[0].snapshot_json), {
+      name: 'First', category: 'upper', status: 'draft', tags: ['summer'], assetId,
+    });
+    assert.deepEqual(JSON.parse(versions[1].snapshot_json), {
+      name: 'Second', category: 'outerwear', status: 'draft', tags: ['summer'], assetId,
+    });
+    assert.equal(versions[0].asset_id, assetId);
+    assert.equal(versions[1].asset_id, assetId);
+
+    database.prepare('UPDATE asset_objects SET sha256 = ? WHERE id = ?').run('f'.repeat(64), assetId);
+    const afterAssetMutation = await jsonRequest(baseUrl, `/api/wardrobe/items/${id}`);
+    assert.equal(afterAssetMutation.body.data.currentVersion.name, 'Second');
+    assert.equal(afterAssetMutation.body.data.currentVersion.category, 'outerwear');
+    assert.equal(afterAssetMutation.body.data.currentVersion.assetId, assetId);
+  });
+});
+
+test('creating an item rolls back when its first version cannot be written', async () => {
+  await withFixture(async ({ baseUrl, assetId, database }) => {
+    database.exec(`
+      CREATE TRIGGER fail_wardrobe_version_insert
+      BEFORE INSERT ON wardrobe_item_versions
+      BEGIN
+        SELECT RAISE(ABORT, 'forced version insert failure');
+      END;
+    `);
+
+    const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'rolled-back', name: 'Rollback', category: 'upper', assetId }),
+    });
+
+    assert.equal(created.response.status, 500);
+    const remaining = database.prepare('SELECT COUNT(*) AS count FROM wardrobe_items WHERE slug = ?').get('rolled-back') as { count: number };
+    assert.equal(remaining.count, 0);
+  });
+});
+
+test('missing wardrobe assets return data unavailable for detail and list', async () => {
+  await withFixture(async ({ baseUrl, assetId, database }) => {
+    const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'deleted-asset', name: 'Deleted asset', category: 'upper', assetId }),
+    });
+    const id = created.body.data.id;
+    database.prepare('DELETE FROM asset_objects WHERE id = ?').run(assetId);
+
+    const detail = await jsonRequest(baseUrl, `/api/wardrobe/items/${id}`);
+    assert.equal(detail.response.status, 503);
+    assert.deepEqual(detail.body.error, {
+      code: 'WARDROBE_DATA_UNAVAILABLE', message: 'Wardrobe data is unavailable',
+    });
+    assert.equal(JSON.stringify(detail.body).includes('assetId:null'), false);
+    assert.equal(JSON.stringify(detail.body).includes('/null/content'), false);
+
+    const list = await jsonRequest(baseUrl, '/api/wardrobe/items');
+    assert.equal(list.response.status, 503);
+    assert.deepEqual(list.body.error, {
+      code: 'WARDROBE_DATA_UNAVAILABLE', message: 'Wardrobe data is unavailable',
+    });
+  });
+});
+
+test('invalid persisted snapshot fields return data unavailable', async () => {
+  await withFixture(async ({ baseUrl, assetId, database }) => {
+    const fields: Array<[string, string]> = [
+      ['name', JSON.stringify({ category: 'upper', status: 'draft', tags: [], assetId })],
+      ['category', JSON.stringify({ name: 'Shirt', status: 'draft', tags: [], assetId, category: 42 })],
+      ['status', JSON.stringify({ name: 'Shirt', category: 'upper', tags: [], assetId, status: false })],
+      ['tags', JSON.stringify({ name: 'Shirt', category: 'upper', status: 'draft', assetId, tags: 'summer' })],
+      ['assetId', JSON.stringify({ name: 'Shirt', category: 'upper', status: 'draft', tags: [], assetId: null })],
+    ];
+
+    for (const [field, snapshot] of fields) {
+      const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ slug: `invalid-${field.toLowerCase()}`, name: 'Shirt', category: 'upper', assetId }),
+      });
+      assert.equal(created.response.status, 201, `${field}: ${JSON.stringify(created.body)}`);
+      const id = created.body.data.id;
+      database.prepare('UPDATE wardrobe_item_versions SET snapshot_json = ? WHERE wardrobe_item_id = ?').run(snapshot, id);
+
+      const detail = await jsonRequest(baseUrl, `/api/wardrobe/items/${id}`);
+      assert.equal(detail.response.status, 503, field);
+      assert.deepEqual(detail.body.error, {
+        code: 'WARDROBE_DATA_UNAVAILABLE', message: 'Wardrobe data is unavailable',
+      }, field);
+    }
+  });
+});
+
+test('attributes preserve an own __proto__ key and its value', async () => {
+  await withFixture(async ({ baseUrl, assetId }) => {
+    const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: 'proto-key', name: 'Proto key', category: 'upper', assetId,
+        attributes: JSON.parse('{"__proto__":{"polluted":true},"nested":{"value":1}}'),
+      }),
+    });
+
+    assert.equal(created.response.status, 201);
+    const expectedAttributes = JSON.parse('{"__proto__":{"polluted":true},"nested":{"value":1}}');
+    assert.deepEqual(created.body.data.currentVersion.attributes, expectedAttributes);
+    assert.equal(Object.prototype.hasOwnProperty.call(created.body.data.currentVersion.attributes, '__proto__'), true);
+    assert.deepEqual(Object.getPrototypeOf(created.body.data.currentVersion.attributes), Object.prototype);
+  });
+});
+
+test('unknown item, malformed JSON, oversized JSON, and archived delete have stable statuses', async () => {
+  await withFixture(async ({ baseUrl, assetId }) => {
+    const missing = await jsonRequest(baseUrl, '/api/wardrobe/items/no-such');
+    assert.equal(missing.response.status, 404);
+
+    const malformed = await fetch(`${baseUrl}/api/wardrobe/items`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad',
+    });
+    assert.equal(malformed.status, 400);
+
+    const oversized = await fetch(`${baseUrl}/api/wardrobe/items`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: 'x'.repeat(1024 * 1024) }),
+    });
+    assert.equal(oversized.status, 413);
+
+    const created = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'deletable', name: 'Delete me', category: 'upper', assetId }),
+    });
+    const deleted = await fetch(`${baseUrl}/api/wardrobe/items/${created.body.data.id}`, { method: 'DELETE' });
+    assert.equal(deleted.status, 204);
+    const after = await jsonRequest(baseUrl, `/api/wardrobe/items/${created.body.data.id}`);
+    assert.equal(after.response.status, 404);
+    const again = await fetch(`${baseUrl}/api/wardrobe/items/${created.body.data.id}`, { method: 'DELETE' });
+    assert.equal(again.status, 404);
+  });
+});

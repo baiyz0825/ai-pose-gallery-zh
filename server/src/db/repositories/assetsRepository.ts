@@ -280,6 +280,11 @@ export class AssetsRepository {
     return row ? toAssetRecord(row) : undefined;
   }
 
+  public list(): AssetRecord[] {
+    const rows = this.database.prepare('SELECT * FROM asset_objects ORDER BY created_at, id').all() as AssetRow[];
+    return rows.map(toAssetRecord);
+  }
+
   public findBySha256(sha256: string): AssetRecord | undefined {
     const row = this.database.prepare('SELECT * FROM asset_objects WHERE sha256 = ?').get(sha256) as AssetRow | undefined;
     return row ? toAssetRecord(row) : undefined;
