@@ -32,14 +32,15 @@ PORTRAIT_ASSET_ID=...
 POSE_ASSET_ID=...
 WORKFLOW_JSON_FILE=src/workflows/qwen_image_edit_2509_3img.api.json
 PROMPT='保持人物身份，把图2服装穿到图1人物身上，按图3姿势构图；输出干净的写实人物图。'
-REQUIRED_UNET_NAME=qwen_image_edit_2509_fp8_e4m3fn.safetensors
+# 可选：显式要求 workflow 中的模型名与此值完全一致
+# REQUIRED_UNET_NAME=qwen_image_edit_2509_fp8_e4m3fn.safetensors
 ```
 
 脚本只发送 HTTP 请求，不读取或输出任何 API key，也不会把 API key 放到样例命令、URL 或日志中。远程 ComfyUI 若启用了鉴权，应使用验收专用的可访问地址或按部署方式配置网关；本脚本不会猜测鉴权协议。
 
 ### ComfyUI 与模型
 
-准备一个包含 Qwen Image Edit 2509 的 ComfyUI 实例。当前工作流依赖 ComfyUI `0.3.60` 以上的内置节点；项目已有记录的实测版本为 `0.43.0`。实际验收时记录：
+准备一个包含 Qwen Image Edit 2509 的 ComfyUI 实例。当前默认 FP8 工作流依赖 ComfyUI `0.3.60` 以上的内置节点；项目已有记录的实测版本为 `0.43.0`。实际验收时记录：
 
 ```sh
 : "${COMFYUI_ORIGIN:?CONFIGURATION_REQUIRED: set COMFYUI_ORIGIN to the remote ComfyUI HTTP origin}"
@@ -47,7 +48,9 @@ curl -sS "$COMFYUI_ORIGIN/system_stats" | jq .
 curl -sS "$COMFYUI_ORIGIN/object_info/UNETLoader" | jq .
 ```
 
-脚本在检查 `/system_stats` 后，会查询 `/object_info/UNETLoader` 的 `unet_name` 列表。默认必须存在 `qwen_image_edit_2509_fp8_e4m3fn.safetensors`；如部署使用了等价的不同文件名，可通过 `REQUIRED_UNET_NAME` 覆盖。模型缺失、`UNETLoader` 信息不可用或无法确认时，脚本输出明确的 `BLOCKED` 并以退出码 `2` 结束，随后不会创建 recipe/task，也不会提交 `/prompt`。脚本不会自动下载或安装模型。
+脚本从 `WORKFLOW_JSON_FILE` 找到第一个模型加载节点，并按该节点的 class 查询对应的 `/object_info/<class_type>`，再校验 workflow 实际引用的 `unet_name`。默认 FP8 workflow 使用 `UNETLoader` 和 `qwen_image_edit_2509_fp8_e4m3fn.safetensors`。GGUF preset 必须显式选择 `src/workflows/qwen_image_edit_2509_3img_gguf.api.json`，使用 `UnetLoaderGGUF` 和 `Qwen-Image-Edit-2509-Q4_K_M.gguf`；部署还必须安装提供 `UnetLoaderGGUF` 的 custom node，并把该模型放在对应的 ComfyUI 模型目录中。脚本不会在两个 preset 之间自动 fallback。
+
+`REQUIRED_UNET_NAME` 是可选的显式一致性约束；设置后必须与 workflow 实际引用的模型名完全相同。模型缺失、对应 loader 信息不可用、workflow loader 与显式约束不一致或无法确认时，脚本输出包含实际 loader class/model 的 `BLOCKED` 并以退出码 `2` 结束，随后不会创建 recipe/task，也不会提交 `/prompt`。脚本不会自动下载或安装模型。
 
 必须确认远程节点确实有可用 GPU 和显存。只有看到真实 GPU、模型加载成功并完成一次真实采样，才能报告 `PASS`。没有 GPU、驱动不可用、模型只放在 CPU 或无法加载时报告 `BLOCKED`。
 
@@ -251,7 +254,7 @@ sh scripts/gpu-render-smoke.sh
 
 脚本行为：
 
-- 先检查 `curl`、`jq` 和显式的 `COMFYUI_ORIGIN`；缺少远程地址输出 `CONFIGURATION_REQUIRED` 并以 `BLOCKED` 退出，再检查 business `/healthz`、ComfyUI `/system_stats` 和 `/object_info/UNETLoader`。`REQUIRED_UNET_NAME` 默认是 `qwen_image_edit_2509_fp8_e4m3fn.safetensors`，模型缺失时以 `BLOCKED` 退出 2，不创建 recipe/task，也不提交 `/prompt`；模型不会被自动下载或安装。通过模型前置检查后，脚本再检查三个资产 kind 和 workflow JSON。
+- 先检查 `curl`、`jq` 和显式的 `COMFYUI_ORIGIN`；缺少远程地址输出 `CONFIGURATION_REQUIRED` 并以 `BLOCKED` 退出，再检查 business `/healthz`、ComfyUI `/system_stats` 和由 workflow 首个模型节点决定的 `/object_info/<class_type>`。脚本校验 workflow 实际引用的模型名；`REQUIRED_UNET_NAME` 仅是可选的显式一致性约束。模型缺失、loader 缺失或模型约束不一致时以包含 loader class/model 的 `BLOCKED` 退出 2，不创建 recipe/task，也不提交 `/prompt`；模型不会被自动下载或安装。通过模型前置检查后，脚本再检查三个资产 kind 和 workflow JSON。
 - 从 business server 下载三份资产，通过 ComfyUI `/upload/image` 放入本次验收输入目录，并只在内存中改写 workflow 的前三个 `LoadImage` 文件名和正向 prompt。
 - 用随机 `Idempotency-Key` 创建 recipe/task，并用同一 key 重放，检查 task ID 相同。
 - 轮询 task 和 `/reconcile`；503 临时 reconcile 可以重试，unknown submission 只打印人工 attach 命令，绝不自动重试未知 `/prompt`。

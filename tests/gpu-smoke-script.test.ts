@@ -19,12 +19,12 @@ test('GPU smoke script exposes the repeatable HTTP acceptance contract', () => {
   }
   assert.match(script, /system_stats/);
   assert.match(script, /REQUIRED_UNET_NAME/);
-  assert.match(script, /qwen_image_edit_2509_fp8_e4m3fn\.safetensors/);
-  assert.match(script, /object_info\/UNETLoader/);
-  assert.match(script, /required UNET model.*missing|UNET.*model.*BLOCKED/i);
+  assert.match(script, /UNETLoader|UnetLoaderGGUF/);
+  assert.match(script, /object_info\/\$MODEL_LOADER_CLASS/);
+  assert.match(script, /workflow model.*ComfyUI|cannot verify workflow model/i);
   assert.match(script, /exit 2/);
   const systemStatsIndex = script.indexOf('$COMFYUI_ORIGIN/system_stats');
-  const objectInfoIndex = script.indexOf('$COMFYUI_ORIGIN/object_info/UNETLoader');
+  const objectInfoIndex = script.indexOf('$COMFYUI_ORIGIN/object_info/$MODEL_LOADER_CLASS');
   assert.ok(systemStatsIndex >= 0, 'smoke script must check /system_stats');
   assert.ok(objectInfoIndex > systemStatsIndex, 'UNET model preflight must follow /system_stats');
   const recipeIndex = script.indexOf('$BUSINESS_API_ORIGIN/api/render/recipes');
@@ -48,6 +48,25 @@ test('GPU smoke script exposes the repeatable HTTP acceptance contract', () => {
 
   assert.doesNotMatch(script, /external.*workflow|workflow.*interpreter/i);
   assert.doesNotMatch(script, /COMFYUI_API_KEY|BUSINESS_API_KEY/);
+});
+
+test('model preflight follows the first workflow loader and preserves model consistency', () => {
+  const script = readFileSync(scriptPath, 'utf8');
+  const defaultWorkflow = JSON.parse(readFileSync(resolve('src/workflows/qwen_image_edit_2509_3img.api.json'), 'utf8'));
+  const ggufWorkflow = JSON.parse(readFileSync(resolve('src/workflows/qwen_image_edit_2509_3img_gguf.api.json'), 'utf8'));
+
+  assert.equal(defaultWorkflow['4'].class_type, 'UNETLoader');
+  assert.equal(ggufWorkflow['4'].class_type, 'UnetLoaderGGUF');
+  assert.equal(ggufWorkflow['4'].inputs.unet_name, 'Qwen-Image-Edit-2509-Q4_K_M.gguf');
+  for (const loader of ['UNETLoader', 'UnetLoaderGGUF', 'UnetLoaderGGUFAdvanced']) {
+    assert.match(script, new RegExp(loader), `script must support ${loader}`);
+  }
+  assert.match(script, /class_type[\s\S]*unet_name|unet_name[\s\S]*class_type/);
+  assert.match(script, /object_info\/\$MODEL_LOADER_CLASS/);
+  assert.match(script, /WORKFLOW_UNET_NAME|workflow.*unet_name|unet_name.*workflow/i);
+  assert.match(script, /REQUIRED_UNET_NAME/);
+  assert.match(script, /REQUIRED_UNET_NAME=\$\{REQUIRED_UNET_NAME:-\}/);
+  assert.doesNotMatch(script, /fallback|auto.?install|download.*model/i);
 });
 
 test('acceptance runbook documents prerequisites, recovery, and explicit blocked GPU semantics', () => {

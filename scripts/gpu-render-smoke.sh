@@ -6,7 +6,7 @@ set -eu
 BUSINESS_API_ORIGIN=${BUSINESS_API_ORIGIN:-http://127.0.0.1:8787}
 # ComfyUI is an independently operated remote compute node. It must be explicit.
 COMFYUI_ORIGIN=${COMFYUI_ORIGIN:-}
-REQUIRED_UNET_NAME=${REQUIRED_UNET_NAME:-qwen_image_edit_2509_fp8_e4m3fn.safetensors}
+REQUIRED_UNET_NAME=${REQUIRED_UNET_NAME:-}
 WARDROBE_ASSET_ID=${WARDROBE_ASSET_ID:-}
 PORTRAIT_ASSET_ID=${PORTRAIT_ASSET_ID:-}
 POSE_ASSET_ID=${POSE_ASSET_ID:-}
@@ -59,6 +59,27 @@ fi
 [ -n "$WORKFLOW_JSON_FILE" ] || blocked 'WORKFLOW_JSON_FILE is required'
 [ -n "$PROMPT" ] || blocked 'PROMPT is required'
 [ -r "$WORKFLOW_JSON_FILE" ] || fail "workflow file is not readable: $WORKFLOW_JSON_FILE"
+
+if ! jq -e 'type == "object" and length > 0' "$WORKFLOW_JSON_FILE" >/dev/null 2>&1; then
+  fail "workflow file is not a non-empty JSON object: $WORKFLOW_JSON_FILE"
+fi
+if ! model_loader=$(jq -c -e '
+  [to_entries[]
+    | select(
+        .value.class_type == "UNETLoader"
+        or .value.class_type == "UnetLoaderGGUF"
+        or .value.class_type == "UnetLoaderGGUFAdvanced"
+      )
+  ]
+  | if length > 0 then .[0] else error("workflow has no supported model loader") end
+' "$WORKFLOW_JSON_FILE"); then
+  fail "workflow must contain a supported model loader (UNETLoader, UnetLoaderGGUF, or UnetLoaderGGUFAdvanced)"
+fi
+MODEL_LOADER_CLASS=$(printf '%s' "$model_loader" | jq -r '.value.class_type')
+WORKFLOW_UNET_NAME=$(printf '%s' "$model_loader" | jq -r '.value.inputs.unet_name // empty')
+[ -n "$MODEL_LOADER_CLASS" ] || fail 'workflow model loader class is missing'
+[ -n "$WORKFLOW_UNET_NAME" ] || fail "workflow model loader $MODEL_LOADER_CLASS has no unet_name"
+MODEL_CONTEXT="loader=$MODEL_LOADER_CLASS model=$WORKFLOW_UNET_NAME"
 
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gpu-render-smoke.XXXXXX") || blocked 'cannot create a temporary directory'
 
@@ -167,23 +188,22 @@ else
   require_response "$request_rc" 'ComfyUI /system_stats'
 fi
 
-unet_info_file="$TMP_DIR/comfy-unet-loader.json"
-if request "$unet_info_file" "$COMFYUI_ORIGIN/object_info/UNETLoader"; then
-  if ! jq -e --arg required "$REQUIRED_UNET_NAME" \
-    '.UNETLoader.input.required.unet_name[0] | index($required) != null' \
-    "$unet_info_file" >/dev/null 2>&1; then
-    blocked "required UNET model is missing from ComfyUI: $REQUIRED_UNET_NAME"
+model_info_file="$TMP_DIR/comfy-${MODEL_LOADER_CLASS}.json"
+if request "$model_info_file" "$COMFYUI_ORIGIN/object_info/$MODEL_LOADER_CLASS"; then
+  if ! jq -e --arg loader "$MODEL_LOADER_CLASS" --arg required "$WORKFLOW_UNET_NAME" \
+    '.[$loader].input.required.unet_name[0] | index($required) != null' \
+    "$model_info_file" >/dev/null 2>&1; then
+    blocked "workflow model is missing from ComfyUI ($MODEL_CONTEXT)"
+  fi
+  if [ -n "$REQUIRED_UNET_NAME" ] && [ "$REQUIRED_UNET_NAME" != "$WORKFLOW_UNET_NAME" ]; then
+    blocked "REQUIRED_UNET_NAME does not match workflow model ($MODEL_CONTEXT; required=$REQUIRED_UNET_NAME)"
   fi
 else
   request_rc=$?
   if [ "$request_rc" -eq 2 ]; then
-    blocked 'ComfyUI /object_info/UNETLoader is unreachable (HTTP transport failed)'
+    blocked "ComfyUI /object_info/$MODEL_LOADER_CLASS is unreachable (HTTP transport failed; $MODEL_CONTEXT)"
   fi
-  blocked "ComfyUI /object_info/UNETLoader returned HTTP $REQUEST_STATUS; cannot verify required UNET model: $REQUIRED_UNET_NAME"
-fi
-
-if ! jq -e 'type == "object" and length > 0' "$WORKFLOW_JSON_FILE" >/dev/null 2>&1; then
-  fail "workflow file is not a non-empty JSON object: $WORKFLOW_JSON_FILE"
+  blocked "ComfyUI /object_info/$MODEL_LOADER_CLASS returned HTTP $REQUEST_STATUS; cannot verify workflow model ($MODEL_CONTEXT)"
 fi
 
 check_asset "$WARDROBE_ASSET_ID" wardrobe wardrobe
