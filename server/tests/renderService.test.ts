@@ -133,8 +133,8 @@ test('concurrent task creation returns one task when both checks initially miss'
     let checks = 0;
     repository.findTaskByIdempotencyKey = (key) => checks++ < 2 ? undefined : originalLookup(key);
     const [first, second] = await Promise.all([
-      f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'race-key' }),
-      f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'race-key' }),
+      f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'race-key' })),
+      f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'race-key' })),
     ]);
     assert.equal(first.task.id, second.task.id);
     assert.deepEqual(f.database.prepare('SELECT COUNT(*) AS count FROM tasks').get(), { count: 1 });

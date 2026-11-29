@@ -99,6 +99,7 @@ test('unknown reconcile outcome uses a non-success HTTP status', async () => {
 test('completed history without output images returns a retryable HTTP outcome', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-empty-output-'));
   const database = createDatabase(':memory:');
+  const assetId = createReferenceAsset(database);
   let call = 0;
   const comfyClient = new ComfyClient({ baseUrl: 'http://comfy.test', fetch: async () => {
     call += 1;
@@ -113,7 +114,7 @@ test('completed history without output images returns a retryable HTTP outcome',
   try {
     const recipeResponse = await fetch(`${base}/api/render/recipes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'empty-output-http', recipe: {}, inputs: [] }) });
     const recipe = (await recipeResponse.json() as any).data;
-    const taskResponse = await fetch(`${base}/api/render/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'empty-output-http-key' }, body: JSON.stringify({ recipeId: recipe.id, workflow: {} }) });
+    const taskResponse = await fetch(`${base}/api/render/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'empty-output-http-key' }, body: JSON.stringify({ recipeId: recipe.id, recipeVersion: recipe.version, assetId }) });
     const task = (await taskResponse.json() as any).data;
     const reconcile = await fetch(`${base}/api/render/tasks/${task.task.id}/reconcile`, { method: 'POST' });
     assert.equal(reconcile.status, 503);
