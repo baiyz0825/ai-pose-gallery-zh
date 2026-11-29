@@ -607,13 +607,6 @@ export class RenderTasksRepository {
     return (this.database.prepare('SELECT * FROM comfy_jobs WHERE task_id = ? ORDER BY created_at, id').all(taskId) as ComfyJobRow[]).map(toComfyJob);
   }
 
-  public updateComfyJobExternalId(id: string, externalJobId: string | null): ComfyJobRecord {
-    if (externalJobId !== null) assertNonEmpty(externalJobId, 'externalJobId');
-    const result = this.database.prepare('UPDATE comfy_jobs SET external_job_id = ? WHERE id = ?').run(externalJobId, id);
-    if (result.changes === 0) throw new Error(`Comfy job ${id} was not found`);
-    return this.findComfyJobById(id) as ComfyJobRecord;
-  }
-
   public updateComfyJobStatus(id: string, status: ComfyJobStatus): ComfyJobRecord {
     assertComfyStatus(status);
     const row = this.database.prepare('SELECT * FROM comfy_jobs WHERE id = ?').get(id) as ComfyJobRow | undefined;
