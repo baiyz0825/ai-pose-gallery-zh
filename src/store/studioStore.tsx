@@ -56,6 +56,8 @@ import type {
   RecipeState,
 } from '@/types/gallery'
 import { costumeName, portraitStyle, poseName, t, term, tn } from '@/i18n'
+import type { OutfitVersion } from '@/api/outfits'
+import { selectOutfitVersion } from './outfitSelection'
 
 const CFG_KEY = 'pose_atlas_api_config_v3'
 const RECIPE_KEY = 'pose_atlas_recipe_v3'
@@ -98,6 +100,7 @@ interface StudioContextValue {
   setPortrait: (item: PortraitItem | null) => void
   setCostume: (item: CostumeItem | null) => void
   setPose: (item: PoseItem | null) => void
+  setOutfitVersion: (version: OutfitVersion | null) => void
   togglePortrait: (item: PortraitItem) => void
   toggleCostume: (item: CostumeItem) => void
   togglePose: (item: PoseItem) => void
@@ -133,6 +136,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         portrait: parsed.portrait ?? null,
         costume: parsed.costume ?? null,
         pose: parsed.pose ?? null,
+        outfitId: typeof parsed.outfitId === 'string' ? parsed.outfitId : undefined,
+        outfitVersionId: typeof parsed.outfitVersionId === 'string' ? parsed.outfitVersionId : undefined,
+        wardrobeItemVersionId: typeof parsed.wardrobeItemVersionId === 'string' ? parsed.wardrobeItemVersionId : undefined,
         extraImages: Array.isArray(parsed.extraImages) ? parsed.extraImages : [],
       }
     } catch {
@@ -216,6 +222,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           portrait: savedRecipe.portrait ?? null,
           costume: savedRecipe.costume ?? null,
           pose: savedRecipe.pose ?? null,
+          outfitId: savedRecipe.outfitId,
+          outfitVersionId: savedRecipe.outfitVersionId,
+          wardrobeItemVersionId: savedRecipe.wardrobeItemVersionId,
           workflowImages: savedRecipe.workflowImages ?? {},
           workflowImagesIdentity: savedRecipe.workflowImagesIdentity,
           extraImages: Array.isArray(savedRecipe.extraImages) ? savedRecipe.extraImages : [],
@@ -290,6 +299,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const setPortrait = (portrait: PortraitItem | null) => setRecipe((r) => ({ ...r, portrait }))
   const setCostume = (costume: CostumeItem | null) => setRecipe((r) => ({ ...r, costume }))
   const setPose = (pose: PoseItem | null) => setRecipe((r) => ({ ...r, pose }))
+  const setOutfitVersion = (version: OutfitVersion | null) => setRecipe((r) => selectOutfitVersion(r, version))
 
   const setPoseDepthMode = (val: boolean) => {
     setPoseDepthModeState(val)
@@ -702,6 +712,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         setPortrait,
         setCostume,
         setPose,
+        setOutfitVersion,
         togglePortrait,
         toggleCostume,
         togglePose,
