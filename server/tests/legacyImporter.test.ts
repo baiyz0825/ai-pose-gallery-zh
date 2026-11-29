@@ -135,3 +135,18 @@ test('rejects unsafe paths and non-image files and leaves legacy files untouched
   assert.deepEqual(fs.readFileSync(path.join(f.root, 'img/person.png')), original);
   assert.equal(fs.existsSync(path.join(f.root, 'img/readme.txt')), true);
 });
+
+test('skips dependency and runtime directories during the default scan', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  writeImage(f.root, 'img/included.png');
+  writeImage(f.root, 'node_modules/dependency.png');
+  writeImage(f.root, '.git/object.png');
+  writeImage(f.root, '.data/generated.png');
+  fs.mkdirSync(path.join(f.root, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(f.root, 'data/catalogue.json'), JSON.stringify({ image: 'node_modules/dependency.png' }));
+  const summary = await makeImporter(f).run({ dryRun: true });
+  assert.equal(summary.scanned, 1);
+  assert.equal(summary.imported, 1);
+  assert.equal(summary.errors.some((error) => /dependency|object|generated/.test(error)), false);
+});

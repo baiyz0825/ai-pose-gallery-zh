@@ -6,7 +6,8 @@
     "test": "tsx --test",
     "start": "tsx src/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "migrate:legacy": "tsx src/cli/migrateLegacy.ts"
+    "migrate:legacy": "tsx src/cli/migrateLegacy.ts",
+    "seed:builtins": "tsx src/cli/seedBuiltins.ts"
   },
   "dependencies": {
     "better-sqlite3": "^11.10.0"

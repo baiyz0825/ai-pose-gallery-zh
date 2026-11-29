@@ -59,6 +59,7 @@ test('upgrades a fa0509a version 1 database with the version 2 hardening migrati
         { version: 3, name: 'wardrobe_item_status' },
         { version: 4, name: 'render_task_idempotency' },
         { version: 5, name: 'render_persistence_invariants' },
+        { version: 6, name: 'builtin_records' },
       ],
     );
     const variantColumns = database.prepare('PRAGMA table_info(asset_variants)').all() as Array<{
@@ -297,6 +298,7 @@ test('creates the complete schema on first open and preserves it after restart',
       'asset_metadata',
       'asset_objects',
       'asset_variants',
+      'builtin_records',
       'comfy_jobs',
       'legacy_asset_refs',
       'migration_batches',
@@ -317,7 +319,7 @@ test('creates the complete schema on first open and preserves it after restart',
     const second = createDatabase(temp.file);
     assert.equal(
       (second.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-      5,
+      6,
     );
     second.close();
   } finally {
@@ -386,7 +388,7 @@ test('supports an in-memory database without requiring WAL mode', () => {
   assert.equal(database.pragma('busy_timeout', { simple: true }), 5000);
   assert.equal(
     (database.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-    5,
+    6,
   );
   database.close();
 });
@@ -402,6 +404,7 @@ test('applies schema versions idempotently', () => {
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
       { version: 5, name: 'render_persistence_invariants' },
+      { version: 6, name: 'builtin_records' }
     ]);
     migrations.apply(1, 'initial_business_schema');
     assert.deepEqual(migrations.list(), [
@@ -410,6 +413,7 @@ test('applies schema versions idempotently', () => {
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
       { version: 5, name: 'render_persistence_invariants' },
+      { version: 6, name: 'builtin_records' }
     ]);
     assert.throws(() => migrations.apply(1, 'different_name'), /different name/i);
     database.close();

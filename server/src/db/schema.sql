@@ -198,3 +198,14 @@ WHEN NEW.comfy_job_id IS NOT NULL
 BEGIN
   SELECT RAISE(ABORT, 'result Comfy job belongs to a different task');
 END;
+
+CREATE TABLE IF NOT EXISTS builtin_records (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  source_key TEXT NOT NULL,
+  asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
+  metadata_json TEXT NOT NULL CHECK (json_valid(metadata_json)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (kind, source_key)
+);
+CREATE INDEX IF NOT EXISTS idx_builtin_records_asset_id ON builtin_records(asset_id);

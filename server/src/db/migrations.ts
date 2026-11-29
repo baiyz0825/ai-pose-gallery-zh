@@ -15,6 +15,19 @@ export type AppliedSchemaMigration = {
 
 const initialSchemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 
+const builtinRecordsSchemaSql = `
+CREATE TABLE IF NOT EXISTS builtin_records (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  source_key TEXT NOT NULL,
+  asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
+  metadata_json TEXT NOT NULL CHECK (json_valid(metadata_json)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (kind, source_key)
+);
+CREATE INDEX IF NOT EXISTS idx_builtin_records_asset_id ON builtin_records(asset_id);
+`;
+
 const hardeningSchemaSql = `
 DROP TRIGGER IF EXISTS results_comfy_job_task_match_insert;
 DROP TRIGGER IF EXISTS results_comfy_job_task_match_update;
@@ -379,6 +392,7 @@ CREATE UNIQUE INDEX idx_results_idempotency_key ON results(idempotency_key) WHER
     name: 'render_persistence_invariants',
     sql: renderPersistenceSchemaSql,
   },
+  { version: 6, name: 'builtin_records', sql: builtinRecordsSchemaSql },
 ];
 
 export function findSchemaMigration(version: number, name?: string): SchemaMigrationDefinition {

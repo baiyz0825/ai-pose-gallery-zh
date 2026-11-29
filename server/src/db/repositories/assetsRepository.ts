@@ -296,6 +296,12 @@ export class AssetsRepository {
     return this.findById(id) as AssetRecord;
   }
 
+  public updateKind(id: string, kind: AssetKind): AssetRecord {
+    const result = this.database.prepare('UPDATE asset_objects SET kind = ? WHERE id = ?').run(kind, id);
+    if (result.changes === 0) throw new Error(`Asset ${id} was not found`);
+    return this.findById(id) as AssetRecord;
+  }
+
   public createVariant(input: CreateAssetVariantInput): AssetVariantRecord {
     const id = input.id ?? randomUUID();
     const createdAt = input.createdAt ?? utcNow();

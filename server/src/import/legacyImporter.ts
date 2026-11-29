@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ContentAddressedStore } from '../assets/contentAddressedStore.js';
 import type { SqliteDatabase } from '../db/database.js';
-import { AssetsRepository } from '../db/repositories/assetsRepository.js';
+import { AssetsRepository, type AssetKind } from '../db/repositories/assetsRepository.js';
 import { MigrationsRepository } from '../db/repositories/migrationsRepository.js';
 import { scanLegacy, type LegacyCandidate, type LegacyScanError, type LegacyScanResult } from './legacyScanner.js';
 
@@ -13,6 +13,8 @@ export type LegacyImportOptions = {
   store: ContentAddressedStore;
   dryRun?: boolean;
   batchId?: string;
+  assetKind?: AssetKind;
+  source?: string;
 };
 
 export type LegacyImportSummary = {
@@ -54,6 +56,7 @@ export class LegacyImporter {
         }
       }
       summary.failed += scan.missing.length + scan.errors.length;
+      if (scan.missing.length > 0) summary.errors.push(`Missing legacy images: ${scan.missing.length}`);
       return summary;
     }
 
@@ -126,8 +129,8 @@ export class LegacyImporter {
     let asset = assets.findBySha256(stored.sha256);
     if (!asset) {
       asset = assets.create({
-        kind: 'reference',
-        source: 'legacy-comfyui',
+        kind: this.options.assetKind ?? 'reference',
+        source: this.options.source ?? 'legacy-comfyui',
         sha256: stored.sha256,
         mime: stored.mime,
         extension: stored.extension,

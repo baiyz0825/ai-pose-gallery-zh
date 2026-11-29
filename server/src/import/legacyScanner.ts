@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp']);
+const SKIPPED_DIRECTORIES = new Set(['.claude', '.data', '.git', 'node_modules']);
 
 export type LegacyScanError = {
   path: string;
@@ -46,12 +47,13 @@ export async function scanLegacy(sourceRoot: string): Promise<LegacyScanResult> 
   const imageFiles: string[] = [];
   await visit(root, rootReal, imageFiles, result.errors);
   const manifests = await readManifests(root, rootReal, result.errors);
+  const manifestIndex = buildManifestIndex(manifests);
   const byRelative = new Set<string>();
   for (const absolutePath of imageFiles) {
     const relativePath = toRelative(root, absolutePath);
     if (!relativePath || byRelative.has(relativePath)) continue;
     byRelative.add(relativePath);
-    const match = findManifestMatch(relativePath, manifests);
+    const match = manifestIndex.get(relativePath) ?? manifestIndex.get(path.posix.basename(relativePath));
     const variantKind = relativePath.split('/').includes('thumbs') ? 'thumbnail' : 'original';
     result.candidates.push({
       relativePath,
@@ -70,6 +72,7 @@ export async function scanLegacy(sourceRoot: string): Promise<LegacyScanResult> 
       for (const value of collectStrings(object)) {
         const normalized = normalizeManifestPath(value, root);
         if (!normalized || !isImagePath(normalized)) continue;
+        if (isSkippedPath(normalized)) continue;
         if (found.has(normalized)) continue;
         const normalizedRelative = path.posix.normalize(normalized);
         if (path.posix.isAbsolute(normalized) || normalizedRelative === '..' || normalizedRelative.startsWith('../')) {
@@ -107,6 +110,7 @@ async function visit(directory: string, root: string, images: string[], errors: 
   for (const entry of entries) {
     const absolutePath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
+      if (SKIPPED_DIRECTORIES.has(entry.name)) continue;
       await visit(absolutePath, root, images, errors);
       continue;
     }
@@ -166,9 +170,31 @@ async function collectJsonFiles(directory: string, root: string, files: string[]
   }
   for (const entry of entries) {
     const absolutePath = path.join(directory, entry.name);
-    if (entry.isDirectory()) await collectJsonFiles(absolutePath, root, files, errors);
-    else if (entry.isFile() && entry.name.toLowerCase().endsWith('.json')) files.push(absolutePath);
+    if (entry.isDirectory()) {
+      if (SKIPPED_DIRECTORIES.has(entry.name)) continue;
+      await collectJsonFiles(absolutePath, root, files, errors);
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.json')) files.push(absolutePath);
   }
+}
+
+function buildManifestIndex(manifests: Manifest[]): Map<string, ManifestMatch> {
+  const index = new Map<string, ManifestMatch>();
+  for (const manifest of manifests) {
+    for (const object of collectObjects(manifest.value)) {
+      for (const value of collectStrings(object)) {
+        const normalized = normalizeManifestPath(value);
+        if (!normalized || !isImagePath(normalized)) continue;
+        const candidates = [normalized, path.posix.basename(normalized)];
+        for (const key of candidates) {
+          const existing = index.get(key);
+          if (!existing || existing.score < (key === normalized ? 3 : 1)) {
+            index.set(key, { object, score: key === normalized ? 3 : 1 });
+          }
+        }
+      }
+    }
+  }
+  return index;
 }
 
 function findManifestMatch(relativePath: string, manifests: Manifest[]): ManifestMatch | undefined {
@@ -189,6 +215,7 @@ function findManifestMatch(relativePath: string, manifests: Manifest[]): Manifes
 
 function collectObjects(value: unknown): Record<string, unknown>[] {
   if (!value || typeof value !== 'object') return [];
+  if (Array.isArray(value)) return value.flatMap(collectObjects);
   const object = value as Record<string, unknown>;
   return [object, ...Object.values(object).flatMap(collectObjects)];
 }
@@ -220,6 +247,11 @@ function normalizeManifestPath(value: string, root?: string): string {
 function isImagePath(value: string): boolean {
   const extension = path.posix.extname(value).slice(1).toLowerCase();
   return IMAGE_EXTENSIONS.has(extension);
+}
+
+function isSkippedPath(value: string): boolean {
+  const first = value.replaceAll('\\', '/').split('/')[0];
+  return SKIPPED_DIRECTORIES.has(first);
 }
 
 function toRelative(root: string, absolutePath: string): string {
