@@ -13,7 +13,7 @@ async function readJson(path: string): Promise<Record<string, any>> {
   return JSON.parse(await readFile(path, 'utf8')) as Record<string, any>
 }
 
-test('Qwen 2509 GGUF preset keeps the verified three-image graph and only swaps the UNet loader', async () => {
+test('Qwen 2509 GGUF preset keeps the verified three-image graph and uses GGUF loaders', async () => {
   const [defaultWorkflow, ggufWorkflow] = await Promise.all([
     readJson(defaultWorkflowPath),
     readJson(ggufWorkflowPath),
@@ -23,7 +23,21 @@ test('Qwen 2509 GGUF preset keeps the verified three-image graph and only swaps 
   assert.equal(ggufWorkflow['4'].class_type, 'UnetLoaderGGUF')
   assert.deepEqual(ggufWorkflow['4'].inputs, { unet_name: 'Qwen-Image-Edit-2509-Q4_K_M.gguf' })
 
-  for (const id of Object.keys(defaultWorkflow).filter((nodeId) => nodeId !== '4')) {
+  assert.deepEqual(Object.keys(ggufWorkflow['8']), ['class_type', 'inputs', '_meta'])
+  assert.equal(ggufWorkflow['8'].class_type, 'CLIPLoaderGGUF')
+  assert.deepEqual(ggufWorkflow['8'].inputs, {
+    clip_name: 'Qwen2.5-VL-7B-Instruct-Q4_K_S.gguf',
+    type: 'qwen_image',
+  })
+
+  assert.equal(defaultWorkflow['8'].class_type, 'CLIPLoader')
+  assert.deepEqual(defaultWorkflow['8'].inputs, {
+    clip_name: 'qwen_2.5_vl_7b_fp8_scaled.safetensors',
+    type: 'qwen_image',
+    device: 'default',
+  })
+
+  for (const id of Object.keys(defaultWorkflow).filter((nodeId) => !['4', '8'].includes(nodeId))) {
     assert.deepEqual(ggufWorkflow[id], defaultWorkflow[id], `node ${id} must keep the verified graph`)
   }
 })

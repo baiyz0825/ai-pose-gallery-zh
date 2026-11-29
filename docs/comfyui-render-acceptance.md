@@ -48,7 +48,7 @@ curl -sS "$COMFYUI_ORIGIN/system_stats" | jq .
 curl -sS "$COMFYUI_ORIGIN/object_info/UNETLoader" | jq .
 ```
 
-脚本从 `WORKFLOW_JSON_FILE` 找到第一个模型加载节点，并按该节点的 class 查询对应的 `/object_info/<class_type>`，再校验 workflow 实际引用的 `unet_name`。默认 FP8 workflow 使用 `UNETLoader` 和 `qwen_image_edit_2509_fp8_e4m3fn.safetensors`。GGUF preset 必须显式选择 `src/workflows/qwen_image_edit_2509_3img_gguf.api.json`，使用 `UnetLoaderGGUF` 和 `Qwen-Image-Edit-2509-Q4_K_M.gguf`；部署还必须安装提供 `UnetLoaderGGUF` 的 custom node，并把该模型放在对应的 ComfyUI 模型目录中。脚本不会在两个 preset 之间自动 fallback。
+脚本从 `WORKFLOW_JSON_FILE` 找到第一个模型加载节点，并按该节点的 class 查询对应的 `/object_info/<class_type>`，再校验 workflow 实际引用的 `unet_name`。默认 FP8 workflow 使用 `UNETLoader` 和 `qwen_image_edit_2509_fp8_e4m3fn.safetensors`。GGUF preset 必须显式选择 `src/workflows/qwen_image_edit_2509_3img_gguf.api.json`，使用 `UnetLoaderGGUF` 和 `Qwen-Image-Edit-2509-Q4_K_M.gguf`，并在节点 8 使用 `CLIPLoaderGGUF`、`Qwen2.5-VL-7B-Instruct-Q4_K_S.gguf` 和 `type=qwen_image`；部署还必须安装提供这两个 GGUF loader 的 custom node，并把对应模型放在 ComfyUI 模型目录中。脚本不会在两个 preset 之间自动 fallback。
 
 `REQUIRED_UNET_NAME` 是可选的显式一致性约束；设置后必须与 workflow 实际引用的模型名完全相同。模型缺失、对应 loader 信息不可用、workflow loader 与显式约束不一致或无法确认时，脚本输出包含实际 loader class/model 的 `BLOCKED` 并以退出码 `2` 结束，随后不会创建 recipe/task，也不会提交 `/prompt`。脚本不会自动下载或安装模型。
 
@@ -58,12 +58,16 @@ Qwen Image Edit 2509 的文件前提如下：
 
 | 用途 | 文件 | ComfyUI 目录 |
 | --- | --- | --- |
-| 扩散模型 | `qwen_image_edit_2509_fp8_e4m3fn.safetensors` | `models/diffusion_models` 或 `models/unet` |
-| 文本/视觉编码器 | `qwen_2.5_vl_7b_fp8_scaled.safetensors` | `models/text_encoders` |
+| 默认 FP8 扩散模型 | `qwen_image_edit_2509_fp8_e4m3fn.safetensors` | `models/diffusion_models` 或 `models/unet` |
+| 默认 FP8 文本/视觉编码器 | `qwen_2.5_vl_7b_fp8_scaled.safetensors` | `models/text_encoders` |
+| GGUF 扩散模型 | `Qwen-Image-Edit-2509-Q4_K_M.gguf` | `models/diffusion_models` 或 `models/unet` |
+| GGUF 文本/视觉编码器 | `Qwen2.5-VL-7B-Instruct-Q4_K_S.gguf` | `models/text_encoders` |
 | VAE | `qwen_image_vae.safetensors` | `models/vae` |
 | 4 步 Lightning LoRA | `Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors` | `models/loras` |
 
 工作流必须是 API 格式，至少包含三个 `LoadImage` 节点、一个 `TextEncodeQwenImageEditPlus` 正向节点和最终 `SaveImage` 节点。默认文件是 `src/workflows/qwen_image_edit_2509_3img.api.json`。smoke 脚本按 workflow JSON 中节点 key 的顺序，把前三个 `LoadImage` 绑定为人像、服装、姿势，并把 `PROMPT` 写入 `TextEncodeQwenImageEditPlus` 节点；请保持这三个节点的顺序为 portrait、wardrobe、pose。
+
+远程官方验证过的 GGUF 兼容三图链路使用 `src/workflows/qwen_image_edit_2509_3img_gguf.api.json`：图 1 人像、图 2 服装、图 3 姿势进入 `TextEncodeQwenImageEditPlus`，再经两个 `ReferenceLatent` 组合后采样，实测输出为 `880x1184` 且视觉正常。该 preset 的节点 8 必须保持 `CLIPLoaderGGUF`、`Qwen2.5-VL-7B-Instruct-Q4_K_S.gguf`、`type=qwen_image` 的组合；缺少对应 loader 或模型时应报告 `BLOCKED`。
 
 ### 业务 server 和 UI
 
