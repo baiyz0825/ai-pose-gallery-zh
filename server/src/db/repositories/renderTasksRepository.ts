@@ -57,6 +57,12 @@ export type CreateTaskWithComfyJobInput = {
   job: Omit<CreateComfyJobInput, 'taskId'>;
 };
 
+export type CreateTaskWithComfyJobResult = {
+  task: TaskRecord;
+  job: ComfyJobRecord;
+  reused: boolean;
+};
+
 export type TaskRecord = {
   id: string;
   kind: string;
@@ -445,7 +451,7 @@ export class RenderTasksRepository {
     return task;
   }
 
-  public createTaskWithComfyJob(input: CreateTaskWithComfyJobInput): { task: TaskRecord; job: ComfyJobRecord; reused?: boolean } {
+  public createTaskWithComfyJob(input: CreateTaskWithComfyJobInput): CreateTaskWithComfyJobResult {
     const taskInput = input.task;
     assertNonEmpty(taskInput.kind, 'kind');
     const taskStatus = taskInput.status ?? 'pending';
@@ -462,6 +468,25 @@ export class RenderTasksRepository {
     const jobSnapshotJson = encodeJson(jobInput.snapshot, 'Comfy job snapshot');
     const jobCreatedAt = jobInput.createdAt ?? taskCreatedAt;
     assertUtcIso(jobCreatedAt, 'createdAt');
+    if (taskInput.idempotencyKey) {
+      const existingTask = this.findTaskByIdempotencyKey(taskInput.idempotencyKey);
+      if (existingTask) {
+        if (
+          existingTask.id !== (taskInput.id ?? existingTask.id) ||
+          existingTask.kind !== taskInput.kind ||
+          existingTask.status !== taskStatus ||
+          (taskInput.createdAt !== undefined && existingTask.createdAt !== taskCreatedAt) ||
+          !sameJson(JSON.stringify(existingTask.snapshot), taskSnapshotJson)
+        ) {
+          throw new Error(`Task idempotency conflict for key ${taskInput.idempotencyKey}`);
+        }
+        const existingJob = this.listComfyJobs(existingTask.id)[0];
+        if (!existingJob || !sameJson(JSON.stringify(existingJob.workflow), workflowJson) || !sameJson(JSON.stringify(existingJob.snapshot), jobSnapshotJson)) {
+          throw new Error(`Task idempotency conflict for key ${taskInput.idempotencyKey}`);
+        }
+        return { task: existingTask, job: existingJob, reused: true };
+      }
+    }
     const jobId = jobInput.id ?? randomUUID();
     let created: { taskId: string; jobId: string; reused: boolean };
     try {
@@ -507,7 +532,7 @@ export class RenderTasksRepository {
     const task = this.findTaskById(created.taskId);
     const job = this.findComfyJobById(created.jobId);
     if (!task || !job) throw new Error('Render task or Comfy job was not created');
-    return { task, job };
+    return { task, job, reused: created.reused };
   }
 
   public findTaskById(id: string): TaskRecord | undefined {

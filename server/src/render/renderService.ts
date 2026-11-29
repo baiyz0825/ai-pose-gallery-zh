@@ -275,7 +275,7 @@ export class RenderService {
       return { ...this.view(existing.id), reused: true };
     }
 
-    let created: { task: TaskRecord; job: ComfyJobRecord };
+    let created: ReturnType<RenderTasksRepository['createTaskWithComfyJob']>;
     try {
       created = this.render.createTaskWithComfyJob({
         task: { kind: 'render', status: 'pending', snapshot, idempotencyKey: requestKey },
@@ -296,6 +296,7 @@ export class RenderService {
       }
       throw error;
     }
+    if (created.reused) return { ...this.view(created.task.id), reused: true };
     const task = created.task;
     const job = created.job;
     if (created.reused) return this.view(task.id);
