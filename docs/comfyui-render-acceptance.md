@@ -32,6 +32,7 @@ PORTRAIT_ASSET_ID=...
 POSE_ASSET_ID=...
 WORKFLOW_JSON_FILE=src/workflows/qwen_image_edit_2509_3img.api.json
 PROMPT='保持人物身份，把图2服装穿到图1人物身上，按图3姿势构图；输出干净的写实人物图。'
+REQUIRED_UNET_NAME=qwen_image_edit_2509_fp8_e4m3fn.safetensors
 ```
 
 脚本只发送 HTTP 请求，不读取或输出任何 API key，也不会把 API key 放到样例命令、URL 或日志中。远程 ComfyUI 若启用了鉴权，应使用验收专用的可访问地址或按部署方式配置网关；本脚本不会猜测鉴权协议。
@@ -43,7 +44,10 @@ PROMPT='保持人物身份，把图2服装穿到图1人物身上，按图3姿势
 ```sh
 : "${COMFYUI_ORIGIN:?CONFIGURATION_REQUIRED: set COMFYUI_ORIGIN to the remote ComfyUI HTTP origin}"
 curl -sS "$COMFYUI_ORIGIN/system_stats" | jq .
+curl -sS "$COMFYUI_ORIGIN/object_info/UNETLoader" | jq .
 ```
+
+脚本在检查 `/system_stats` 后，会查询 `/object_info/UNETLoader` 的 `unet_name` 列表。默认必须存在 `qwen_image_edit_2509_fp8_e4m3fn.safetensors`；如部署使用了等价的不同文件名，可通过 `REQUIRED_UNET_NAME` 覆盖。模型缺失、`UNETLoader` 信息不可用或无法确认时，脚本输出明确的 `BLOCKED` 并以退出码 `2` 结束，随后不会创建 recipe/task，也不会提交 `/prompt`。脚本不会自动下载或安装模型。
 
 必须确认远程节点确实有可用 GPU 和显存。只有看到真实 GPU、模型加载成功并完成一次真实采样，才能报告 `PASS`。没有 GPU、驱动不可用、模型只放在 CPU 或无法加载时报告 `BLOCKED`。
 
@@ -236,6 +240,7 @@ curl -sS -X POST \
 ```sh
 BUSINESS_API_ORIGIN=http://127.0.0.1:8787 \
 COMFYUI_ORIGIN=http://127.0.0.1:8188 \
+REQUIRED_UNET_NAME=qwen_image_edit_2509_fp8_e4m3fn.safetensors \
 WARDROBE_ASSET_ID=<wardrobe-id> \
 PORTRAIT_ASSET_ID=<portrait-id> \
 POSE_ASSET_ID=<pose-id> \
@@ -246,7 +251,7 @@ sh scripts/gpu-render-smoke.sh
 
 脚本行为：
 
-- 先检查 `curl`、`jq` 和显式的 `COMFYUI_ORIGIN`；缺少远程地址输出 `CONFIGURATION_REQUIRED` 并以 `BLOCKED` 退出，再检查 business `/healthz`、ComfyUI `/system_stats`、三个资产 kind 和 workflow JSON。
+- 先检查 `curl`、`jq` 和显式的 `COMFYUI_ORIGIN`；缺少远程地址输出 `CONFIGURATION_REQUIRED` 并以 `BLOCKED` 退出，再检查 business `/healthz`、ComfyUI `/system_stats` 和 `/object_info/UNETLoader`。`REQUIRED_UNET_NAME` 默认是 `qwen_image_edit_2509_fp8_e4m3fn.safetensors`，模型缺失时以 `BLOCKED` 退出 2，不创建 recipe/task，也不提交 `/prompt`；模型不会被自动下载或安装。通过模型前置检查后，脚本再检查三个资产 kind 和 workflow JSON。
 - 从 business server 下载三份资产，通过 ComfyUI `/upload/image` 放入本次验收输入目录，并只在内存中改写 workflow 的前三个 `LoadImage` 文件名和正向 prompt。
 - 用随机 `Idempotency-Key` 创建 recipe/task，并用同一 key 重放，检查 task ID 相同。
 - 轮询 task 和 `/reconcile`；503 临时 reconcile 可以重试，unknown submission 只打印人工 attach 命令，绝不自动重试未知 `/prompt`。

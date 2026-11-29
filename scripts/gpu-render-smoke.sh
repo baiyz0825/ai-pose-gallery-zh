@@ -6,12 +6,13 @@ set -eu
 BUSINESS_API_ORIGIN=${BUSINESS_API_ORIGIN:-http://127.0.0.1:8787}
 # ComfyUI is an independently operated remote compute node. It must be explicit.
 COMFYUI_ORIGIN=${COMFYUI_ORIGIN:-}
+REQUIRED_UNET_NAME=${REQUIRED_UNET_NAME:-qwen_image_edit_2509_fp8_e4m3fn.safetensors}
 WARDROBE_ASSET_ID=${WARDROBE_ASSET_ID:-}
 PORTRAIT_ASSET_ID=${PORTRAIT_ASSET_ID:-}
 POSE_ASSET_ID=${POSE_ASSET_ID:-}
 WORKFLOW_JSON_FILE=${WORKFLOW_JSON_FILE:-}
 PROMPT=${PROMPT:-}
-readonly BUSINESS_API_ORIGIN COMFYUI_ORIGIN WARDROBE_ASSET_ID PORTRAIT_ASSET_ID POSE_ASSET_ID WORKFLOW_JSON_FILE PROMPT
+readonly BUSINESS_API_ORIGIN COMFYUI_ORIGIN REQUIRED_UNET_NAME WARDROBE_ASSET_ID PORTRAIT_ASSET_ID POSE_ASSET_ID WORKFLOW_JSON_FILE PROMPT
 
 TASK_ID=
 TMP_DIR=
@@ -164,6 +165,21 @@ if request "$comfy_health_file" "$COMFYUI_ORIGIN/system_stats"; then
 else
   request_rc=$?
   require_response "$request_rc" 'ComfyUI /system_stats'
+fi
+
+unet_info_file="$TMP_DIR/comfy-unet-loader.json"
+if request "$unet_info_file" "$COMFYUI_ORIGIN/object_info/UNETLoader"; then
+  if ! jq -e --arg required "$REQUIRED_UNET_NAME" \
+    '.UNETLoader.input.required.unet_name[0] | index($required) != null' \
+    "$unet_info_file" >/dev/null 2>&1; then
+    blocked "required UNET model is missing from ComfyUI: $REQUIRED_UNET_NAME"
+  fi
+else
+  request_rc=$?
+  if [ "$request_rc" -eq 2 ]; then
+    blocked 'ComfyUI /object_info/UNETLoader is unreachable (HTTP transport failed)'
+  fi
+  blocked "ComfyUI /object_info/UNETLoader returned HTTP $REQUEST_STATUS; cannot verify required UNET model: $REQUIRED_UNET_NAME"
 fi
 
 if ! jq -e 'type == "object" and length > 0' "$WORKFLOW_JSON_FILE" >/dev/null 2>&1; then

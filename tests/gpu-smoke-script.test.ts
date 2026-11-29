@@ -18,6 +18,17 @@ test('GPU smoke script exposes the repeatable HTTP acceptance contract', () => {
     assert.match(script, new RegExp(variable));
   }
   assert.match(script, /system_stats/);
+  assert.match(script, /REQUIRED_UNET_NAME/);
+  assert.match(script, /qwen_image_edit_2509_fp8_e4m3fn\.safetensors/);
+  assert.match(script, /object_info\/UNETLoader/);
+  assert.match(script, /required UNET model.*missing|UNET.*model.*BLOCKED/i);
+  assert.match(script, /exit 2/);
+  const systemStatsIndex = script.indexOf('$COMFYUI_ORIGIN/system_stats');
+  const objectInfoIndex = script.indexOf('$COMFYUI_ORIGIN/object_info/UNETLoader');
+  assert.ok(systemStatsIndex >= 0, 'smoke script must check /system_stats');
+  assert.ok(objectInfoIndex > systemStatsIndex, 'UNET model preflight must follow /system_stats');
+  const recipeIndex = script.indexOf('$BUSINESS_API_ORIGIN/api/render/recipes');
+  assert.ok(recipeIndex > objectInfoIndex, 'UNET model preflight must complete before recipe submission');
   assert.match(script, /healthz/);
   assert.match(script, /Idempotency-Key/);
   assert.match(script, /api\/render\/recipes/);
