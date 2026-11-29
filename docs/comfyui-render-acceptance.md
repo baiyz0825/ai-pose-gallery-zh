@@ -164,7 +164,7 @@ jq --arg prompt "$PROMPT" \
 
 jq -n --arg recipeId "$RECIPE_ID" --arg prompt "$PROMPT" \
   --argfile workflow /tmp/qwen-2509-workflow.json \
-  '{recipeId:$recipeId, workflow:$workflow, inputs:{prompt:$prompt}}' > /tmp/render-task.json
+  '{recipeId:$recipeId, workflow:$workflow, inputs:[], metadata:{prompt:$prompt, acceptance:"gpu-render-smoke"}}' > /tmp/render-task.json
 
 curl -sS -X POST "$BUSINESS_API_ORIGIN/api/render/tasks" \
   -H 'content-type: application/json' \

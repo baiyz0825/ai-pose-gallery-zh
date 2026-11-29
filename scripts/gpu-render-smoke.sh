@@ -231,8 +231,15 @@ recipe_id=$(jq -r '.data.id // empty' "$recipe_response")
 
 # The same JSON and key are submitted twice. The server must return the same task id.
 idempotency_key="gpu-smoke-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-task_body=$(jq -n --arg recipeId "$recipe_id" --arg prompt "$PROMPT" --argjson workflow "$WORKFLOW_JSON" \
-  '{recipeId: $recipeId, workflow: $workflow, inputs: {prompt: $prompt, acceptance: "gpu-render-smoke"}}')
+task_body=$(jq -n \
+  --arg recipeId "$recipe_id" --arg prompt "$PROMPT" \
+  --arg wardrobe "$WARDROBE_ASSET_ID" --arg portrait "$PORTRAIT_ASSET_ID" --arg pose "$POSE_ASSET_ID" \
+  --argjson workflow "$WORKFLOW_JSON" \
+  '{recipeId: $recipeId, workflow: $workflow, inputs: [
+    {inputKind: "portrait", assetId: $portrait, snapshot: {role: "portrait"}, position: 0},
+    {inputKind: "wardrobe", assetId: $wardrobe, snapshot: {role: "wardrobe"}, position: 1},
+    {inputKind: "pose", assetId: $pose, snapshot: {role: "pose"}, position: 2}
+  ], metadata: {prompt: $prompt, acceptance: "gpu-render-smoke"}}')
 task_response="$TMP_DIR/task-first.json"
 if request "$task_response" -X POST \
   -H 'content-type: application/json' -H "Idempotency-Key: $idempotency_key" \

@@ -33,6 +33,7 @@ test('GPU smoke script exposes the repeatable HTTP acceptance contract', () => {
   assert.match(script, /FAIL/);
   assert.match(script, /succeeded/);
   assert.match(script, /results/);
+  assert.match(script, /task_body=.*inputs:\s*\[/s, 'task inputs must use the server array contract');
 
   assert.doesNotMatch(script, /external.*workflow|workflow.*interpreter/i);
   assert.doesNotMatch(script, /COMFYUI_API_KEY|BUSINESS_API_KEY/);
@@ -56,5 +57,6 @@ test('acceptance runbook documents prerequisites, recovery, and explicit blocked
     'API key',
   ]) assert.match(runbook, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
   assert.match(runbook, /无 GPU|没有 GPU|GPU.*BLOCKED/i);
+  assert.match(runbook, /inputs["']?\s*:\s*\[/i, 'runbook task example must use an inputs array');
   assert.match(runbook, /不.*PASS|不得.*PASS|不能.*PASS/i);
 });
