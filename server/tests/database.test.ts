@@ -104,6 +104,7 @@ test('upgrades an existing version 2 database with the version 3 wardrobe status
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
       { version: 5, name: 'render_persistence_invariants' },
+      { version: 6, name: 'builtin_records' },
     ]);
     const statusColumn = (database.prepare('PRAGMA table_info(wardrobe_items)').all() as Array<{ name: string; notnull: number }>).
       find((column) => column.name === 'status');
@@ -138,6 +139,7 @@ test('upgrades version 3 databases with nullable task idempotency and keeps migr
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
       { version: 5, name: 'render_persistence_invariants' },
+      { version: 6, name: 'builtin_records' },
     ]);
     database.prepare('INSERT INTO tasks (id, kind, status, snapshot_json, idempotency_key) VALUES (?, ?, ?, ?, ?)').run(
       'task-v4', 'render', 'pending', '{}', 'same-request',
@@ -151,7 +153,7 @@ test('upgrades version 3 databases with nullable task idempotency and keeps migr
     database.close();
 
     const restarted = createDatabase(temp.file);
-    assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count, 5);
+    assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count, 6);
     assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM tasks').get() as { count: number }).count, 1);
     restarted.close();
   } finally {
