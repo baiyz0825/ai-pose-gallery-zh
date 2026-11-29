@@ -189,8 +189,10 @@ function validateRecipeBody(value: unknown): asserts value is Record<string, unk
 
 function validateTaskBody(value: unknown): asserts value is Record<string, unknown> {
   if (!isRecord(value)) throw httpError(422, 'INVALID_TASK_BODY', 'Task body must be an object');
-  if (typeof value.recipeId !== 'string' || value.recipeId.trim() === '' || !isRecord(value.workflow)) throw httpError(422, 'INVALID_TASK_BODY', 'recipeId and workflow are required');
-  if (value.inputs !== undefined && !Array.isArray(value.inputs)) throw httpError(422, 'INVALID_TASK_BODY', 'inputs must be an array');
+  if (Object.hasOwn(value, 'workflow')) throw httpError(422, 'RENDER_UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted');
+  if (Object.hasOwn(value, 'inputs')) throw httpError(422, 'RENDER_UNSUPPORTED_INPUT', 'Task inputs must use persisted business references');
+  if (typeof value.recipeId !== 'string' || value.recipeId.trim() === '') throw httpError(422, 'INVALID_TASK_BODY', 'recipeId is required');
+  if (!Number.isInteger(value.recipeVersion) || (value.recipeVersion as number) <= 0) throw httpError(422, 'INVALID_TASK_BODY', 'recipeVersion must be a positive integer');
   if (value.idempotencyKey !== undefined && typeof value.idempotencyKey !== 'string') throw httpError(422, 'INVALID_TASK_BODY', 'idempotencyKey must be a string');
 }
 

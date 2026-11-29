@@ -7,7 +7,7 @@ import { createDatabase } from '../src/db/database.js';
 import { AssetsRepository } from '../src/db/repositories/assetsRepository.js';
 import { ContentAddressedStore } from '../src/assets/contentAddressedStore.js';
 import { ComfyClient } from '../src/render/comfyClient.js';
-import { RenderService } from '../src/render/renderService.js';
+import { RenderService, type CreateTaskRequest } from '../src/render/renderService.js';
 
 const ONE_PIXEL_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const OUTPUT_PNG = Buffer.from(ONE_PIXEL_PNG);
@@ -37,13 +37,17 @@ async function fixture(responses: Array<Response | Error | ((input: RequestInfo 
   return { database, store, asset, service, close: async () => { database.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
+function taskRequest(f: Awaited<ReturnType<typeof fixture>>, recipe: { id: string; version: number }, extra: Partial<CreateTaskRequest> = {}): CreateTaskRequest {
+  return { recipeId: recipe.id, recipeVersion: recipe.version, assetId: f.asset.id, ...extra };
+}
+
 test('creates immutable recipe and submits an idempotent task without exposing secrets', async () => {
   const f = await fixture([jsonResponse({ prompt_id: 'prompt-1' })]);
   try {
-    const recipe = f.service.createRecipe({ name: 'look', version: 1, recipe: { workflow, apiKey: 'must-not-be-copied' }, inputs: [{ inputKind: 'reference', assetId: f.asset.id, position: 0, snapshot: { assetId: f.asset.id } }] });
+    const recipe = f.service.createRecipe({ name: 'look', version: 1, recipe: { ...workflow, apiKey: 'must-not-be-copied' }, inputs: [{ inputKind: 'reference', assetId: f.asset.id, position: 0, snapshot: { assetId: f.asset.id } }] });
     assert.equal(recipe.name, 'look');
-    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'key-1', apiKey: 'secret-key', inputs: { prompt: 'frozen' } });
-    const repeated = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'key-1', apiKey: 'other-secret', inputs: { prompt: 'frozen' } });
+    const created = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'key-1', prompt: 'frozen' }));
+    const repeated = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'key-1', prompt: 'frozen' }));
     assert.equal(repeated.task.id, created.task.id);
     assert(created.job);
     assert.equal(created.job.status, 'queued');
@@ -55,8 +59,8 @@ test('creates immutable recipe and submits an idempotent task without exposing s
 test('redacts secrets and server paths from recipe, task, and persisted snapshots', async () => {
   const f = await fixture([jsonResponse({ prompt_id: 'prompt-redact' })]);
   try {
-    const recipe = f.service.createRecipe({ name: 'private', recipe: { apiKey: 'recipe-secret', accessToken: 'recipe-access-token', token: 'recipe-token', path: '/srv/private/file.png', url: 'file:///srv/private/file.png', safe: 'value' }, inputs: [] });
-    const created = await f.service.createTask({ recipeId: recipe.id, workflow: { '1': { class_type: 'SaveImage', inputs: { password: 'task-secret', filename: '/srv/output.png' } } }, idempotencyKey: 'redact-key', inputs: { authorization: 'bearer-secret' } });
+    const recipe = f.service.createRecipe({ name: 'private', recipe: { '1': { class_type: 'SaveImage', inputs: { password: 'task-secret', filename: '/srv/output.png' } }, apiKey: 'recipe-secret', accessToken: 'recipe-access-token', token: 'recipe-token', path: '/srv/private/file.png', url: 'file:///srv/private/file.png', safe: 'value' }, inputs: [] });
+    const created = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'redact-key' }));
     const encoded = JSON.stringify({ recipe, created, database: f.database.prepare('SELECT recipe_json, snapshot_json FROM render_recipes UNION ALL SELECT snapshot_json, snapshot_json FROM tasks').all() });
     assert.doesNotMatch(encoded, /recipe-secret|recipe-access-token|recipe-token|task-secret|bearer-secret|\/srv\//);
     assert.match(encoded, /\[REDACTED\]/);
@@ -66,8 +70,8 @@ test('redacts secrets and server paths from recipe, task, and persisted snapshot
 test('does not mark a completed history with no valid output images as succeeded', async () => {
   const f = await fixture([new Error('connection reset'), jsonResponse({ 'recover-prompt': { status: { status_str: 'success', completed: true }, outputs: {} } })]);
   try {
-    const recipe = f.service.createRecipe({ name: 'recover', recipe: { workflow }, inputs: [] });
-    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'recover-key' });
+    const recipe = f.service.createRecipe({ name: 'recover', recipe: workflow, inputs: [] });
+    const created = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'recover-key' }));
     assert.equal(created.task.status, 'pending');
     const unknown = await f.service.reconcileTask(created.task.id);
     assert.equal(unknown.errorCode, 'unknown_submission');
@@ -108,8 +112,8 @@ test('filters temporary outputs and retries a failed download without failing th
     new Response(OUTPUT_PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
   ]);
   try {
-    const recipe = f.service.createRecipe({ name: 'partial', recipe: { workflow }, inputs: [] });
-    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'partial-key' });
+    const recipe = f.service.createRecipe({ name: 'partial', recipe: workflow, inputs: [] });
+    const created = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'partial-key' }));
     const first = await f.service.reconcileTask(created.task.id);
     assert.equal(first.task.status, 'running');
     assert.equal(first.results.length, 0);
@@ -140,9 +144,9 @@ test('concurrent task creation returns one task when both checks initially miss'
 test('rejects a different task payload for the same idempotency key', async () => {
   const f = await fixture([jsonResponse({ prompt_id: 'prompt-1' })]);
   try {
-    const recipe = f.service.createRecipe({ name: 'look', version: 1, recipe: { workflow }, inputs: [] });
-    await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'same-key', inputs: { seed: 1 } });
-    await assert.rejects(() => f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'same-key', inputs: { seed: 2 } }), /idempotency|conflict/i);
+    const recipe = f.service.createRecipe({ name: 'look', version: 1, recipe: workflow, inputs: [] });
+    await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'same-key', seed: 1 }));
+    await assert.rejects(() => f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'same-key', seed: 2 })), /idempotency|conflict/i);
   } finally { await f.close(); }
 });
 
@@ -153,8 +157,8 @@ test('reconcile downloads completed outputs into generated assets and is idempot
     new Response(OUTPUT_PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
   ]);
   try {
-    const recipe = f.service.createRecipe({ name: 'look', version: 1, recipe: { workflow }, inputs: [] });
-    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'key-2' });
+    const recipe = f.service.createRecipe({ name: 'look', version: 1, recipe: workflow, inputs: [] });
+    const created = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'key-2' }));
     const first = await f.service.reconcileTask(created.task.id);
     assert.equal(first.task.status, 'succeeded');
     assert.equal(first.results.length, 1);
@@ -171,8 +175,8 @@ test('does not mark an unrelated queue item as this job', async () => {
     jsonResponse({ queue_running: [], queue_pending: [['1', 'other-job', { text: 'job-123 appears in unrelated payload' }]] }),
   ]);
   try {
-    const recipe = f.service.createRecipe({ name: 'queue-match', recipe: { workflow }, inputs: [] });
-    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'queue-match-key' });
+    const recipe = f.service.createRecipe({ name: 'queue-match', recipe: workflow, inputs: [] });
+    const created = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'queue-match-key' }));
     const result = await f.service.reconcileTask(created.task.id);
     assert.equal(result.retryable, true);
     assert.equal(result.errorCode, 'temporary');
@@ -187,8 +191,8 @@ test('does not reuse a reference asset when generated output has the same SHA', 
     new Response(ONE_PIXEL_PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
   ]);
   try {
-    const recipe = f.service.createRecipe({ name: 'reference-sha', recipe: { workflow }, inputs: [] });
-    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'reference-sha-key' });
+    const recipe = f.service.createRecipe({ name: 'reference-sha', recipe: workflow, inputs: [] });
+    const created = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'reference-sha-key' }));
     const result = await f.service.reconcileTask(created.task.id);
     assert.equal(result.errorCode, 'output_conflict');
     assert.equal(result.retryable, true);
@@ -206,8 +210,8 @@ test('concurrent reconciliation returns one result and keeps the task successful
     new Response(OUTPUT_PNG, { status: 200, headers: { 'content-type': 'image/png' } }),
   ]);
   try {
-    const recipe = f.service.createRecipe({ name: 'concurrent', recipe: { workflow }, inputs: [] });
-    const created = await f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'concurrent-key' });
+    const recipe = f.service.createRecipe({ name: 'concurrent', recipe: workflow, inputs: [] });
+    const created = await f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'concurrent-key' }));
     const views = await Promise.all([f.service.reconcileTask(created.task.id), f.service.reconcileTask(created.task.id)]);
     assert.equal(f.service.listResults(created.task.id).length, 1);
     assert.equal(views.every((view) => view.task.status === 'succeeded'), true);
@@ -217,8 +221,8 @@ test('concurrent reconciliation returns one result and keeps the task successful
 test('4xx submission fails without creating a successful result', async () => {
   const f = await fixture([jsonResponse({ error: 'bad' }, 400)]);
   try {
-    const recipe = f.service.createRecipe({ name: 'look', version: 1, recipe: { workflow }, inputs: [] });
-    await assert.rejects(() => f.service.createTask({ recipeId: recipe.id, workflow, idempotencyKey: 'key-3' }), /rejected|ComfyUI/i);
+    const recipe = f.service.createRecipe({ name: 'look', version: 1, recipe: workflow, inputs: [] });
+    await assert.rejects(() => f.service.createTask(taskRequest(f, recipe, { idempotencyKey: 'key-3' })), /rejected|ComfyUI/i);
     const task = f.service.findTaskByIdempotencyKey('key-3');
     assert.equal(task?.task.status, 'failed');
     assert.equal(task?.results.length, 0);

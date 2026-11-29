@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createDatabase } from '../src/db/database.js';
+import { AssetsRepository } from '../src/db/repositories/assetsRepository.js';
 import { ContentAddressedStore } from '../src/assets/contentAddressedStore.js';
 import { ComfyClient } from '../src/render/comfyClient.js';
 import { createBusinessServer } from '../src/http/server.js';
@@ -35,6 +36,19 @@ test('unconfigured ComfyUI returns a stable configuration error without construc
   }
 });
 
+function createReferenceAsset(database: ReturnType<typeof createDatabase>): string {
+  return new AssetsRepository(database).create({
+    kind: 'reference',
+    source: 'http-test',
+    sha256: 'c'.repeat(64),
+    mime: 'image/png',
+    extension: 'png',
+    byteSize: 1,
+    storageKey: 'assets/http-reference.png',
+    metadataStatus: 'confirmed',
+  }).id;
+}
+
 test('malformed render request bodies return stable client errors', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-invalid-'));
   const database = createDatabase(':memory:');
@@ -47,7 +61,7 @@ test('malformed render request bodies return stable client errors', async () => 
     for (const [pathName, body] of [['recipes', 'null'], ['recipes', JSON.stringify({ name: 'missing-recipe' })], ['tasks', JSON.stringify(null)], ['tasks', JSON.stringify({ recipeId: 'x', workflow: {}, inputs: 'not-array' })]] as const) {
       const response = await fetch(`${base}/api/render/${pathName}`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'body-key' }, body });
       assert.ok(response.status === 400 || response.status === 422);
-      assert.match((await response.json() as any).error.code, /RENDER_|INVALID|IDEMPOTENCY/);
+      assert.match((await response.json() as any).error.code, /RENDER_|INVALID|IDEMPOTENCY|UNTRUSTED|UNSUPPORTED/);
     }
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -59,6 +73,7 @@ test('malformed render request bodies return stable client errors', async () => 
 test('unknown reconcile outcome uses a non-success HTTP status', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-unknown-'));
   const database = createDatabase(':memory:');
+  const assetId = createReferenceAsset(database);
   const comfyClient = new ComfyClient({ baseUrl: 'http://comfy.test', fetch: async () => { throw new Error('connection reset'); } });
   const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root), comfyClient });
   await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -68,7 +83,7 @@ test('unknown reconcile outcome uses a non-success HTTP status', async () => {
   try {
     const recipeResponse = await fetch(`${base}/api/render/recipes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'unknown-http', recipe: {}, inputs: [] }) });
     const recipe = (await recipeResponse.json() as any).data;
-    const taskResponse = await fetch(`${base}/api/render/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'unknown-http-key' }, body: JSON.stringify({ recipeId: recipe.id, workflow: {} }) });
+    const taskResponse = await fetch(`${base}/api/render/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'unknown-http-key' }, body: JSON.stringify({ recipeId: recipe.id, recipeVersion: recipe.version, assetId }) });
     assert.equal(taskResponse.status, 202);
     const task = (await taskResponse.json() as any).data;
     const reconcile = await fetch(`${base}/api/render/tasks/${task.task.id}/reconcile`, { method: 'POST' });
@@ -116,6 +131,7 @@ test('completed history without output images returns a retryable HTTP outcome',
 test('render HTTP routes create, query, reconcile, and return results', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-'));
   const database = createDatabase(':memory:');
+  const assetId = createReferenceAsset(database);
   let call = 0;
   const comfyClient = new ComfyClient({ baseUrl: 'http://comfy.test', fetch: async () => {
     call += 1;
@@ -129,10 +145,10 @@ test('render HTTP routes create, query, reconcile, and return results', async ()
   assert(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}`;
   try {
-    const recipeResponse = await fetch(`${base}/api/render/recipes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'http-look', recipe: { prompt: 'frozen' }, inputs: [] }) });
+    const recipeResponse = await fetch(`${base}/api/render/recipes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'http-look', recipe: { '1': { class_type: 'SaveImage', inputs: {} } }, inputs: [] }) });
     assert.equal(recipeResponse.status, 201);
     const recipe = (await recipeResponse.json() as any).data;
-    const taskResponse = await fetch(`${base}/api/render/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'http-key' }, body: JSON.stringify({ recipeId: recipe.id, workflow: { '1': { class_type: 'SaveImage', inputs: {} } } }) });
+    const taskResponse = await fetch(`${base}/api/render/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'Idempotency-Key': 'http-key' }, body: JSON.stringify({ recipeId: recipe.id, recipeVersion: recipe.version, assetId }) });
     assert.equal(taskResponse.status, 201);
     const task = (await taskResponse.json() as any).data;
     const query = await fetch(`${base}/api/render/tasks/${task.task.id}`);

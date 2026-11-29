@@ -9,6 +9,7 @@ import {
   type TaskRecord,
 } from '../db/repositories/renderTasksRepository.js';
 import { ContentAddressedStore } from '../assets/contentAddressedStore.js';
+import { RenderSnapshotError, RenderSnapshotResolver, type RenderSnapshotRequest } from './renderSnapshot.js';
 import {
   ComfyClient,
   ComfyClientError,
@@ -40,11 +41,9 @@ export type CreateRecipeRequest = {
   inputs?: RecipeInputRequest[];
 };
 
-export type CreateTaskRequest = {
-  recipeId: string;
-  workflow: Record<string, unknown>;
-  inputs?: unknown;
-  apiKey?: string;
+export type CreateTaskRequest = RenderSnapshotRequest & {
+  /** Legacy clients may send this field, but it is always rejected. */
+  workflow?: unknown;
   idempotencyKey?: string;
 };
 
@@ -52,6 +51,7 @@ export type RenderTaskView = {
   task: TaskRecord;
   job: ComfyJobRecord | null;
   results: ResultRecord[];
+  reused?: boolean;
   outcome?: 'accepted' | 'unknown_submission' | 'temporary' | 'terminal_failure';
   error?: string;
 };
@@ -110,7 +110,15 @@ function safePromptId(value: unknown): value is string {
 }
 
 function taskFingerprint(request: CreateTaskRequest): string {
-  const payload = cloneJson({ recipeId: request.recipeId, workflow: request.workflow, inputs: request.inputs ?? null });
+  const payload = cloneJson({
+    recipeId: request.recipeId,
+    recipeVersion: request.recipeVersion,
+    assetId: request.assetId ?? null,
+    wardrobeItemVersionId: request.wardrobeItemVersionId ?? null,
+    outfitVersionId: request.outfitVersionId ?? null,
+    prompt: request.prompt ?? null,
+    seed: request.seed ?? null,
+  });
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
@@ -143,6 +151,7 @@ function outputImages(entry: ComfyHistoryEntry): Array<{ key: string; filename: 
 export class RenderService {
   private readonly render: RenderTasksRepository;
   private readonly assets: AssetsRepository;
+  private readonly snapshots: RenderSnapshotResolver;
 
   public constructor(private readonly options: {
     database: SqliteDatabase;
@@ -151,6 +160,7 @@ export class RenderService {
   }) {
     this.render = new RenderTasksRepository(options.database);
     this.assets = new AssetsRepository(options.database);
+    this.snapshots = new RenderSnapshotResolver(options.database);
   }
 
   public createRecipe(input: CreateRecipeRequest): RenderRecipeRecord {
@@ -208,34 +218,89 @@ export class RenderService {
   }
 
   public async createTask(input: CreateTaskRequest, idempotencyKey?: string): Promise<RenderTaskView> {
-    if (!isObject(input) || typeof input.recipeId !== 'string' || !isObject(input.workflow)) throw new RenderServiceError('VALIDATION_ERROR', 'recipeId and workflow are required');
-    if (input.idempotencyKey !== undefined && typeof input.idempotencyKey !== 'string') throw new RenderServiceError('VALIDATION_ERROR', 'idempotencyKey must be a string');
+    if (!isObject(input) || typeof input.recipeId !== 'string') {
+      throw new RenderServiceError('VALIDATION_ERROR', 'recipeId is required');
+    }
+    if (Object.hasOwn(input, 'workflow')) {
+      throw new RenderServiceError('UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted; use persisted recipe and business references', 422);
+    }
+    const allowedFields = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'prompt', 'seed', 'idempotencyKey']);
+    for (const field of Object.keys(input)) {
+      if (!allowedFields.has(field)) throw new RenderServiceError('UNSUPPORTED_INPUT', `Unsupported render task input: ${field}`, 422);
+    }
+    if (input.idempotencyKey !== undefined && typeof input.idempotencyKey !== 'string') {
+      throw new RenderServiceError('VALIDATION_ERROR', 'idempotencyKey must be a string');
+    }
     const requestKey = idempotencyKey ?? input.idempotencyKey;
-    if (!requestKey || requestKey.trim() === '') throw new RenderServiceError('IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required', 400);
-    const recipe = this.render.findRecipeById(input.recipeId);
-    if (!recipe) throw new RenderServiceError('RECIPE_NOT_FOUND', 'Recipe was not found', 404);
+    if (!requestKey || requestKey.trim() === '') {
+      throw new RenderServiceError('IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required', 400);
+    }
+
+    let persisted: ReturnType<RenderSnapshotResolver['resolve']>;
+    try {
+      persisted = this.snapshots.resolve({
+        recipeId: input.recipeId,
+        recipeVersion: input.recipeVersion,
+        ...(input.assetId === undefined ? {} : { assetId: input.assetId }),
+        ...(input.wardrobeItemVersionId === undefined ? {} : { wardrobeItemVersionId: input.wardrobeItemVersionId }),
+        ...(input.outfitVersionId === undefined ? {} : { outfitVersionId: input.outfitVersionId }),
+        ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
+        ...(input.seed === undefined ? {} : { seed: input.seed }),
+      });
+    } catch (error) {
+      if (error instanceof RenderSnapshotError) {
+        const status = error.code === 'RECIPE_NOT_FOUND' ? 404 : 422;
+        throw new RenderServiceError(error.code, error.message, status);
+      }
+      throw error;
+    }
+
+    const recipeGraph = persisted.recipe.recipe;
+    if (!isObject(recipeGraph)) {
+      throw new RenderServiceError('RECIPE_GRAPH_INVALID', 'Persisted recipe graph must be an object', 422);
+    }
+    const workflow = cloneJson(recipeGraph);
     const fingerprint = taskFingerprint(input);
-    const snapshot = sanitizePublic(cloneJson({ recipeId: recipe.id, recipeVersion: recipe.version, workflow: input.workflow, inputs: input.inputs ?? null, requestFingerprint: fingerprint }));
+    const snapshot = sanitizePublic(cloneJson({
+      recipeId: persisted.recipe.id,
+      recipeVersion: persisted.recipe.version,
+      persisted,
+      requestFingerprint: fingerprint,
+    }));
     const existing = this.render.findTaskByIdempotencyKey(requestKey);
     if (existing) {
-      if (JSON.stringify(existing.snapshot) !== JSON.stringify(snapshot)) throw new RenderServiceError('IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used for a different payload', 409);
-      return this.view(existing.id);
+      if (JSON.stringify(existing.snapshot) !== JSON.stringify(snapshot)) {
+        throw new RenderServiceError('IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used for a different payload', 409);
+      }
+      return { ...this.view(existing.id), reused: true };
     }
-    let created;
+
+    let created: { task: TaskRecord; job: ComfyJobRecord };
     try {
       created = this.render.createTaskWithComfyJob({
         task: { kind: 'render', status: 'pending', snapshot, idempotencyKey: requestKey },
-        job: { externalJobId: null, status: 'pending', workflow: input.workflow, snapshot: { recipeId: recipe.id, recipeVersion: recipe.version, requestFingerprint: fingerprint } },
+        job: {
+          externalJobId: null,
+          status: 'pending',
+          workflow,
+          snapshot: { recipeId: persisted.recipe.id, recipeVersion: persisted.recipe.version, requestFingerprint: fingerprint },
+        },
       });
     } catch (error) {
-      if (error instanceof Error && /idempotency conflict/i.test(error.message)) throw new RenderServiceError('IDEMPOTENCY_CONFLICT', error.message, 409);
+      if (error instanceof Error && /UNIQUE constraint failed: tasks\.idempotency_key/i.test(error.message)) {
+        const concurrent = this.render.findTaskByIdempotencyKey(requestKey);
+        if (concurrent && JSON.stringify(concurrent.snapshot) === JSON.stringify(snapshot)) {
+          return { ...this.view(concurrent.id), reused: true };
+        }
+        throw new RenderServiceError('IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used for a different payload', 409);
+      }
       throw error;
     }
     const task = created.task;
     const job = created.job;
     if (created.reused) return this.view(task.id);
     try {
-      const submitted = await this.options.comfyClient.submitPrompt(input.workflow);
+      const submitted = await this.options.comfyClient.submitPrompt(workflow);
       this.render.updateComfyJobExternalId(job.id, submitted.promptId);
       this.render.updateComfyJobStatus(job.id, 'queued');
       this.render.updateTaskStatus(task.id, 'queued');
