@@ -555,7 +555,6 @@ const dict: Record<string, string> = {
   "提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。": "Submission result unknown or interrupted before submit; check the backend queue. No automatic resubmission.",
   "PixAI 任务编号": "PixAI task ID",
   "已确认的 PixAI 任务编号": "Confirmed PixAI task ID",
-  "按编号恢复（只查询）": "Resume by ID (query only)",
   "恢复跟踪": "Resume tracking",
   "暂停跟踪（保留记录）": "Pause tracking (keep record)",
   "放弃记录（不取消服务器任务）": "Discard record (does not cancel server task)",

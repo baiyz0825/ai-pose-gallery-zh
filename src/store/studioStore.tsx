@@ -517,7 +517,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
   const resumeGeneration = async () => {
     const record = activeTaskRef.current
-    if (!record || (!record.task && !record.serverTask) || isGeneratingRef.current) return
+    if (!record || isGeneratingRef.current) return
+    const task = record.task
+    const serverTask = record.serverTask
+    if (!task && !serverTask) return
     isGeneratingRef.current = true
     setIsGenerating(true)
     setGenerationError('')
@@ -525,17 +528,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     trackingRef.current = controller
     try {
       await saveActive({ ...record, paused: false })
-      const result = record.serverTask
-        ? await (async () => {
-          await reconcileServerRenderTask(record.serverTask!.taskId)
-          return waitForServerRenderTask(record.serverTask!.taskId, {
-            signal: controller.signal,
-            onProgress: (view) => setGenerationProgress({ stage: view.task.status === 'running' ? 'running' : 'queue', message: view.task.status === 'running' ? '服务器正在生成角色图…' : '服务器任务排队中…' }),
-          })
-        })()
-        : record.task!.provider === 'pixai'
-          ? await resumePixAiTask({ task: record.task, apiKey: apiConfig.providers.pixai.apiKey, onProgress: setGenerationProgress, signal: controller.signal })
-          : await resumeComfyTask({ task: record.task, apiKey: apiConfig.providers.comfyui.apiKey, timeoutSec: apiConfig.comfyuiParams.timeoutSec, onProgress: setGenerationProgress, signal: controller.signal })
+      let result
+      if (serverTask) {
+        await reconcileServerRenderTask(serverTask.taskId)
+        result = await waitForServerRenderTask(serverTask.taskId, {
+          signal: controller.signal,
+          onProgress: (view) => setGenerationProgress({ stage: view.task.status === 'running' ? 'running' : 'queue', message: view.task.status === 'running' ? '服务器正在生成角色图…' : '服务器任务排队中…' }),
+        })
+      } else if (task) {
+        result = task.provider === 'pixai'
+          ? await resumePixAiTask({ task, apiKey: apiConfig.providers.pixai.apiKey, onProgress: setGenerationProgress, signal: controller.signal })
+          : await resumeComfyTask({ task, apiKey: apiConfig.providers.comfyui.apiKey, timeoutSec: apiConfig.comfyuiParams.timeoutSec, onProgress: setGenerationProgress, signal: controller.signal })
+      } else {
+        return
+      }
       controller.signal.throwIfAborted()
       await completeGeneration(result, record, controller.signal)
     } catch (e) {
