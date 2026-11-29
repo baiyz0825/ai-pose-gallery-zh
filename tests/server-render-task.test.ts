@@ -4,6 +4,7 @@ import {
   createServerRenderTask,
   getServerRenderResult,
   publicGenerationSnapshot,
+  persistedRenderReferences,
   renderTaskIdempotencyKey,
   reconcileServerRenderTask,
   ServerRenderApiUnavailableError,
@@ -53,6 +54,23 @@ test('creates a stable idempotency key and removes secret fields from public sna
   assert.match(first, /^studio-render-[a-f0-9]{64}$/)
 })
 
+test('derives persisted business references and seed from the Studio snapshot and server recipe', () => {
+  assert.deepEqual(persistedRenderReferences({
+    prompt: 'prompt',
+    recipe: {
+      portrait: { assetId: 'asset-1' },
+      costume: { wardrobeItemVersionId: 'wardrobe-version-1' },
+      outfitVersionId: 'outfit-version-1',
+    },
+  }, { node: { inputs: { noise_seed: 12345 } } }), {
+    assetId: 'asset-1',
+    wardrobeItemVersionId: 'wardrobe-version-1',
+    outfitVersionId: 'outfit-version-1',
+    prompt: 'prompt',
+    seed: 12345,
+  })
+})
+
 test('creates one server recipe and task with ordered public inputs and no browser secret', async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = []
   globalThis.fetch = (async (input, init) => {
@@ -61,18 +79,35 @@ test('creates one server recipe and task with ordered public inputs and no brows
     return new Response(JSON.stringify({ data: view }), { status: 202 })
   }) as typeof fetch
 
-  const result = await createServerRenderTask({ name: 'studio', snapshot: { ...snapshot, recipe: { ...snapshot.recipe, portrait: { 原图: '/private/portrait.png', apiKey: 'never-send', id: 'portrait-1' }, costume: { id: 'costume-1' } } }, workflow })
+  const result = await createServerRenderTask({
+    name: 'studio',
+    recipeVersion: 3,
+    assetId: 'asset-portrait-1',
+    wardrobeItemVersionId: 'wardrobe-version-1',
+    outfitVersionId: 'outfit-version-1',
+    prompt: 'make a studio image',
+    seed: 12345,
+    snapshot: { ...snapshot, recipe: { ...snapshot.recipe, portrait: { 原图: '/private/portrait.png', apiKey: 'never-send', id: 'portrait-1' }, costume: { id: 'costume-1' } } },
+    workflow,
+  })
   assert.deepEqual(result.taskView, view)
   assert.equal(calls.length, 2)
   assert.equal(calls[0]?.url, '/api/render/recipes')
   assert.equal(calls[1]?.url, '/api/render/tasks')
   const recipeBody = JSON.parse(String(calls[0]?.init?.body)) as { name: string; version: number; recipe: Record<string, unknown>; inputs: Array<Record<string, unknown>> }
-  const taskBody = JSON.parse(String(calls[1]?.init?.body)) as { inputs: Array<Record<string, unknown>> }
+  const taskBody = JSON.parse(String(calls[1]?.init?.body)) as Record<string, unknown>
   assert.match(recipeBody.name, /^studio-/)
-  assert.equal(recipeBody.version, 1)
+  assert.equal(recipeBody.version, 3)
   assert.ok(Array.isArray(recipeBody.inputs))
   assert.ok(recipeBody.inputs.every((input, position) => typeof input.inputKind === 'string' && input.inputKind.length > 0 && input.position === position && 'snapshot' in input))
-  assert.deepEqual(taskBody.inputs, recipeBody.inputs)
+  assert.equal(taskBody.recipeVersion, 3)
+  assert.equal(taskBody.assetId, 'asset-portrait-1')
+  assert.equal(taskBody.wardrobeItemVersionId, 'wardrobe-version-1')
+  assert.equal(taskBody.outfitVersionId, 'outfit-version-1')
+  assert.equal(taskBody.prompt, 'make a studio image')
+  assert.equal(taskBody.seed, 12345)
+  assert.equal('workflow' in taskBody, false)
+  assert.equal('inputs' in taskBody, false)
   assert.equal(JSON.stringify(recipeBody).includes('never-send'), false)
   assert.equal(JSON.stringify(recipeBody).includes('/private/'), false)
   assert.equal(String(calls[1]?.init?.body).includes('apiKey'), false)

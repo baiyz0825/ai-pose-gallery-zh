@@ -337,3 +337,87 @@ test('unknown item, malformed JSON, oversized JSON, and archived delete have sta
     assert.equal(again.status, 404);
   });
 });
+
+test('creates outfit versions with persisted wardrobe members and returns stable envelopes', async () => {
+  await withFixture(async ({ baseUrl, assetId, database }) => {
+    const wardrobe = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'outfit-top', name: 'Top', category: 'upper', assetId }),
+    });
+    const wardrobeVersionId = wardrobe.body.data.currentVersion.id;
+
+    const created = await jsonRequest(baseUrl, '/api/outfits', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Everyday look', members: [{ slot: 'top', wardrobeItemVersionId: wardrobeVersionId }] }),
+    });
+    assert.equal(created.response.status, 201);
+    assert.equal(created.body.data.name, 'Everyday look');
+    assert.equal(created.body.data.currentVersion.version, 1);
+    assert.deepEqual(created.body.data.currentVersion.members.map((member: any) => ({
+      slot: member.slot,
+      wardrobeItemVersionId: member.wardrobeItemVersionId,
+    })), [{ slot: 'top', wardrobeItemVersionId: wardrobeVersionId }]);
+
+    const next = await jsonRequest(baseUrl, `/api/outfits/${created.body.data.id}/versions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ members: [{ slot: 'top', wardrobeItemVersionId: wardrobeVersionId }] }),
+    });
+    assert.equal(next.response.status, 201);
+    assert.equal(next.body.data.currentVersion.version, 2);
+    const versions = await jsonRequest(baseUrl, `/api/outfits/${created.body.data.id}/versions`);
+    assert.equal(versions.response.status, 200);
+    assert.deepEqual(versions.body.data.map((version: any) => version.version), [1, 2]);
+
+    const listed = await jsonRequest(baseUrl, '/api/outfits');
+    assert.equal(listed.response.status, 200);
+    assert.equal(listed.body.data.length, 1);
+    assert.equal(listed.body.data[0].currentVersion.members[0].snapshot.name, 'Top');
+    const rows = database.prepare('SELECT version, snapshot_json FROM outfit_versions ORDER BY version').all() as Array<{ version: number; snapshot_json: string }>;
+    assert.deepEqual(rows.map((row) => row.version), [1, 2]);
+    assert.equal(JSON.parse(rows[0].snapshot_json).members[0].wardrobeItemVersionId, wardrobeVersionId);
+  });
+});
+
+test('rejects invalid outfit members and archived wardrobe versions', async () => {
+  await withFixture(async ({ baseUrl, assetId }) => {
+    const invalid = await jsonRequest(baseUrl, '/api/outfits', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Broken', members: [{ slot: 'top', wardrobeItemVersionId: 'missing' }] }),
+    });
+    assert.equal(invalid.response.status, 422);
+    assert.equal(invalid.body.error.code, 'OUTFIT_WARDROBE_VERSION_NOT_FOUND');
+
+    const wardrobe = await jsonRequest(baseUrl, '/api/wardrobe/items', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: 'archived-outfit-item', name: 'Top', category: 'upper', assetId }),
+    });
+    const wardrobeId = wardrobe.body.data.id;
+    const versionId = wardrobe.body.data.currentVersion.id;
+    await fetch(`${baseUrl}/api/wardrobe/items/${wardrobeId}`, { method: 'DELETE' });
+    const archived = await jsonRequest(baseUrl, '/api/outfits', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Archived', members: [{ slot: 'top', wardrobeItemVersionId: versionId }] }),
+    });
+    assert.equal(archived.response.status, 422);
+    assert.equal(archived.body.error.code, 'OUTFIT_WARDROBE_ARCHIVED');
+  });
+});
+
+test('lists persisted pose and action metadata through the business envelope', async () => {
+  await withFixture(async ({ baseUrl, database, assetId }) => {
+    database.prepare('INSERT INTO builtin_records (id, kind, source_key, asset_id, metadata_json) VALUES (?, ?, ?, ?, ?)').run(
+      'pose-record', 'pose', 'pose-1', assetId, JSON.stringify({ name: 'A-pose', angle: 'front' }),
+    );
+    database.prepare('INSERT INTO builtin_records (id, kind, source_key, asset_id, metadata_json) VALUES (?, ?, ?, ?, ?)').run(
+      'action-record', 'action', 'action-1', null, JSON.stringify({ name: 'Walk' }),
+    );
+    const pose = await jsonRequest(baseUrl, '/api/metadata/pose');
+    assert.equal(pose.response.status, 200);
+    assert.deepEqual(pose.body, { data: [{ id: 'pose-record', kind: 'pose', sourceKey: 'pose-1', assetId, metadata: { name: 'A-pose', angle: 'front' } }] });
+    const actions = await jsonRequest(baseUrl, '/api/metadata/action');
+    assert.equal(actions.response.status, 200);
+    assert.deepEqual(actions.body.data[0], { id: 'action-record', kind: 'action', sourceKey: 'action-1', assetId: null, metadata: { name: 'Walk' } });
+    const invalid = await jsonRequest(baseUrl, '/api/metadata/costume');
+    assert.equal(invalid.response.status, 404);
+  });
+});

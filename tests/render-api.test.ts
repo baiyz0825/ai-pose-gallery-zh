@@ -83,7 +83,7 @@ test('creates a task with an Idempotency-Key header and exact task body', async 
     return new Response(JSON.stringify({ data: view }), { status: 202 })
   }) as typeof fetch
 
-  const payload = { recipeId: 'recipe-1', workflow: { node: { class_type: 'SaveImage', inputs: {} } }, inputs: [{ inputKind: 'reference' }] }
+  const payload = { recipeId: 'recipe-1', recipeVersion: 2, assetId: 'asset-1', wardrobeItemVersionId: 'wardrobe-version-1', outfitVersionId: 'outfit-version-1', prompt: 'look', seed: 123 }
   assert.deepEqual(await createRenderTask(payload, 'idem-1'), view)
   assert.equal(call?.url, '/api/render/tasks')
   assert.equal(call?.init?.method, 'POST')

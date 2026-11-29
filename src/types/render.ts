@@ -33,8 +33,12 @@ export interface RenderRecipe {
 
 export interface CreateRenderTaskRequest {
   recipeId: string
-  workflow: RenderJsonObject
-  inputs?: RenderJsonValue
+  recipeVersion: number
+  assetId?: string
+  wardrobeItemVersionId?: string
+  outfitVersionId?: string
+  prompt?: string
+  seed?: number
 }
 
 export interface RenderTask {

@@ -3,9 +3,11 @@ import { readFile } from 'node:fs/promises';
 import { ContentAddressedStore, ContentAddressedStoreError } from '../assets/contentAddressedStore.js';
 import type { SqliteDatabase } from '../db/database.js';
 import { AssetsRepository } from '../db/repositories/assetsRepository.js';
+import { BuiltinRecordsRepository } from '../db/repositories/builtinRecordsRepository.js';
 import { assetSummary, WardrobeService, WardrobeServiceError } from '../wardrobe/wardrobeService.js';
 import { ComfyClient } from '../render/comfyClient.js';
 import { RenderService, RenderServiceError } from '../render/renderService.js';
+import { OutfitService, OutfitServiceError } from '../outfit/outfitService.js';
 
 const MAX_JSON_BYTES = 1024 * 1024;
 
@@ -23,12 +25,14 @@ type HttpError = {
 
 export function createBusinessServer({ database, contentStore, comfyClient }: BusinessServerOptions): Server {
   const assets = new AssetsRepository(database);
+  const builtins = new BuiltinRecordsRepository(database);
   const wardrobe = new WardrobeService(database);
+  const outfits = new OutfitService(database);
   const render = comfyClient ? new RenderService({ database, contentStore, comfyClient }) : undefined;
 
   return createServer(async (request, response) => {
     try {
-      await route(request, response, assets, wardrobe, contentStore, render);
+      await route(request, response, assets, builtins, wardrobe, outfits, contentStore, render);
     } catch (error) {
       const mapped = mapError(error);
       sendJson(response, mapped.status, { error: { code: mapped.code, message: mapped.message } });
@@ -40,7 +44,9 @@ async function route(
   request: IncomingMessage,
   response: ServerResponse,
   assets: AssetsRepository,
+  builtins: BuiltinRecordsRepository,
   wardrobe: WardrobeService,
+  outfits: OutfitService,
   contentStore: ContentAddressedStore,
   render: RenderService | undefined,
 ): Promise<void> {
@@ -99,6 +105,39 @@ async function route(
     wardrobe.archive(decodePathPart(itemMatch[1]));
     response.writeHead(204);
     response.end();
+    return;
+  }
+
+  const metadataMatch = /^\/api\/metadata\/(pose|action)$/.exec(path);
+  if (method === 'GET' && metadataMatch) {
+    sendJson(response, 200, { data: builtins.list(metadataMatch[1] as 'pose' | 'action') });
+    return;
+  }
+
+  const outfitVersionMatch = /^\/api\/outfits\/([^/]+)\/versions$/.exec(path);
+  const outfitMatch = /^\/api\/outfits\/([^/]+)$/.exec(path);
+  if (method === 'GET' && path === '/api/outfits') {
+    sendJson(response, 200, { data: outfits.list() });
+    return;
+  }
+  if (method === 'POST' && path === '/api/outfits') {
+    const created = outfits.create(await readJsonBody(request));
+    sendJson(response, 201, { data: created });
+    return;
+  }
+  if (method === 'GET' && outfitVersionMatch) {
+    sendJson(response, 200, { data: outfits.listVersions(decodePathPart(outfitVersionMatch[1])) });
+    return;
+  }
+  if (method === 'POST' && outfitVersionMatch) {
+    const created = outfits.createVersion(decodePathPart(outfitVersionMatch[1]), await readJsonBody(request));
+    sendJson(response, 201, { data: created });
+    return;
+  }
+  if (method === 'GET' && outfitMatch) {
+    const outfit = outfits.find(decodePathPart(outfitMatch[1]));
+    if (!outfit) throw httpError(404, 'OUTFIT_NOT_FOUND', 'Outfit was not found');
+    sendJson(response, 200, { data: outfit });
     return;
   }
 
@@ -191,8 +230,15 @@ function validateTaskBody(value: unknown): asserts value is Record<string, unkno
   if (!isRecord(value)) throw httpError(422, 'INVALID_TASK_BODY', 'Task body must be an object');
   if (Object.hasOwn(value, 'workflow')) throw httpError(422, 'RENDER_UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted');
   if (Object.hasOwn(value, 'inputs')) throw httpError(422, 'RENDER_UNSUPPORTED_INPUT', 'Task inputs must use persisted business references');
+  const allowed = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'prompt', 'seed', 'idempotencyKey']);
+  for (const field of Object.keys(value)) if (!allowed.has(field)) throw httpError(422, 'INVALID_TASK_BODY', `Unsupported render task input: ${field}`);
   if (typeof value.recipeId !== 'string' || value.recipeId.trim() === '') throw httpError(422, 'INVALID_TASK_BODY', 'recipeId is required');
   if (!Number.isInteger(value.recipeVersion) || (value.recipeVersion as number) <= 0) throw httpError(422, 'INVALID_TASK_BODY', 'recipeVersion must be a positive integer');
+  for (const field of ['assetId', 'wardrobeItemVersionId', 'outfitVersionId'] as const) {
+    if (value[field] !== undefined && (typeof value[field] !== 'string' || (value[field] as string).trim() === '')) throw httpError(422, 'INVALID_TASK_BODY', `${field} must be a non-empty string`);
+  }
+  if (value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 32_000)) throw httpError(422, 'INVALID_TASK_BODY', 'prompt must be a string of at most 32000 characters');
+  if (value.seed !== undefined && (!Number.isSafeInteger(value.seed) || (value.seed as number) < 0)) throw httpError(422, 'INVALID_TASK_BODY', 'seed must be a non-negative safe integer');
   if (value.idempotencyKey !== undefined && typeof value.idempotencyKey !== 'string') throw httpError(422, 'INVALID_TASK_BODY', 'idempotencyKey must be a string');
 }
 
@@ -246,6 +292,15 @@ function httpError(status: number, code: string, message: string): HttpError {
 
 function mapError(error: unknown): HttpError {
   if (isHttpError(error)) return error;
+  if (error instanceof OutfitServiceError) {
+    switch (error.code) {
+      case 'OUTFIT_NOT_FOUND': return httpError(404, 'OUTFIT_NOT_FOUND', error.message);
+      case 'WARDROBE_VERSION_NOT_FOUND': return httpError(422, 'OUTFIT_WARDROBE_VERSION_NOT_FOUND', error.message);
+      case 'WARDROBE_ARCHIVED': return httpError(422, 'OUTFIT_WARDROBE_ARCHIVED', error.message);
+      case 'OUTFIT_CONFLICT': return httpError(409, 'OUTFIT_CONFLICT', error.message);
+      case 'VALIDATION_ERROR': return httpError(422, 'OUTFIT_VALIDATION_ERROR', error.message);
+    }
+  }
   if (error instanceof RenderServiceError) {
     return httpError(error.status, `RENDER_${error.code}`, error.message);
   }

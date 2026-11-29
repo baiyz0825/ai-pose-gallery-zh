@@ -3,6 +3,9 @@ export interface PoseItem {
   /** 是否使用灰阶深度图（Depth Map）代替素体白模 */
   useDepth?: boolean
   id: string
+  assetId?: string
+  wardrobeItemVersionId?: string
+  outfitVersionId?: string
   体系: string
   姿势编号: string
   分类: string
@@ -42,6 +45,9 @@ export interface CostumeItem {
   日文名称?: string
   敏感?: boolean
   id: string
+  assetId?: string
+  wardrobeItemVersionId?: string
+  outfitVersionId?: string
   分类: string
   服装名称: string
   标签: string[]
@@ -55,6 +61,9 @@ export interface CostumeItem {
 export interface PortraitItem {
   source?: 'upload'
   id: string
+  assetId?: string
+  wardrobeItemVersionId?: string
+  outfitVersionId?: string
   分区: string
   发长: string
   发型名称: string
@@ -80,6 +89,7 @@ export interface RecipeState {
   portrait: PortraitItem | null
   costume: CostumeItem | null
   pose: PoseItem | null
+  outfitVersionId?: string
   workflowImages?: Record<string, ExtraReferenceImage>
   workflowImagesIdentity?: string
   extraImages?: ExtraReferenceImage[]

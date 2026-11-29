@@ -33,6 +33,7 @@ import {
 import {
   createServerRenderTask,
   ServerRenderApiUnavailableError,
+  persistedRenderReferences,
   reconcileServerRenderTask,
   waitForServerRenderTask,
   type ServerRenderTaskHandle,
@@ -635,7 +636,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         onServerSubmit: async (prepared) => {
           if (configSnapshot.activeProvider !== 'comfyui' || configSnapshot.comfyuiParams.renderMode !== 'business' || !record.snapshot) return undefined
           setGenerationProgress({ stage: 'queue', message: '正在提交服务器渲染任务…' })
-          const created = await createServerRenderTask({ name: record.summary, snapshot: record.snapshot, workflow: prepared.workflow })
+          const references = persistedRenderReferences(record.snapshot, prepared.workflow)
+          const created = await createServerRenderTask({
+            name: record.summary,
+            snapshot: record.snapshot,
+            workflow: prepared.workflow,
+            recipeVersion: 1,
+            ...references,
+          })
           record = { ...record, task: undefined, serverTask: created.handle, renderPath: 'server', unknown: created.taskView.outcome === 'unknown_submission', paused: controller.signal.aborted }
           await saveActive(record)
           return waitForServerRenderTask(created.handle.taskId, {

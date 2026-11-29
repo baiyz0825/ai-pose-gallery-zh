@@ -458,7 +458,22 @@ export class AssetsRepository {
   }
 
   public upsertLegacyAssetRef(input: LegacyAssetRefInput): LegacyAssetRefInsertResult {
-    return this.insertOrIgnoreLegacyAssetRef(input);
+    assertJson(input.sourceMetadataJson, 'sourceMetadataJson');
+    const existing = this.findLegacyAssetRef(input.sourceRoot, input.relativePath, input.legacyId);
+    if (!existing) return this.insertOrIgnoreLegacyAssetRef(input);
+    this.database.prepare(`
+      UPDATE legacy_asset_refs
+         SET asset_id = COALESCE(@assetId, asset_id),
+             import_batch_id = COALESCE(@importBatchId, import_batch_id),
+             source_metadata_json = @sourceMetadataJson
+       WHERE id = @id
+    `).run({
+      id: existing.id,
+      assetId: input.assetId ?? null,
+      importBatchId: input.importBatchId ?? null,
+      sourceMetadataJson: input.sourceMetadataJson ?? null,
+    });
+    return { record: this.findLegacyAssetRefById(existing.id) as LegacyAssetRefRecord, created: false };
   }
 
   public findLegacyAssetRef(sourceRoot: string, relativePath: string, legacyId: string): LegacyAssetRefRecord | undefined {

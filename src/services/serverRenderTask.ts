@@ -27,6 +27,12 @@ export interface CreateServerRenderTaskParams {
   name: string
   snapshot: unknown
   workflow: Record<string, unknown>
+  recipeVersion?: number
+  assetId?: string
+  wardrobeItemVersionId?: string
+  outfitVersionId?: string
+  prompt?: string
+  seed?: number
 }
 
 export const BUSINESS_RENDER_UNAVAILABLE_MESSAGE = '业务渲染服务暂不可用，请检查业务服务配置后重试'
@@ -104,6 +110,34 @@ function recipeInputs(snapshot: RenderJsonValue): Array<{ inputKind: string; pos
   return entries.map(({ inputKind, value }, position) => ({ inputKind, position, snapshot: publicValue(value) }))
 }
 
+function referenceId(value: unknown, field: string): string | undefined {
+  if (!isRecord(value) || typeof value[field] !== 'string' || value[field].trim() === '') return undefined
+  return value[field] as string
+}
+
+function workflowSeed(workflow: unknown): number | undefined {
+  if (!isRecord(workflow)) return undefined
+  for (const node of Object.values(workflow)) {
+    if (!isRecord(node) || !isRecord(node.inputs)) continue
+    for (const field of ['seed', 'noise_seed']) {
+      const value = node.inputs[field]
+      if (Number.isSafeInteger(value) && (value as number) >= 0) return value as number
+    }
+  }
+  return undefined
+}
+
+export function persistedRenderReferences(snapshot: unknown, workflow: unknown): Pick<CreateServerRenderTaskParams, 'assetId' | 'wardrobeItemVersionId' | 'outfitVersionId' | 'prompt' | 'seed'> {
+  const root = isRecord(snapshot) ? snapshot : {}
+  const recipe = isRecord(root.recipe) ? root.recipe : {}
+  const candidates = [recipe, recipe.portrait, recipe.costume, recipe.pose]
+  const assetId = candidates.map((value) => referenceId(value, 'assetId')).find((value): value is string => value !== undefined)
+  const wardrobeItemVersionId = candidates.map((value) => referenceId(value, 'wardrobeItemVersionId')).find((value): value is string => value !== undefined)
+  const outfitVersionId = candidates.map((value) => referenceId(value, 'outfitVersionId')).find((value): value is string => value !== undefined)
+  const prompt = typeof root.prompt === 'string' ? root.prompt : undefined
+  return { ...(assetId ? { assetId } : {}), ...(wardrobeItemVersionId ? { wardrobeItemVersionId } : {}), ...(outfitVersionId ? { outfitVersionId } : {}), ...(prompt ? { prompt } : {}), ...(workflowSeed(workflow) === undefined ? {} : { seed: workflowSeed(workflow) }) }
+}
+
 async function stableRecipeName(name: string, snapshot: RenderJsonValue): Promise<string> {
   const base = name.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'studio'
   const hash = await digest(stableJson(snapshot))
@@ -127,10 +161,11 @@ export async function createServerRenderTask(params: CreateServerRenderTaskParam
   const snapshot = publicGenerationSnapshot(params.snapshot)
   const workflow = publicGenerationSnapshot(params.workflow) as RenderJsonObject
   const inputs = recipeInputs(snapshot)
+  const recipeVersion = params.recipeVersion ?? 1
   const idempotencyKey = await renderTaskIdempotencyKey(snapshot, workflow)
   let recipe
   try {
-    recipe = await createRenderRecipe({ name: await stableRecipeName(params.name, snapshot), version: 1, recipe: snapshot, inputs })
+    recipe = await createRenderRecipe({ name: await stableRecipeName(params.name, snapshot), version: recipeVersion, recipe: snapshot, inputs })
   } catch (error) {
     if (isRenderApiUnavailable(error) || !(error instanceof RenderApiError)) throw new ServerRenderApiUnavailableError()
     throw error
@@ -138,7 +173,15 @@ export async function createServerRenderTask(params: CreateServerRenderTaskParam
   if (!recipe) throw new ServerRenderApiUnavailableError()
   let taskView: RenderTaskView | undefined
   try {
-    taskView = await createRenderTask({ recipeId: recipe.id, workflow, inputs }, idempotencyKey)
+    taskView = await createRenderTask({
+      recipeId: recipe.id,
+      recipeVersion,
+      ...(params.assetId === undefined ? {} : { assetId: params.assetId }),
+      ...(params.wardrobeItemVersionId === undefined ? {} : { wardrobeItemVersionId: params.wardrobeItemVersionId }),
+      ...(params.outfitVersionId === undefined ? {} : { outfitVersionId: params.outfitVersionId }),
+      ...(params.prompt === undefined ? {} : { prompt: params.prompt }),
+      ...(params.seed === undefined ? {} : { seed: params.seed }),
+    }, idempotencyKey)
   } catch (error) {
     if (isRenderApiUnavailable(error)) throw new ServerRenderApiUnavailableError()
     throw new ServerRenderTaskUnknownError('Render task submission status is unknown')
