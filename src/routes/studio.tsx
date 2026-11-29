@@ -96,6 +96,7 @@ function StudioPage() {
     generatingModel,
     generationProgress,
     generationError,
+    generationErrorRetryable,
     startGeneration,
     setPortrait,
     setCostume,
@@ -818,6 +819,22 @@ function StudioPage() {
             </Field>
 
             {activeProvider === 'comfyui' ? (
+              <>
+              <Field label={t('ComfyUI 渲染路径')}>
+                <Select
+                  value={apiConfig.comfyuiParams.renderMode}
+                  onValueChange={(v) => updateComfyUiParams({ renderMode: v as ComfyUiParams['renderMode'] })}
+                >
+                  <SelectTrigger className="w-full text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="business" className="text-xs">{t('业务服务器渲染（写入 SQLite）')}</SelectItem>
+                    <SelectItem value="direct" className="text-xs">{t('离线直连 ComfyUI（本地，不写业务记录）')}</SelectItem>
+                  </SelectContent>
+                </Select>
+                {apiConfig.comfyuiParams.renderMode === 'direct' && <p role="note" className="mt-1 text-xs text-amber-700 dark:text-amber-300">{t('已明确选择离线直连：结果只保存在当前浏览器，不会写入业务 SQLite 或生成资产。')}</p>}
+              </Field>
               <Field label={t('工作流模板 (API 格式)')}>
                 <div className="space-y-2">
                   <Select
@@ -930,6 +947,7 @@ function StudioPage() {
                   )}
                 </div>
               </Field>
+              </>
             ) : (
               <>
                 <Field label={t('模型 ID')}>
@@ -1553,6 +1571,7 @@ function StudioPage() {
                   <p className="whitespace-pre-wrap break-all text-left text-xs leading-relaxed text-muted-foreground">
                     {t(generationError)}
                   </p>
+                  {generationErrorRetryable && <Button variant="outline" size="sm" onClick={handleGenerate}>{t('检查配置后重试')}</Button>}
                   {previewUrl && (
                     <Button variant="ghost" size="sm" onClick={() => setZoomImageUrl(previewUrl)}>
                       {t('查看上一张结果')}

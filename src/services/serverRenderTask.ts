@@ -29,8 +29,10 @@ export interface CreateServerRenderTaskParams {
   workflow: Record<string, unknown>
 }
 
+export const BUSINESS_RENDER_UNAVAILABLE_MESSAGE = '业务渲染服务暂不可用，请检查业务服务配置后重试'
+
 export class ServerRenderApiUnavailableError extends Error {
-  constructor(message = 'Render API is unavailable') {
+  constructor(message = BUSINESS_RENDER_UNAVAILABLE_MESSAGE) {
     super(message)
     this.name = 'ServerRenderApiUnavailableError'
   }
@@ -130,14 +132,15 @@ export async function createServerRenderTask(params: CreateServerRenderTaskParam
   try {
     recipe = await createRenderRecipe({ name: await stableRecipeName(params.name, snapshot), version: 1, recipe: snapshot, inputs })
   } catch (error) {
-    if (isRenderApiUnavailable(error) || !(error instanceof RenderApiError)) throw new ServerRenderApiUnavailableError('Render API is unavailable')
+    if (isRenderApiUnavailable(error) || !(error instanceof RenderApiError)) throw new ServerRenderApiUnavailableError()
     throw error
   }
-  if (!recipe) throw new ServerRenderApiUnavailableError('Render recipe was not created')
+  if (!recipe) throw new ServerRenderApiUnavailableError()
   let taskView: RenderTaskView | undefined
   try {
     taskView = await createRenderTask({ recipeId: recipe.id, workflow, inputs }, idempotencyKey)
   } catch (error) {
+    if (isRenderApiUnavailable(error)) throw new ServerRenderApiUnavailableError()
     throw new ServerRenderTaskUnknownError('Render task submission status is unknown')
   }
   taskView = taskViewOrThrow(taskView, 'Render task creation')

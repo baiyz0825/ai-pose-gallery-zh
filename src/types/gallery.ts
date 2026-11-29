@@ -103,7 +103,11 @@ export interface WorkflowParameterOverrides {
   values: Record<string, Record<string, WorkflowScalar>>
 }
 
+export type ComfyRenderMode = 'business' | 'direct'
+
 export interface ComfyUiParams {
+  /** Business mode persists tasks/results through SQLite; direct mode is explicitly local-only. */
+  renderMode: ComfyRenderMode
   parameterOverrides?: WorkflowParameterOverrides
   workflowPreset: 'qwen2509_3img' | 'qwen2509_3img_gguf' | 'qwen2509_2img' | 'qwen21_3img' | 'qwen21_2img' | 'custom'
   workflowJson: string

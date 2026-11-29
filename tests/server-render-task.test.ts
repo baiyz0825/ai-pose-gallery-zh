@@ -141,11 +141,24 @@ test('reconciles an existing task and maps a successful asset to the gallery URL
   })
 })
 
-test('classifies an unavailable business API so Studio can fall back to direct ComfyUI', async () => {
+test('classifies an unavailable business API as retryable without selecting direct ComfyUI', async () => {
   globalThis.fetch = (async () => new Response(JSON.stringify({ error: { code: 'RENDER_UNAVAILABLE', message: 'unavailable' } }), { status: 503 })) as typeof fetch
   await assert.rejects(
     createServerRenderTask({ name: 'studio', snapshot, workflow }),
-    (error: unknown) => error instanceof ServerRenderApiUnavailableError,
+    (error: unknown) => error instanceof ServerRenderApiUnavailableError && /重试/.test(error.message),
+  )
+})
+
+test('classifies a task endpoint outage as retryable business configuration failure', async () => {
+  let calls = 0
+  globalThis.fetch = (async () => {
+    calls += 1
+    if (calls === 1) return new Response(JSON.stringify({ data: { id: 'recipe-1', name: 'studio', version: 1, recipe: {}, snapshot: {}, createdAt: 'now' } }), { status: 201 })
+    return new Response(JSON.stringify({ error: { code: 'CONFIGURATION_REQUIRED', message: 'business service unavailable' } }), { status: 503 })
+  }) as typeof fetch
+  await assert.rejects(
+    createServerRenderTask({ name: 'studio', snapshot, workflow }),
+    (error: unknown) => error instanceof ServerRenderApiUnavailableError && /重试/.test(error.message),
   )
 })
 

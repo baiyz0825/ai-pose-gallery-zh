@@ -32,7 +32,7 @@ import {
 } from '@/services/aiGenerator'
 import {
   createServerRenderTask,
-  isRenderApiUnavailable,
+  ServerRenderApiUnavailableError,
   reconcileServerRenderTask,
   waitForServerRenderTask,
   type ServerRenderTaskHandle,
@@ -91,6 +91,7 @@ interface StudioContextValue {
   generatingModel: string
   generationProgress: GenerationProgress | null
   generationError: string
+  generationErrorRetryable: boolean
   startGeneration: (overridePrompt?: string) => Promise<void>
   refreshStitchPreview: () => Promise<void>
   setPortrait: (item: PortraitItem | null) => void
@@ -188,6 +189,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [generatingModel, setGeneratingModel] = useState('')
   const [generationProgress, setGenerationProgress] = useState<GenerationProgress | null>(null)
   const [generationError, setGenerationError] = useState('')
+  const [generationErrorRetryable, setGenerationErrorRetryable] = useState(false)
   const isGeneratingRef = useRef(false)
   const [activeTask, setActiveTask] = useState<ActiveTask | null>(null)
   const activeTaskRef = useRef<ActiveTask | null>(null)
@@ -601,11 +603,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const configSnapshot = apiConfig
     const recipeSnapshot = apiConfig.activeProvider === 'pixai' ? { ...recipe, workflowImages: {}, workflowImagesIdentity: undefined } : recipe
     const finalPrompt = overridePrompt ?? customPrompt ?? buildRecipePrompt(recipeSnapshot, configSnapshot.stylePreset, configSnapshot.activeProvider === 'comfyui' && recipeSnapshot.workflowImagesIdentity === workflowIdentity(configSnapshot.comfyuiParams.workflowJson) ? Object.values(recipeSnapshot.workflowImages || {}) : [])
-    let record: ActiveTask = { provider: configSnapshot.activeProvider, baseUrl: configSnapshot.providers[configSnapshot.activeProvider].baseUrl, prompt: finalPrompt, summary: [recipeSnapshot.portrait?.发型名称, recipeSnapshot.costume?.服装名称, recipeSnapshot.pose?.姿势名称].filter(Boolean).join(' + ') || '自定义合成' }
+    let record: ActiveTask = {
+      provider: configSnapshot.activeProvider,
+      baseUrl: configSnapshot.providers[configSnapshot.activeProvider].baseUrl,
+      ...(configSnapshot.activeProvider === 'comfyui' && configSnapshot.comfyuiParams.renderMode === 'direct' ? { renderPath: 'direct' as const } : {}),
+      prompt: finalPrompt,
+      summary: [recipeSnapshot.portrait?.发型名称, recipeSnapshot.costume?.服装名称, recipeSnapshot.pose?.姿势名称].filter(Boolean).join(' + ') || '自定义合成',
+    }
     isGeneratingRef.current = true
     setIsGenerating(true)
     setGeneratingModel(PROVIDER_META[configSnapshot.activeProvider].models.find((model) => model.value === configSnapshot.providers[configSnapshot.activeProvider].model)?.label || PROVIDER_META[configSnapshot.activeProvider].shortName)
     setGenerationError('')
+    setGenerationErrorRetryable(false)
     setGenerationProgress(null)
     const controller = new AbortController()
     trackingRef.current = controller
@@ -624,20 +633,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           controller.signal.throwIfAborted()
         },
         onServerSubmit: async (prepared) => {
-          if (configSnapshot.activeProvider !== 'comfyui' || !record.snapshot) return undefined
+          if (configSnapshot.activeProvider !== 'comfyui' || configSnapshot.comfyuiParams.renderMode !== 'business' || !record.snapshot) return undefined
           setGenerationProgress({ stage: 'queue', message: '正在提交服务器渲染任务…' })
-          let created
-          try {
-            created = await createServerRenderTask({ name: record.summary, snapshot: record.snapshot, workflow: prepared.workflow })
-          } catch (error) {
-            if (isRenderApiUnavailable(error)) {
-              setGenerationProgress({ stage: 'check', message: '业务渲染服务暂不可用，已切换本地 ComfyUI' })
-              record = { ...record, renderPath: 'direct' }
-              await saveActive(record)
-              return undefined
-            }
-            throw error
-          }
+          const created = await createServerRenderTask({ name: record.summary, snapshot: record.snapshot, workflow: prepared.workflow })
           record = { ...record, task: undefined, serverTask: created.handle, renderPath: 'server', unknown: created.taskView.outcome === 'unknown_submission', paused: controller.signal.aborted }
           await saveActive(record)
           return waitForServerRenderTask(created.handle.taskId, {
@@ -656,11 +654,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       await completeGeneration(result, record, controller.signal)
     } catch (e) {
       if (controller.signal.aborted) return
-      if (e instanceof PixAiRejectedError || e instanceof PixAiTerminalError || e instanceof ComfySubmissionRejectedError || (e instanceof ComfyTaskError && e.reason === 'failed')) {
+      const retryableBusiness = e instanceof ServerRenderApiUnavailableError
+      if (retryableBusiness || e instanceof PixAiRejectedError || e instanceof PixAiTerminalError || e instanceof ComfySubmissionRejectedError || (e instanceof ComfyTaskError && e.reason === 'failed')) {
         try { await saveActive(null) } catch { toast.error(t('任务失败记录未能清除，请放弃记录后重试')) }
       }
       const msg = e instanceof Error ? e.message : t('调用失败')
       setGenerationError(msg)
+      setGenerationErrorRetryable(retryableBusiness)
       toast.error(msg.split('\n')[0])
     } finally { isGeneratingRef.current = false; setIsGenerating(false) }
   }
@@ -688,6 +688,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         generatingModel,
         generationProgress,
         generationError,
+        generationErrorRetryable,
         startGeneration,
         refreshStitchPreview,
         setPortrait,

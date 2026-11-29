@@ -1,8 +1,10 @@
-import type { ApiConfig, ImageProviderId } from '@/types/gallery'
+import type { ApiConfig, ComfyRenderMode, ImageProviderId } from '@/types/gallery'
 import { PROVIDER_META, DEFAULT_COMFY_PRESET, COMFYUI_WORKFLOW_TEMPLATES } from '@/services/aiGenerator'
 import { DEFAULT_PIXAI_PARAMS, PIXAI_MODEL, PIXAI_MODELS } from '@/services/pixai'
 
-const COMFY_CONFIG_VERSION = 3
+const COMFY_CONFIG_VERSION = 4
+
+export const DEFAULT_COMFY_RENDER_MODE: ComfyRenderMode = 'business'
 
 /** 自托管镜像构建时注入了 ComfyUI 地址，默认直连本地 ComfyUI */
 const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
@@ -79,6 +81,7 @@ export const DEFAULT_API_CONFIG: ApiConfig = {
     responseFormat: 'b64_json',
   },
   comfyuiParams: {
+    renderMode: DEFAULT_COMFY_RENDER_MODE,
     workflowPreset: DEFAULT_COMFY_PRESET,
     workflowJson: JSON.stringify(COMFYUI_WORKFLOW_TEMPLATES[DEFAULT_COMFY_PRESET].workflow, null, 2),
     ...COMFYUI_WORKFLOW_TEMPLATES[DEFAULT_COMFY_PRESET].defaults,
@@ -95,8 +98,9 @@ function migrateComfy(
   provider: ApiConfig['providers']['comfyui'],
   params: ApiConfig['comfyuiParams']
 ): { provider: ApiConfig['providers']['comfyui']; params: ApiConfig['comfyuiParams'] } {
-  if ((params.configVersion ?? 1) >= COMFY_CONFIG_VERSION) return { provider, params }
-  const nextParams = { ...params, configVersion: COMFY_CONFIG_VERSION }
+  const renderMode = params.renderMode === 'direct' ? 'direct' : DEFAULT_COMFY_RENDER_MODE
+  if ((params.configVersion ?? 1) >= COMFY_CONFIG_VERSION && params.renderMode === renderMode) return { provider, params }
+  const nextParams = { ...params, renderMode, configVersion: COMFY_CONFIG_VERSION }
   if (params.workflowPreset === 'qwen21_3img' || params.workflowPreset === 'qwen21_2img') {
     Object.assign(nextParams, {
       workflowPreset: DEFAULT_COMFY_PRESET,
