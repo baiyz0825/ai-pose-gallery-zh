@@ -20,6 +20,11 @@ test('compose leaves ComfyUI endpoint for the user to configure and does not def
   assert.doesNotMatch(compose, /^\s+comfyui:/m);
 });
 
+test('compose keeps the business proxy network IPv4-only', async () => {
+  const compose = await readFile(path.resolve(process.cwd(), '../docker-compose.yml'), 'utf8');
+  assert.match(compose, /networks:\s*\n\s+default:\s*\n\s+enable_ipv6:\s+false/m);
+});
+
 test('runtime config reads business environment values', () => {
   assert.deepEqual(readRuntimeConfig({
     BUSINESS_HOST: '127.0.0.1',

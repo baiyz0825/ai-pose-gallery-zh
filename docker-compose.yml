@@ -32,5 +32,10 @@ services:
       business:
         condition: service_healthy
 
+# Keep service discovery on IPv4 because business listens on 0.0.0.0:8787.
+networks:
+  default:
+    enable_ipv6: false
+
 volumes:
   business-data:
