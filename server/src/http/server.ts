@@ -103,7 +103,7 @@ async function route(
   }
 
   if (path.startsWith('/api/render/')) {
-    if (!render) throw httpError(503, 'RENDER_UNAVAILABLE', 'Render service is not configured');
+    if (!render) throw httpError(503, 'CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
     if (method === 'POST' && path === '/api/render/recipes') {
       const body = await readJsonBody(request);
       validateRecipeBody(body);

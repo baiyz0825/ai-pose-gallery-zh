@@ -11,7 +11,7 @@ export type RuntimeConfig = {
   port: number;
   databasePath: string;
   assetsRoot: string;
-  comfyuiUrl: string;
+  comfyuiUrl?: string;
   comfyuiApiKey?: string;
 };
 
@@ -20,12 +20,13 @@ export function readRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('BUSINESS_PORT must be an integer between 1 and 65535');
   }
+  const comfyuiUrl = env.COMFYUI_URL?.trim();
   return {
     host: env.BUSINESS_HOST || '0.0.0.0',
     port,
     databasePath: env.BUSINESS_DB_PATH || '/data/business.sqlite',
     assetsRoot: env.BUSINESS_ASSETS_ROOT || '/data/assets',
-    comfyuiUrl: env.COMFYUI_URL || 'http://127.0.0.1:8188',
+    ...(comfyuiUrl ? { comfyuiUrl } : {}),
     ...(env.COMFYUI_API_KEY ? { comfyuiApiKey: env.COMFYUI_API_KEY } : {}),
   };
 }
@@ -36,7 +37,9 @@ export async function startBusinessServer(config = readRuntimeConfig()): Promise
   await Promise.all([mkdir(dirname(config.databasePath), { recursive: true }), mkdir(config.assetsRoot, { recursive: true })]);
   const database = createDatabase(config.databasePath);
   const contentStore = new ContentAddressedStore(config.assetsRoot);
-  const comfyClient = new ComfyClient({ baseUrl: config.comfyuiUrl, ...(config.comfyuiApiKey ? { apiKey: config.comfyuiApiKey } : {}) });
+  const comfyClient = config.comfyuiUrl
+    ? new ComfyClient({ baseUrl: config.comfyuiUrl, ...(config.comfyuiApiKey ? { apiKey: config.comfyuiApiKey } : {}) })
+    : undefined;
   const server = createBusinessServer({ database, contentStore, comfyClient });
 
   try {

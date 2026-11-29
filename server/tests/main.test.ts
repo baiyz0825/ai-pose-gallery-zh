@@ -4,21 +4,20 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readRuntimeConfig } from '../src/main.js';
 
-test('runtime config uses business defaults', () => {
+test('runtime config leaves ComfyUI explicitly unconfigured by default', () => {
   assert.deepEqual(readRuntimeConfig({}), {
     host: '0.0.0.0',
     port: 8787,
     databasePath: '/data/business.sqlite',
     assetsRoot: '/data/assets',
-    comfyuiUrl: 'http://127.0.0.1:8188',
   });
 });
 
-test('compose uses one ComfyUI default and resolves host gateway', async () => {
+test('compose leaves ComfyUI endpoint for the user to configure and does not define a service', async () => {
   const compose = await readFile(path.resolve(process.cwd(), '../docker-compose.yml'), 'utf8');
-  assert.match(compose, /COMFYUI_URL:\s*\$\{COMFYUI_URL:-http:\/\/host\.docker\.internal:8188\}/g);
-  assert.doesNotMatch(compose, /COMFYUI_URL:\s*\$\{COMFYUI_URL:-http:\/\/host\.docker\.internal:8000\}/);
-  assert.match(compose, /host\.docker\.internal:host-gateway/);
+  assert.match(compose, /COMFYUI_URL:\s*\$\{COMFYUI_URL:-\}/g);
+  assert.doesNotMatch(compose, /host\.docker\.internal:host-gateway/);
+  assert.doesNotMatch(compose, /^\s+comfyui:/m);
 });
 
 test('runtime config reads business environment values', () => {

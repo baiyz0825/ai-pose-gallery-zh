@@ -84,10 +84,10 @@ function localAssetsAndProxyPlugin(): Plugin {
   }
 }
 
-// 本地 ComfyUI 同源代理：浏览器请求 /comfy/* → ComfyUI（默认 Desktop 端口 8000）
-// 这样无需修改 ComfyUI 的 --enable-cors-header 白名单。可用环境变量 COMFYUI_URL 指定其他地址。
-const COMFYUI_URL = process.env.COMFYUI_URL || 'http://127.0.0.1:8000'
-const comfyProxy = {
+// 可选的 ComfyUI 同源代理：只有用户提供 COMFYUI_URL 时才启用。
+// 未配置时不构造默认 localhost 地址，页面会明确显示未配置/连接失败。
+const COMFYUI_URL = (process.env.COMFYUI_URL || '').trim().replace(/\/+$/, '')
+const comfyProxy = COMFYUI_URL ? {
   '/comfy': {
     target: COMFYUI_URL,
     changeOrigin: true,
@@ -99,7 +99,7 @@ const comfyProxy = {
       proxy.on('proxyReqWs', (proxyReq: any) => proxyReq.removeHeader('origin'))
     },
   },
-}
+} : {}
 const BUSINESS_API_URL = process.env.BUSINESS_API_URL || 'http://127.0.0.1:8787'
 const businessApiProxy = {
   '/api': {

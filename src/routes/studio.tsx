@@ -184,7 +184,7 @@ function StudioPage() {
         setComfyCheck({
           ok: false,
           errors: [
-            t('未找到可用的 ComfyUI 服务（已尝试：{url}、127.0.0.1:8000、127.0.0.1:8188）。请确认 ComfyUI 已启动，并检查跨域 (CORS) 设置。', { url: cfg.baseUrl || t('默认地址') }),
+            t('未找到可用的 ComfyUI，请确认已手动启动服务并填写正确的远程或本地地址'),
           ],
           warnings: [],
           fixes: [],

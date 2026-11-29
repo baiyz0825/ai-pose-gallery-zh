@@ -10,6 +10,31 @@ import { createBusinessServer } from '../src/http/server.js';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
+test('unconfigured ComfyUI returns a stable configuration error without constructing a client', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'render-http-unconfigured-'));
+  const database = createDatabase(':memory:');
+  const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root) });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    const response = await fetch(`${base}/api/render/tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'unconfigured-key' },
+      body: JSON.stringify({ recipeId: 'recipe-1', workflow: {} }),
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {
+      error: { code: 'CONFIGURATION_REQUIRED', message: 'ComfyUI endpoint is not configured' },
+    });
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('malformed render request bodies return stable client errors', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-invalid-'));
   const database = createDatabase(':memory:');

@@ -14,8 +14,12 @@ server {
         proxy_send_timeout 60s;
     }
 
+    # Optional same-origin proxy. With an empty COMFYUI_URL this returns a
+    # gateway error, which the UI reports as unconfigured/connection failed.
     location /comfy/ {
-        proxy_pass ${COMFYUI_URL}/;
+        rewrite ^/comfy/?(.*)$ /$1 break;
+        set $comfy_target "${COMFYUI_URL}";
+        proxy_pass $comfy_target;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
