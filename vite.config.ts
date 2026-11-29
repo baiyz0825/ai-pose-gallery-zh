@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, type Plugin, type ProxyOptions } from 'vite'
 
 const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
@@ -87,7 +87,7 @@ function localAssetsAndProxyPlugin(): Plugin {
 // 可选的 ComfyUI 同源代理：只有用户提供 COMFYUI_URL 时才启用。
 // 未配置时不构造默认 localhost 地址，页面会明确显示未配置/连接失败。
 const COMFYUI_URL = (process.env.COMFYUI_URL || '').trim().replace(/\/+$/, '')
-const comfyProxy = COMFYUI_URL ? {
+const comfyProxy: Record<string, ProxyOptions> = COMFYUI_URL ? {
   '/comfy': {
     target: COMFYUI_URL,
     changeOrigin: true,
