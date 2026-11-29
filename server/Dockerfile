@@ -3,7 +3,10 @@ FROM node:22-alpine
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
-RUN corepack enable && pnpm install --frozen-lockfile
+# better-sqlite3 needs the native build toolchain when no prebuilt Alpine binary is available.
+RUN apk add --no-cache python3 make g++ \
+  && corepack enable \
+  && pnpm install --frozen-lockfile
 COPY src ./src
 RUN pnpm typecheck
 
