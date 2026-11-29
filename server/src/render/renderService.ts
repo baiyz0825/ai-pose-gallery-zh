@@ -9,7 +9,7 @@ import {
   type TaskRecord,
 } from '../db/repositories/renderTasksRepository.js';
 import { ContentAddressedStore } from '../assets/contentAddressedStore.js';
-import { RenderSnapshotError, RenderSnapshotResolver, type RenderSnapshotRequest } from './renderSnapshot.js';
+import { RenderSnapshotError, RenderSnapshotResolver, type BusinessRenderSnapshot, type RenderSnapshot, type RenderSnapshotRequest } from './renderSnapshot.js';
 import {
   ComfyClient,
   ComfyClientError,
@@ -68,6 +68,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function compactRecord(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
+}
+
 function cloneJson<T>(value: T): T {
   try {
     return JSON.parse(JSON.stringify(value)) as T;
@@ -116,6 +120,7 @@ function taskFingerprint(request: CreateTaskRequest): string {
     assetId: request.assetId ?? null,
     wardrobeItemVersionId: request.wardrobeItemVersionId ?? null,
     outfitVersionId: request.outfitVersionId ?? null,
+    poseAssetId: request.poseAssetId ?? null,
     prompt: request.prompt ?? null,
     seed: request.seed ?? null,
   });
@@ -126,6 +131,21 @@ function queueItemPromptId(item: unknown): string | undefined {
   if (!Array.isArray(item) || item.length < 2) return undefined;
   const candidate = item[1];
   return safePromptId(candidate) ? candidate : undefined;
+}
+
+type LoadImageNode = { class_type?: unknown; inputs?: Record<string, unknown> };
+
+function rewriteLoadImageNodes(recipe: unknown, filenames: readonly string[]): Record<string, unknown> {
+  if (!isObject(recipe)) throw new RenderServiceError('RECIPE_GRAPH_INVALID', 'Persisted recipe graph must be an object', 422);
+  const workflow = cloneJson(recipe);
+  const nodes = Object.entries(workflow).filter(([, value]) => isObject(value) && (value as LoadImageNode).class_type === 'LoadImage');
+  if (nodes.length < filenames.length) throw new RenderServiceError('RECIPE_GRAPH_INVALID', 'Persisted recipe graph does not contain three LoadImage nodes', 422);
+  nodes.slice(0, filenames.length).forEach(([id, value], position) => {
+    const node = value as LoadImageNode;
+    if (!isObject(node.inputs)) throw new RenderServiceError('RECIPE_GRAPH_INVALID', `LoadImage node ${id} has no inputs`, 422);
+    node.inputs.image = filenames[position];
+  });
+  return workflow;
 }
 
 function outputImages(entry: ComfyHistoryEntry): Array<{ key: string; filename: string; subfolder: string; type: string }> {
@@ -152,6 +172,7 @@ export class RenderService {
   private readonly render: RenderTasksRepository;
   private readonly assets: AssetsRepository;
   private readonly snapshots: RenderSnapshotResolver;
+  private readonly businessPreparations = new Map<string, Promise<Record<string, unknown>>>();
 
   public constructor(private readonly options: {
     database: SqliteDatabase;
@@ -217,6 +238,31 @@ export class RenderService {
     }
   }
 
+  private async prepareBusinessWorkflow(snapshot: BusinessRenderSnapshot, fingerprint: string): Promise<Record<string, unknown>> {
+    const sources = [snapshot.portrait, snapshot.wardrobeAsset, snapshot.pose] as const;
+    const filenames: string[] = [];
+    for (const [position, source] of sources.entries()) {
+      const extension = /^(png|jpg|jpeg|webp)$/i.test(source.record.extension) ? source.record.extension.toLowerCase().replace('jpeg', 'jpg') : 'png';
+      const filename = `business-${fingerprint.slice(0, 24)}-${position}.${extension}`;
+      const bytes = await this.options.contentStore.read(source.record.storageKey);
+      const uploaded = await this.options.comfyClient.uploadImage(bytes, filename);
+      filenames.push(uploaded.name);
+    }
+    return rewriteLoadImageNodes(snapshot.recipe.recipe, filenames);
+  }
+
+  private async prepareBusinessWorkflowOnce(key: string, snapshot: BusinessRenderSnapshot, fingerprint: string): Promise<Record<string, unknown>> {
+    const existing = this.businessPreparations.get(key);
+    if (existing) return existing;
+    const preparation = this.prepareBusinessWorkflow(snapshot, fingerprint);
+    this.businessPreparations.set(key, preparation);
+    try {
+      return await preparation;
+    } finally {
+      this.businessPreparations.delete(key);
+    }
+  }
+
   public async createTask(input: CreateTaskRequest, idempotencyKey?: string): Promise<RenderTaskView> {
     if (!isObject(input) || typeof input.recipeId !== 'string') {
       throw new RenderServiceError('VALIDATION_ERROR', 'recipeId is required');
@@ -224,7 +270,7 @@ export class RenderService {
     if (Object.hasOwn(input, 'workflow')) {
       throw new RenderServiceError('UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted; use persisted recipe and business references', 422);
     }
-    const allowedFields = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'prompt', 'seed', 'idempotencyKey']);
+    const allowedFields = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId', 'prompt', 'seed', 'idempotencyKey']);
     for (const field of Object.keys(input)) {
       if (!allowedFields.has(field)) throw new RenderServiceError('UNSUPPORTED_INPUT', `Unsupported render task input: ${field}`, 422);
     }
@@ -236,17 +282,20 @@ export class RenderService {
       throw new RenderServiceError('IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required', 400);
     }
 
-    let persisted: ReturnType<RenderSnapshotResolver['resolve']>;
+    const business = input.poseAssetId !== undefined || input.wardrobeItemVersionId !== undefined || input.outfitVersionId !== undefined;
+    let persisted: RenderSnapshot;
     try {
-      persisted = this.snapshots.resolve({
+      const request = {
         recipeId: input.recipeId,
         recipeVersion: input.recipeVersion,
         ...(input.assetId === undefined ? {} : { assetId: input.assetId }),
         ...(input.wardrobeItemVersionId === undefined ? {} : { wardrobeItemVersionId: input.wardrobeItemVersionId }),
         ...(input.outfitVersionId === undefined ? {} : { outfitVersionId: input.outfitVersionId }),
+        ...(input.poseAssetId === undefined ? {} : { poseAssetId: input.poseAssetId }),
         ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
         ...(input.seed === undefined ? {} : { seed: input.seed }),
-      });
+      } satisfies RenderSnapshotRequest;
+      persisted = business ? this.snapshots.resolveBusiness(request) : this.snapshots.resolve(request);
     } catch (error) {
       if (error instanceof RenderSnapshotError) {
         const status = error.code === 'RECIPE_NOT_FOUND' ? 404 : 422;
@@ -259,7 +308,6 @@ export class RenderService {
     if (!isObject(recipeGraph)) {
       throw new RenderServiceError('RECIPE_GRAPH_INVALID', 'Persisted recipe graph must be an object', 422);
     }
-    const workflow = cloneJson(recipeGraph);
     const fingerprint = taskFingerprint(input);
     const snapshot = sanitizePublic(cloneJson({
       recipeId: persisted.recipe.id,
@@ -275,6 +323,12 @@ export class RenderService {
       return { ...this.view(existing.id), reused: true };
     }
 
+    let workflow: Record<string, unknown>;
+    if (business) {
+      workflow = await this.prepareBusinessWorkflowOnce(requestKey, persisted as BusinessRenderSnapshot, fingerprint);
+    } else {
+      workflow = cloneJson(recipeGraph);
+    }
     let created: ReturnType<RenderTasksRepository['createTaskWithComfyJob']>;
     try {
       created = this.render.createTaskWithComfyJob({
@@ -402,6 +456,21 @@ export class RenderService {
       return { ...this.view(id), retryable: true, outcome: 'temporary', errorCode: 'temporary', error: 'ComfyUI completed without valid output images' };
     }
     if (this.view(id).task.status === 'queued' || this.view(id).task.status === 'pending') this.render.updateTaskStatus(id, 'running');
+    const taskSnapshot = current.task.snapshot;
+    const persistedSnapshot = isObject(taskSnapshot) && isObject(taskSnapshot.persisted) ? taskSnapshot.persisted : undefined;
+    const recipeProvenance = persistedSnapshot && isObject(persistedSnapshot.recipe)
+      ? {
+          recipeId: typeof persistedSnapshot.recipe.id === 'string' ? persistedSnapshot.recipe.id : undefined,
+          recipeVersion: typeof persistedSnapshot.recipe.version === 'number' ? persistedSnapshot.recipe.version : undefined,
+          inputRefs: compactRecord({
+            portraitAssetId: isObject(persistedSnapshot.portrait) && isObject(persistedSnapshot.portrait.record) ? persistedSnapshot.portrait.record.id : undefined,
+            wardrobeAssetId: isObject(persistedSnapshot.wardrobeAsset) && isObject(persistedSnapshot.wardrobeAsset.record) ? persistedSnapshot.wardrobeAsset.record.id : undefined,
+            wardrobeItemVersionId: isObject(persistedSnapshot.wardrobe) && isObject(persistedSnapshot.wardrobe.version) ? persistedSnapshot.wardrobe.version.id : undefined,
+            outfitVersionId: isObject(persistedSnapshot.outfit) && isObject(persistedSnapshot.outfit.record) ? persistedSnapshot.outfit.record.id : undefined,
+            poseAssetId: isObject(persistedSnapshot.pose) && isObject(persistedSnapshot.pose.record) ? persistedSnapshot.pose.record.id : undefined,
+          }),
+        }
+      : undefined;
     for (const output of outputs) {
       if (this.render.findResultByOutputKey(id, output.key)) continue;
       try {
@@ -412,7 +481,7 @@ export class RenderService {
           return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'output_conflict', error: 'Output bytes already belong to a non-generated asset' };
         }
         const asset = existing ?? this.assets.create({ kind: 'generated', source: `comfyui:${job.externalJobId}`, sha256: stored.sha256, mime: stored.mime, extension: stored.extension, byteSize: stored.byteSize, width: stored.width, height: stored.height, storageKey: stored.storageKey, metadataStatus: 'parsed' });
-        this.render.createResult({ taskId: id, comfyJobId: job.id, assetId: asset.id, outputKey: output.key, idempotencyKey: `${job.id}:${output.key}`, status: 'succeeded', snapshot: sanitizePublic({ output, assetId: asset.id, source: 'generated' }) });
+        this.render.createResult({ taskId: id, comfyJobId: job.id, assetId: asset.id, outputKey: output.key, idempotencyKey: `${job.id}:${output.key}`, status: 'succeeded', snapshot: sanitizePublic({ output, assetId: asset.id, source: 'generated', taskId: id, provenance: recipeProvenance }) });
       } catch (error) {
         return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error instanceof Error ? error.message : 'Output download failed' };
       }

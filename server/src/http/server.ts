@@ -230,12 +230,18 @@ function validateTaskBody(value: unknown): asserts value is Record<string, unkno
   if (!isRecord(value)) throw httpError(422, 'INVALID_TASK_BODY', 'Task body must be an object');
   if (Object.hasOwn(value, 'workflow')) throw httpError(422, 'RENDER_UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted');
   if (Object.hasOwn(value, 'inputs')) throw httpError(422, 'RENDER_UNSUPPORTED_INPUT', 'Task inputs must use persisted business references');
-  const allowed = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'prompt', 'seed', 'idempotencyKey']);
+  const allowed = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId', 'prompt', 'seed', 'idempotencyKey']);
   for (const field of Object.keys(value)) if (!allowed.has(field)) throw httpError(422, 'INVALID_TASK_BODY', `Unsupported render task input: ${field}`);
   if (typeof value.recipeId !== 'string' || value.recipeId.trim() === '') throw httpError(422, 'INVALID_TASK_BODY', 'recipeId is required');
   if (!Number.isInteger(value.recipeVersion) || (value.recipeVersion as number) <= 0) throw httpError(422, 'INVALID_TASK_BODY', 'recipeVersion must be a positive integer');
-  for (const field of ['assetId', 'wardrobeItemVersionId', 'outfitVersionId'] as const) {
+  for (const field of ['assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId'] as const) {
     if (value[field] !== undefined && (typeof value[field] !== 'string' || (value[field] as string).trim() === '')) throw httpError(422, 'INVALID_TASK_BODY', `${field} must be a non-empty string`);
+  }
+  const businessReferences = value.poseAssetId !== undefined || value.wardrobeItemVersionId !== undefined || value.outfitVersionId !== undefined;
+  if (businessReferences) {
+    if (value.assetId === undefined) throw httpError(422, 'INVALID_TASK_BODY', 'assetId is required for the portrait reference');
+    if (value.poseAssetId === undefined) throw httpError(422, 'INVALID_TASK_BODY', 'poseAssetId is required for the pose reference');
+    if ((value.wardrobeItemVersionId === undefined) === (value.outfitVersionId === undefined)) throw httpError(422, 'INVALID_TASK_BODY', 'Exactly one wardrobeItemVersionId or outfitVersionId is required');
   }
   if (value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 32_000)) throw httpError(422, 'INVALID_TASK_BODY', 'prompt must be a string of at most 32000 characters');
   if (value.seed !== undefined && (!Number.isSafeInteger(value.seed) || (value.seed as number) < 0)) throw httpError(422, 'INVALID_TASK_BODY', 'seed must be a non-negative safe integer');

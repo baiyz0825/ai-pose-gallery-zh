@@ -30,6 +30,21 @@ function mockFetch(responses: Array<Response | Error | ((input: RequestInfo | UR
 
 const workflow = { '1': { class_type: 'SaveImage', inputs: {} } };
 
+test('uploads an image with a safe deterministic name and returns the Comfy input file', async () => {
+  const mock = mockFetch([jsonResponse({ name: 'business-0.png', subfolder: '', type: 'input' })]);
+  const client = new ComfyClient({ baseUrl: 'https://comfy.example', apiKey: 'secret-token', fetch: mock.fetch });
+  const result = await client.uploadImage(new Uint8Array([1, 2, 3]), 'business-0.png');
+  assert.deepEqual(result, { name: 'business-0.png', subfolder: '', type: 'input' });
+  assert.equal(String(mock.calls[0].input), 'https://comfy.example/upload/image');
+  assert.equal(mock.calls[0].init?.method, 'POST');
+  const body = mock.calls[0].init?.body;
+  assert(body instanceof FormData);
+  assert.equal(body.get('overwrite'), 'true');
+  const image = body.get('image');
+  assert(image instanceof Blob);
+  assert.equal((image as unknown as { name?: string }).name, 'business-0.png');
+});
+
 test('submits a prompt with client id and bearer auth and returns prompt id', async () => {
   const mock = mockFetch([jsonResponse({ prompt_id: 'prompt-123' })]);
   const client = new ComfyClient({

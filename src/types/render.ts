@@ -37,6 +37,7 @@ export interface CreateRenderTaskRequest {
   assetId?: string
   wardrobeItemVersionId?: string
   outfitVersionId?: string
+  poseAssetId?: string
   prompt?: string
   seed?: number
 }

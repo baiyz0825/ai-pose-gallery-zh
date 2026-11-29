@@ -31,6 +31,7 @@ export interface CreateServerRenderTaskParams {
   assetId?: string
   wardrobeItemVersionId?: string
   outfitVersionId?: string
+  poseAssetId?: string
   prompt?: string
   seed?: number
 }
@@ -127,15 +128,18 @@ function workflowSeed(workflow: unknown): number | undefined {
   return undefined
 }
 
-export function persistedRenderReferences(snapshot: unknown, workflow: unknown): Pick<CreateServerRenderTaskParams, 'assetId' | 'wardrobeItemVersionId' | 'outfitVersionId' | 'prompt' | 'seed'> {
+export function persistedRenderReferences(snapshot: unknown, workflow: unknown): Pick<CreateServerRenderTaskParams, 'assetId' | 'wardrobeItemVersionId' | 'outfitVersionId' | 'poseAssetId' | 'prompt' | 'seed'> {
   const root = isRecord(snapshot) ? snapshot : {}
   const recipe = isRecord(root.recipe) ? root.recipe : {}
-  const candidates = [recipe, recipe.portrait, recipe.costume, recipe.pose]
-  const assetId = candidates.map((value) => referenceId(value, 'assetId')).find((value): value is string => value !== undefined)
-  const wardrobeItemVersionId = candidates.map((value) => referenceId(value, 'wardrobeItemVersionId')).find((value): value is string => value !== undefined)
-  const outfitVersionId = candidates.map((value) => referenceId(value, 'outfitVersionId')).find((value): value is string => value !== undefined)
+  const portraitCandidates = [recipe.portrait, recipe]
+  const wardrobeCandidates = [recipe.costume, recipe]
+  const poseCandidates = [recipe.pose, recipe]
+  const assetId = portraitCandidates.map((value) => referenceId(value, 'assetId')).find((value): value is string => value !== undefined)
+  const poseAssetId = poseCandidates.map((value) => referenceId(value, 'assetId')).find((value): value is string => value !== undefined)
+  const wardrobeItemVersionId = wardrobeCandidates.map((value) => referenceId(value, 'wardrobeItemVersionId')).find((value): value is string => value !== undefined)
+  const outfitVersionId = wardrobeCandidates.map((value) => referenceId(value, 'outfitVersionId')).find((value): value is string => value !== undefined)
   const prompt = typeof root.prompt === 'string' ? root.prompt : undefined
-  return { ...(assetId ? { assetId } : {}), ...(wardrobeItemVersionId ? { wardrobeItemVersionId } : {}), ...(outfitVersionId ? { outfitVersionId } : {}), ...(prompt ? { prompt } : {}), ...(workflowSeed(workflow) === undefined ? {} : { seed: workflowSeed(workflow) }) }
+  return { ...(assetId ? { assetId } : {}), ...(wardrobeItemVersionId ? { wardrobeItemVersionId } : {}), ...(outfitVersionId ? { outfitVersionId } : {}), ...(poseAssetId ? { poseAssetId } : {}), ...(prompt ? { prompt } : {}), ...(workflowSeed(workflow) === undefined ? {} : { seed: workflowSeed(workflow) }) }
 }
 
 async function stableRecipeName(name: string, snapshot: RenderJsonValue): Promise<string> {
@@ -165,7 +169,7 @@ export async function createServerRenderTask(params: CreateServerRenderTaskParam
   const idempotencyKey = await renderTaskIdempotencyKey(snapshot, workflow)
   let recipe
   try {
-    recipe = await createRenderRecipe({ name: await stableRecipeName(params.name, snapshot), version: recipeVersion, recipe: snapshot, inputs })
+    recipe = await createRenderRecipe({ name: await stableRecipeName(params.name, snapshot), version: recipeVersion, recipe: workflow, inputs })
   } catch (error) {
     if (isRenderApiUnavailable(error) || !(error instanceof RenderApiError)) throw new ServerRenderApiUnavailableError()
     throw error
@@ -179,6 +183,7 @@ export async function createServerRenderTask(params: CreateServerRenderTaskParam
       ...(params.assetId === undefined ? {} : { assetId: params.assetId }),
       ...(params.wardrobeItemVersionId === undefined ? {} : { wardrobeItemVersionId: params.wardrobeItemVersionId }),
       ...(params.outfitVersionId === undefined ? {} : { outfitVersionId: params.outfitVersionId }),
+      ...(params.poseAssetId === undefined ? {} : { poseAssetId: params.poseAssetId }),
       ...(params.prompt === undefined ? {} : { prompt: params.prompt }),
       ...(params.seed === undefined ? {} : { seed: params.seed }),
     }, idempotencyKey)

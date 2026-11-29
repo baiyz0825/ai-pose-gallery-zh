@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const DEFAULT_MAX_BYTES = 12 * 1024 * 1024;
@@ -134,6 +135,15 @@ export class ContentAddressedStore {
         await handle.close().catch(() => undefined);
       }
       await this.fileSystem.unlink(temporary).catch(() => undefined);
+    }
+  }
+
+  async read(storageKey: string): Promise<Uint8Array> {
+    const resolved = await this.resolve(storageKey);
+    try {
+      return await readFile(resolved);
+    } catch (error) {
+      throw new ContentAddressedStoreError('NOT_FOUND', 'Storage object does not exist', { cause: error });
     }
   }
 

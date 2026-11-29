@@ -116,6 +116,12 @@ export interface ComfyViewResult {
   file: ComfyViewFile;
 }
 
+export interface ComfyUploadResult {
+  name: string;
+  subfolder: string;
+  type: string;
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_PARAMETER_LENGTH = 512;
 
@@ -215,6 +221,32 @@ export class ComfyClient {
     if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0) {
       throw new ComfyInvalidRequestError('Invalid ComfyUI request timeout');
     }
+  }
+
+  async uploadImage(
+    bytes: Uint8Array,
+    filename: string,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfyUploadResult> {
+    const safeFilename = validateFilename(filename);
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) throw new ComfyInvalidRequestError('Image bytes are required');
+    const form = new FormData();
+    const imageBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    form.append('image', new Blob([imageBuffer]), safeFilename);
+    form.append('overwrite', 'true');
+    return this.request('/upload/image', {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      body: form,
+    }, options, 'upload', async (response) => {
+      const body = jsonObject(await this.readJson(response));
+      if (!body || typeof body.name !== 'string') throw new ComfyInvalidResponseError();
+      return {
+        name: validateFilename(body.name),
+        subfolder: validateSubfolder(typeof body.subfolder === 'string' ? body.subfolder : ''),
+        type: validateType(typeof body.type === 'string' ? body.type : 'input'),
+      };
+    });
   }
 
   async submitPrompt(
@@ -335,7 +367,7 @@ export class ComfyClient {
     path: string,
     init: RequestInit,
     options: ComfyRequestOptions,
-    operation: 'submission' | 'query',
+    operation: 'submission' | 'query' | 'upload',
     parse: (response: Response) => Promise<T>,
   ): Promise<T> {
     const controller = new AbortController();
@@ -362,6 +394,9 @@ export class ComfyClient {
         if (operation === 'submission') {
           if (response.status >= 400 && response.status < 500) throw new ComfySubmissionRejectedError(response.status);
           throw new ComfySubmissionUnknownError(response.status);
+        }
+        if (operation === 'upload' && response.status >= 400 && response.status < 500) {
+          throw new ComfyClientError('rejected', `ComfyUI rejected the upload (HTTP ${response.status})`, response.status);
         }
         if (response.status >= 500) throw new ComfyTemporaryError(response.status);
         throw new ComfyClientError('rejected', `ComfyUI rejected the request (HTTP ${response.status})`, response.status);

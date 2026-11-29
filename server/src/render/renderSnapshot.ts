@@ -13,6 +13,7 @@ export type RenderSnapshotRequest = {
   assetId?: string;
   wardrobeItemVersionId?: string;
   outfitVersionId?: string;
+  poseAssetId?: string;
   prompt?: string;
   seed?: number;
 };
@@ -59,8 +60,15 @@ export type RenderSnapshot = {
   recipe: RenderRecipeRecord;
   parameters: SnapshotParameters;
   asset?: AssetSnapshot;
+  pose?: AssetSnapshot;
   wardrobe?: WardrobeSnapshot;
   outfit?: OutfitSnapshot;
+};
+
+export type BusinessRenderSnapshot = RenderSnapshot & {
+  portrait: AssetSnapshot;
+  wardrobeAsset: AssetSnapshot;
+  pose: AssetSnapshot;
 };
 
 export class RenderSnapshotError extends Error {
@@ -71,6 +79,9 @@ export class RenderSnapshotError extends Error {
       | 'RECIPE_NOT_FOUND'
       | 'RECIPE_VERSION_MISMATCH'
       | 'SOURCE_REFERENCE_REQUIRED'
+      | 'PORTRAIT_REFERENCE_REQUIRED'
+      | 'WARDROBE_REFERENCE_REQUIRED'
+      | 'POSE_REFERENCE_REQUIRED'
       | 'ASSET_NOT_FOUND'
       | 'ASSET_METADATA_INVALID'
       | 'WARDROBE_VERSION_NOT_FOUND'
@@ -117,6 +128,7 @@ const INPUT_FIELDS = new Set([
   'assetId',
   'wardrobeItemVersionId',
   'outfitVersionId',
+  'poseAssetId',
   'prompt',
   'seed',
 ]);
@@ -200,7 +212,7 @@ export class RenderSnapshotResolver {
       throw new RenderSnapshotError('RECIPE_VERSION_MISMATCH', `Render recipe ${recipeId} is version ${recipe.version}`);
     }
 
-    const hasSource = input.assetId !== undefined || input.wardrobeItemVersionId !== undefined || input.outfitVersionId !== undefined;
+    const hasSource = input.assetId !== undefined || input.wardrobeItemVersionId !== undefined || input.outfitVersionId !== undefined || input.poseAssetId !== undefined;
     if (!hasSource) throw new RenderSnapshotError('SOURCE_REFERENCE_REQUIRED', 'At least one persisted render source reference is required');
 
     const snapshot: RenderSnapshot = {
@@ -211,9 +223,29 @@ export class RenderSnapshotResolver {
       },
     };
     if (input.assetId !== undefined) snapshot.asset = this.resolveAsset(input.assetId);
+    if (input.poseAssetId !== undefined) snapshot.pose = this.resolveAsset(input.poseAssetId);
     if (input.wardrobeItemVersionId !== undefined) snapshot.wardrobe = this.resolveWardrobe(input.wardrobeItemVersionId);
     if (input.outfitVersionId !== undefined) snapshot.outfit = this.resolveOutfit(input.outfitVersionId);
     return freezeDeep(cloneJson(snapshot));
+  }
+
+  public resolveBusiness(input: RenderSnapshotRequest): Readonly<BusinessRenderSnapshot> {
+    this.validateInput(input);
+    if (input.assetId === undefined) throw new RenderSnapshotError('PORTRAIT_REFERENCE_REQUIRED', 'assetId is required for the portrait reference');
+    if (input.poseAssetId === undefined) throw new RenderSnapshotError('POSE_REFERENCE_REQUIRED', 'poseAssetId is required for the pose reference');
+    const hasWardrobe = input.wardrobeItemVersionId !== undefined;
+    const hasOutfit = input.outfitVersionId !== undefined;
+    if (hasWardrobe === hasOutfit) throw new RenderSnapshotError('WARDROBE_REFERENCE_REQUIRED', 'Exactly one wardrobeItemVersionId or outfitVersionId is required');
+    const snapshot = this.resolve(input);
+    const wardrobe = snapshot.wardrobe ?? snapshot.outfit?.members[0]?.wardrobe;
+    if (!wardrobe) throw new RenderSnapshotError('OUTFIT_MEMBER_INVALID', 'The persisted outfit has no wardrobe member');
+    if (!snapshot.asset || !snapshot.pose) throw new RenderSnapshotError('INVALID_INPUT', 'Business asset references could not be resolved');
+    return freezeDeep(cloneJson({
+      ...snapshot,
+      portrait: snapshot.asset,
+      wardrobeAsset: wardrobe.asset,
+      pose: snapshot.pose,
+    }));
   }
 
   private validateInput(input: RenderSnapshotRequest): void {
@@ -229,6 +261,7 @@ export class RenderSnapshotResolver {
       [input.assetId, 'assetId'],
       [input.wardrobeItemVersionId, 'wardrobeItemVersionId'],
       [input.outfitVersionId, 'outfitVersionId'],
+      [input.poseAssetId, 'poseAssetId'],
     ] as const) {
       if (value !== undefined) requiredId(value, field);
     }
@@ -243,6 +276,7 @@ export class RenderSnapshotResolver {
   private resolveAsset(assetId: string): AssetSnapshot {
     const record = this.assets.findById(requiredId(assetId, 'assetId'));
     if (!record) throw new RenderSnapshotError('ASSET_NOT_FOUND', `Asset ${assetId} was not found`);
+    if (record.metadataStatus === 'failed') throw new RenderSnapshotError('ASSET_METADATA_INVALID', `Asset ${assetId} has invalid metadata`);
     const rows = this.database.prepare('SELECT * FROM asset_metadata WHERE asset_id = ? ORDER BY version').all(assetId) as AssetMetadataRow[];
     const metadata = rows.map((row) => {
       const metadataRecordValue = metadataRecord(row);
