@@ -17,8 +17,8 @@ server {
     # Optional same-origin proxy. With an empty COMFYUI_URL this returns a
     # gateway error, which the UI reports as unconfigured/connection failed.
     location /comfy/ {
-        rewrite ^/comfy/?(.*)$ /$1 break;
         set $comfy_target "${COMFYUI_URL}";
+        rewrite ^/comfy/?(.*)$ /$1 break;
         proxy_pass $comfy_target;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
