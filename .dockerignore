@@ -1,6 +1,7 @@
 .git
 .github
 .claude
+.tanstack
 node_modules
 dist
 coverage
@@ -14,3 +15,10 @@ coverage
 *.db-shm
 *.db-wal
 backups
+
+# Build and runtime do not need repository-only tooling or tests.
+docs
+scripts
+tests
+server/tests
+comfyui_plugin
