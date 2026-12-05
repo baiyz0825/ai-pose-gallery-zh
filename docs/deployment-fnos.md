@@ -104,6 +104,8 @@ UI 与 business 之前可以拆成两个镜像，优点是进程隔离、独立�
 
 - [画廊总览](preview.jpg)：姿势、服装、人像入口和统一检索；
 - [合成台](studio.jpg)：三图参考、业务渲染和 ComfyUI 配置入口；
-- [移动端](mobile.jpg)：小屏幕下的导航与卡片布局。
+- [移动端](mobile.jpg)：小屏幕下的导航与卡片布局；
+- [FNOS 合成台](fnos-studio.png)：实际 `192.168.9.205:5173/studio` 验收截图；
+- [FNOS 衣橱](fnos-wardrobe.png)：实际 `192.168.9.205:5173/wardrobe` 验收截图。
 
-截图是 UI 参考，不替代目标 FNOS 实例的浏览器级验收。部署后应重新检查 `/wardrobe`、`/studio` 和网络请求。
+FNOS 验收时 `/wardrobe` 的业务衣橱为空是正常状态，表示持久化数据目录尚未导入 wardrobe 资产；页面与 `/api/wardrobe/items` 仍应正常返回。截图是 UI 参考，不替代后续部署的浏览器级验收。
