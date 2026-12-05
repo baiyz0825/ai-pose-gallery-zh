@@ -1,24 +1,64 @@
 # syntax=docker/dockerfile:1
-FROM node:22-alpine AS build
+
+FROM node:22-alpine AS frontend-build
 WORKDIR /app
+
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig*.json vite.config.ts index.html ./
 COPY src ./src
 COPY functions ./functions
-# Optional build-time copy of the same user-provided COMFYUI_URL. Empty means
-# the UI starts unconfigured and the /comfy proxy remains optional.
-ARG VITE_COMFYUI_BASE_URL=
+
+ARG VITE_COMFYUI_BASE_URL=/comfy
 ENV VITE_COMFYUI_BASE_URL=${VITE_COMFYUI_BASE_URL}
+
 RUN corepack enable && pnpm install --frozen-lockfile && pnpm build
 
-FROM nginx:1.29-alpine
-# Substitute only upstream URLs; preserve Nginx runtime variables such as $uri and $host.
-# Nginx keeps /comfy as an optional proxy. The empty value is a configuration
-# placeholder; set COMFYUI_URL at container runtime to enable it.
-ENV COMFYUI_URL=''
-ENV BUSINESS_API_URL='http://business:8787'
-ENV NGINX_ENVSUBST_VARS='${COMFYUI_URL} ${BUSINESS_API_URL}'
+FROM node:22-alpine AS business-build
+WORKDIR /app/server
+
+COPY server/package.json server/pnpm-lock.yaml server/pnpm-workspace.yaml server/tsconfig.json server/tsconfig.build.json ./
+RUN apk add --no-cache python3 make g++ \
+  && corepack enable \
+  && pnpm install --frozen-lockfile
+
+COPY server/src ./src
+COPY catalog/manifest.json ./catalog/manifest.json
+COPY data ./catalog/data
+COPY img ./catalog/img
+COPY skills ./catalog/skills
+
+RUN pnpm exec tsc -p tsconfig.build.json \
+  && cp src/db/schema.sql dist/db/schema.sql \
+  && pnpm prune --prod
+
+FROM node:22-alpine AS runtime
+
+RUN apk add --no-cache dumb-init gettext nginx
+
+WORKDIR /app
+
+COPY --from=business-build /app/server/node_modules ./server/node_modules
+COPY --from=business-build /app/server/dist ./server/dist
+COPY --from=business-build /app/server/catalog ./catalog
+COPY --from=frontend-build /app/dist /usr/share/nginx/html
 COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
-COPY --from=build /app/dist /usr/share/nginx/html
-# Gallery data and images remain served by the ComfyUI calculation node.
+COPY docker/start.sh /usr/local/bin/start.sh
+
+RUN chmod 0755 /usr/local/bin/start.sh \
+  && rm -f /etc/nginx/conf.d/default.conf
+
+ENV BUSINESS_HOST=0.0.0.0 \
+    BUSINESS_PORT=8787 \
+    BUSINESS_DB_PATH=/data/business.sqlite \
+    BUSINESS_ASSETS_ROOT=/data/assets \
+    BUSINESS_CATALOG_ROOT=/app/catalog \
+    BUSINESS_API_URL=http://127.0.0.1:8787 \
+    COMFYUI_URL=''
+
+VOLUME ["/data"]
 EXPOSE 80
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -q -O /dev/null http://127.0.0.1/ || exit 1
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD node -e "fetch('http://127.0.0.1:8787/healthz').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+ENTRYPOINT ["dumb-init", "--"]
+CMD ["/usr/local/bin/start.sh"]

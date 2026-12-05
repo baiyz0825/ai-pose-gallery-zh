@@ -1,8 +1,10 @@
 # AI 角色参考与合成工作台 · 中文版（3合1）
 
-> **姿势库（1,439 张素体白模 + 1,439 张深度图 Depth） + 服装库（3,224 套：ギア写实 1,407 + Shisei 中国历代 57 套/227 视角 + ギア动漫 1,320 + CharaDB 二次元 440） + 人像库（1,499 位） = 6,162 条全中文参考数据 / 12,022 张本地高清图，另有 1,760 张来源站点参考图**，集成 **5 大 AI 图像协议直连工作台** 与 **原生 ComfyUI 自定义节点插件（`custom_nodes`）**。
+> **姿势库（1,439 张素体白模 + 1,439 张深度图 Depth） + 服装库（3,224 套：ギア写实 1,407 + Shisei 中国历代 57 套/227 视角 + ギア动漫 1,320 + CharaDB 二次元 440） + 人像库（1,499 位） = 6,162 条全中文参考数据 / 12,022 张本地高清图，另有 1,760 张来源站点参考图**。项目同时提供图库前端、持久化 business API、六类 AI 生成适配器、Qwen Image Edit 2509 工作流和 ComfyUI 原生自定义节点。
 
 ![画廊总览预览](docs/preview.jpg)
+
+_图库、Outfit 和业务渲染界面截图见 [部署与截图说明](docs/deployment-fnos.md)。截图用于说明交互布局，部署后仍需按文档执行浏览器级验收。_
 
 ![AI 角色合成台预览](docs/studio.jpg)
 
@@ -32,15 +34,18 @@
 
 ## 这是什么
 
-原站是ギア（@giaaibusi）发布的三大 AI 绘画参考图库（姿势、服装、人像），元数据全部为日文，且分散在三个独立站点。本仓库（v2.0）完成了**三站合一、全量中文化、AI 角色合成工作台与 ComfyUI 原生插件升级**：
+原站是ギア（@giaaibusi）发布的三大 AI 绘画参考图库（姿势、服装、人像），元数据全部为日文，且分散在三个独立站点。本仓库（v2.0）完成了**三站合一、全量中文化、AI 角色合成工作台、持久化业务服务与 ComfyUI 原生插件升级**：
 
 1. **三库四站全量本地镜像（11,568 张图）** —— 完整收录姿势库（素体白模 2,878 张 + 深度图 Depth 2,878 张 WebP）、服装库（2,814 张 WebP）、人像库（2,998 张，全尺寸 `1600×2000` 高清 WebP）的全部缩略图与高清原图，支持纯离线浏览与静态托管。
 2. **原有图库全中文元数据** —— 动作体系、姿势分类、服装款式、穿搭标签、人像分区、发长与 51 种细分发型全部译为地道中文，自动组装的生图提示词纯净无日文干扰。
 3. **三合一 AI 角色合成工作台（Web Studio）** —— 基于 **React 19 + Tailwind CSS 4 + TypeScript 7 + shadcn/ui + TanStack Router** 构建的响应式多页面应用（兼容 PC / 平板 / 手机）：
    - 从三大图库任意挑选 **人像 + 服装 + 姿势（支持素体白模 / 深度图一键切换）** 组合配方，或一键随机捏人；
    - 支持拖拽、剪贴板粘贴（`Cmd+V` / `Ctrl+V`）或 URL 添加多张自定义附加参考图；
-   - 内置 **5 大 AI 图像协议直连**（Google Gemini、OpenAI GPT Image、阿里云百炼 Qwen、字节火山方舟 Doubao、**本地 ComfyUI**），生成记录通过 **IndexedDB** 本地持久化保存。
-4. **原生 ComfyUI 自定义节点插件（`custom_nodes`）** —— 本仓库同时是一个即插即用的 ComfyUI 插件！直接 `git clone` 到 `ComfyUI/custom_nodes/` 即可在 ComfyUI 画布内使用 **姿势 / 服装 / 人像 / 三合一角色配方** 4 个自定义节点（姿势与配方节点内置 `use_depth` 深度图切换，可直接接入 ControlNet Depth）与内置的 **6,162 条中文可视化弹窗选图器**。
+   - 支持持久化业务 Outfit/wardrobe、版本、推荐、render task/result provenance 和 preview satisfaction 记录；
+   - 支持 CPU-only 的 BGE Small 中文语义重排，结合 SQLite FTS5/BM25 为服装与 Outfit 提供全局搜索。
+4. **六类 AI 生成适配器与独立 ComfyUI 后端** —— 支持 Gemini、OpenAI GPT Image、阿里云 Qwen、火山方舟 Doubao、PixAI 和 ComfyUI。业务模式调用 `/api/render`，直接模式用于显式的浏览器端流程；ComfyUI 不会由应用自动启动或安装。
+5. **原生 ComfyUI 自定义节点插件（`custom_nodes`）** —— 直接安装到 `ComfyUI/custom_nodes/` 后，可在画布中使用姿势、服装、人像和三合一角色配方节点，并切换深度图。
+6. **Docker 单镜像部署** —— 一个应用镜像同时包含静态 UI、Nginx 代理和 business Node 服务；ComfyUI 仍作为独立 GPU 容器接入同一网络。部署、数据目录和截图说明见 [FNOS/Docker 部署](docs/deployment-fnos.md)。
 
 ---
 
@@ -56,12 +61,14 @@
 - **3+N 参考图组合**：3 个核心槽位（人像 / 服装 / 姿势，姿势槽位内置 `[ 白模 | 深度 ]` 实时切换）+ 任意张自定义附加参考图（点击上传、拖拽文件、剪贴板粘贴、填写图片 URL）。
 - **参考拼图预览与导出**：弹窗查看三合一高清参考拼图（`1800×1200` Canvas 实时合成），支持一键下载拼图 PNG。
 - **12 种画风预设 & 纯中文结构化提示词**：内置「无预设（跟随参考图）」、写实人像写真、日韩杂志画报、复古胶片写真、2.5D 游戏原画立绘、日系二次元插画、新海诚感动画电影、日式黑白漫画网点、3D 次世代角色渲染、3D 潮玩手办质感、赛博朋克霓虹、角色设定集立绘（纯白底）共 12 种画风，根据已选素材自动组装提示词。
-- **5 大 AI 图像协议与高级参数**：
+- **6 类 AI 图像协议与高级参数**：
   - **Google Gemini**：`gemini-3.1-flash-image-preview`、`gemini-3-pro-image-preview`、`gemini-2.5-flash-image`（支持宽高比 `aspectRatio`、分辨率 `1K/2K/4K`）
   - **OpenAI GPT Image**：`gpt-image-2.5`、`gpt-image-2`、`gpt-image-1.5`、`gpt-image-1`（支持 `/v1/images/edits` JSON URL 直传 / Multipart 上传、尺寸、质量、背景透明度）
   - **阿里云百炼 Qwen**：`qwen-image-3.0-pro`、`qwen-image-2.1-pro`、`qwen-image-2.0-pro`、`qwen-image-edit-plus`（支持 `multimodal-generation` 多图参考输入、智能改写 `prompt_extend`、水印开关）
   - **字节火山方舟 Doubao**：`doubao-seedream-5-0`、`doubao-seedream-4-5-251128`、`doubao-seedream-4-0-250828`、`doubao-seededit-3-0-i2i-250628`（支持多图融合 `image: [...]`、2K/4K 分辨率）
-  - **独立 ComfyUI 工作流引擎**：用户手动配置远程或本地 ComfyUI 地址后，支持上传三合一拼图及单张参考图、提交 `/prompt` 队列并轮询取回成品图；支持导入/导出通用 `.api.json` 工作流模板。业务服务不会自动启动 ComfyUI 或安装模型、节点、工作流。
+  - **PixAI**：通过用户配置的 PixAI API 调用云端生成。
+  - **独立 ComfyUI 工作流引擎**：用户配置远程或同网络 ComfyUI 地址后，支持上传三合一拼图及单张参考图、提交 `/prompt` 队列并轮询取回成品图；支持导入/导出通用 `.api.json` 工作流模板。业务服务不会自动启动 ComfyUI 或安装模型、节点、工作流。
+  - **业务渲染模式**：默认由 business API 记录 recipe、task、result 和 provenance，并把用户资产保存到应用 `/data`；未配置 ComfyUI 时返回 `503 CONFIGURATION_REQUIRED`。
 - **跨页面后台生图 & IndexedDB 历史记录**：切换页面不会中断正在进行的生图请求；生成结果自动存入浏览器 IndexedDB（避免 `localStorage` 容量限制），支持复用提示词与原图下载。
 
 > 本地 ComfyUI 三图合成（Qwen Image Edit 2509）的模型清单、工作流说明和本地运行方法见 [docs/comfyui-local.md](docs/comfyui-local.md)。
@@ -118,9 +125,18 @@ git clone --depth 1 https://github.com/anhao/ai-pose-gallery-zh.git
 
 ### 模式 B：从 Web 合成台连接用户配置的 ComfyUI API
 
-ComfyUI 是独立计算节点，需要用户先自行运行并准备模型、节点和工作流。打开本工作台 **「接口配置」** 页面，切换到 **「独立 ComfyUI」**，填写用户提供的远程地址；本地运行时也可填写已配置的 `/comfy` 同源代理。未填写地址时页面显示未配置，业务渲染接口返回 `503 CONFIGURATION_REQUIRED`。
+ComfyUI 是独立计算节点，需要用户先自行运行并准备模型、节点和工作流。打开本工作台 **「接口配置」** 页面，切换到 **「独立 ComfyUI」**，填写用户提供的远程地址；Docker Compose 中推荐把应用和 ComfyUI 接入同一网络，并设置：
+
+```env
+COMFYUI_URL=http://comfyui:8188
+VITE_COMFYUI_BASE_URL=/comfy
+```
+
+`VITE_COMFYUI_BASE_URL` 是构建期值，`COMFYUI_URL` 是应用容器的运行期值。浏览器访问应用的同源 `/comfy`，Nginx 再转发到 ComfyUI。未填写地址时页面显示未配置，业务渲染接口返回 `503 CONFIGURATION_REQUIRED`。
 
 直连地址按 ComfyUI 部署方式配置 CORS。可直接导入您在 ComfyUI 中通过 `工作流 -> 导出 (API)` 保存的 `.json` 文件（支持 `{{prompt}}`、`{{seed}}`、`{{width}}`、`{{height}}`、`{{composite_image}}`、`{{portrait_image}}`、`{{costume_image}}`、`{{pose_image}}` 占位符，或由系统自动匹配 `CLIPTextEncode` / `KSampler` / `LoadImage` 节点）。
+
+完整的单镜像 Docker/FNOS 配置和持久化目录说明见 [docs/deployment-fnos.md](docs/deployment-fnos.md)。
 
 ---
 
@@ -138,15 +154,15 @@ ComfyUI 是独立计算节点，需要用户先自行运行并准备模型、节
 ├── comfyui_plugin/         # ComfyUI 原生插件模块
 │   ├── nodes.py            # 姿势 / 服装 / 人像 / 三合一角色配方 4 个 ComfyUI 节点实现
 │   ├── routes.py           # ComfyUI PromptServer 本地目录与图片静态服务路由
-│   └── web/                # ComfyUI 画布节点缩略图预览与 4,785 张可视化弹窗选图器 (extension.js / style.css)
+│   └── web/                # ComfyUI 画布节点缩略图预览与 6,162 条可视化弹窗选图器 (extension.js / style.css)
 ├── src/
 │   ├── components/         # 通用组件、AppLayout 响应式导航、GalleryLightbox 灯箱、RecipeDock
 │   ├── routes/             # 页面路由：概览(index)、姿势(poses)、服装(costumes)、人像(portraits)、合成台(studio)、配置(settings)、指南(guide)
 │   ├── i18n/               # 界面多语言（中文默认，附加 en / th；locales/ 为界面文案）
-│   ├── services/           # 5 大 AI 图像协议客户端 (aiGenerator.ts) 与 Canvas 拼图合成 (canvasComposer.ts)
+│   ├── services/           # 6 类 AI 图像协议客户端 (aiGenerator.ts) 与 Canvas 拼图合成 (canvasComposer.ts)
 │   ├── store/              # 全局配方、生图状态与 IndexedDB 历史管理 (studioStore.tsx)
 │   ├── lib/                # 数据加载器 (dataLoader.ts) 与 IndexedDB 工具 (idbStorage.ts)
-│   └── types/              # 三库数据结构与 5 大 AI 协议类型定义 (gallery.ts)
+│   └── types/              # 三库数据结构与 6 类 AI 协议类型定义 (gallery.ts)
 ├── functions/api/proxy.ts  # Cloudflare Pages Functions / Workers 同源 CORS 代理 (/api/proxy)
 ├── worker.ts               # Cloudflare Workers 入口（静态资源 ASSETS + /api/proxy 路由）
 ├── wrangler.jsonc          # Cloudflare Workers 配置文件
@@ -171,6 +187,33 @@ ComfyUI 是独立计算节点，需要用户先自行运行并准备模型、节
 
 ---
 
+## Docker 与 GHCR 部署
+
+当前发布采用一个应用镜像：
+
+```text
+ghcr.io/baiyz0825/ai-pose-gallery-zh:latest
+```
+
+镜像内包含 React 静态文件、Nginx、business Node API 和随版本发布的只读 `/app/catalog`。运行时 `/data` 保存 SQLite 与用户资产。ComfyUI 仍由用户单独管理，应用不会自动启动 ComfyUI、安装模型、安装 custom nodes 或下载 workflow。
+
+```bash
+cp .env.example .env
+# Docker Compose 中默认使用同网络服务名：
+# COMFYUI_URL=http://comfyui:8188
+# VITE_COMFYUI_BASE_URL=/comfy
+mkdir -p ai-pose-gallery/data
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+根目录 `docker-compose.yml` 面向已有 `comfyui_default` 网络的部署；本地 ComfyUI 位于宿主机时可参考 `docker-compose.local.yml`。FNOS 的完整步骤、健康检查、截图说明和 `/vol2/1000/DockerData/comfyui` 数据映射见 [docs/deployment-fnos.md](docs/deployment-fnos.md)。
+
+`/api/catalog/*` 是业务镜像提供的只读 release catalog 接口；图库页面使用 ComfyUI 自定义节点提供的 `/comfy/pose_character_atlas/*` 资源。两者都需要文档中所述的对应服务，不能把业务 catalog 当作 ComfyUI 图片目录。
+
+---
+
 ## 本地开发与构建
 
 需要 **Node.js 20+** 与 **pnpm**：
@@ -185,6 +228,18 @@ pnpm dev
 # 3. 类型检查 + 生产构建 + 代码规范检查
 pnpm build && pnpm lint
 ```
+
+### ComfyUI workflow 检查与导入
+
+`scripts/check_comfyui_workflow.py` 是无依赖、只读的 API workflow 检查器；它验证节点结构、三张 `LoadImage` 输入、Qwen 编码器、采样器、模型文件名和保存节点，但不会调用 ComfyUI、上传文件、安装节点或下载模型。`scripts/import_comfyui_workflow.py` 只会在显式指定源文件和目标文件后，校验并原子复制 JSON；`scripts/test_comfyui_workflow.py` 提供本地回归测试。
+
+```bash
+python3 scripts/check_comfyui_workflow.py src/workflows/qwen_image_edit_2509_3img.api.json
+python3 scripts/check_comfyui_workflow.py src/workflows/qwen_image_edit_2509_3img_gguf.api.json
+python3 -I scripts/test_comfyui_workflow.py
+```
+
+工具不会自动安装 external nodes、模型或 workflow。Qwen workflow 仍需由用户在已准备好的 ComfyUI 中逐项确认。
 
 ### 数据与图片维护脚本（Python 3）
 
@@ -280,7 +335,7 @@ for d in ~/ai-pose-gallery-zh/skills/*-reference*; do ln -s "$d" ~/.claude/skill
 1. **合法合规与学习用途声明（严禁违法）**
    - 本项目（含前端工作台、ComfyUI 插件、工作流模板及 Agent 技能）**仅供个人学习、人体结构研究、绘画动作参考与技术交流使用**。
    - **严禁将本项目用于任何违法违规用途**，包括但不限于生成制作传播淫秽色情物品、暴力恐怖内容、虚假违法信息，或未经他人明确授权使用真实人物照片进行换脸/深伪合成（Deepfake）等侵犯他人肖像权、隐私权与名誉权的行为。
-   - 本工作台为纯前端/本地工具，所有 AI 生图请求均由使用者自行配置的云端 API 或使用者本机 ComfyUI 环境执行，平台不收集、不存储任何用户上传的图片或生成结果。**使用者对其上传素材及生成内容承担全部法律责任，本仓库作者及贡献者不对使用者的任何不当或违法行为承担责任。**
+   - 本工作台支持纯前端直接模式，也支持 Docker business 模式。Docker 模式会在用户自行管理的 `/data` 卷中保存业务数据库、上传引用和生成结果；ComfyUI 仍由使用者自行配置。部署者应按实际数据保留策略保护该目录。**使用者对其上传素材及生成内容承担全部法律责任，本仓库作者及贡献者不对使用者的任何不当或违法行为承担责任。**
 2. **NSFW（18+）敏感内容声明**
    - 图库中包含部分成人向 3D 素体姿势（全身单人・性感系、双人缠绵）及性感/内衣穿搭参考，旨在服务插画师与创作者的人体动态与光影练习。
    - 站点与插件默认开启 **「安全模式 (SFW)」** 屏蔽上述分类；**未满 18 周岁的未成年人严禁关闭安全模式或访问相关内容**。

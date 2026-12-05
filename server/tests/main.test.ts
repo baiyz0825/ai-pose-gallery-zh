@@ -13,16 +13,14 @@ test('runtime config leaves ComfyUI explicitly unconfigured by default', () => {
   });
 });
 
-test('compose leaves ComfyUI endpoint for the user to configure and does not define a service', async () => {
+test('compose runs one app service against the existing ComfyUI network', async () => {
   const compose = await readFile(path.resolve(process.cwd(), '../docker-compose.yml'), 'utf8');
-  assert.match(compose, /COMFYUI_URL:\s*\$\{COMFYUI_URL:-\}/g);
-  assert.doesNotMatch(compose, /host\.docker\.internal:host-gateway/);
-  assert.doesNotMatch(compose, /^\s+comfyui:/m);
-});
-
-test('compose keeps the business proxy network IPv4-only', async () => {
-  const compose = await readFile(path.resolve(process.cwd(), '../docker-compose.yml'), 'utf8');
-  assert.match(compose, /networks:\s*\n\s+default:\s*\n\s+enable_ipv6:\s+false/m);
+  assert.match(compose, /services:\s*\n\s+pose-gallery:/);
+  assert.match(compose, /COMFYUI_URL:\s*\$\{COMFYUI_URL:-http:\/\/comfyui:8188\}/);
+  assert.match(compose, /container_name:\s*pose-gallery/);
+  assert.match(compose, /- \.\/ai-pose-gallery\/data:\/data/);
+  assert.match(compose, /external:\s+true/);
+  assert.doesNotMatch(compose.split('\nnetworks:', 1)[0], /^\s+comfyui:/m);
 });
 
 test('runtime config reads business environment values', () => {

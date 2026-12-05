@@ -1,0 +1,31 @@
+# Local example for an independently running ComfyUI on the host.
+# Override COMFYUI_URL when ComfyUI is reachable at another address.
+services:
+  pose-gallery:
+    image: ghcr.io/baiyz0825/ai-pose-gallery-zh:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_COMFYUI_BASE_URL: /comfy
+    container_name: pose-gallery
+    ports:
+      - "${PORT:-8080}:80"
+    volumes:
+      - business-data:/data
+    environment:
+      COMFYUI_URL: ${COMFYUI_URL:-http://host.docker.internal:8188}
+      COMFYUI_API_KEY: ${COMFYUI_API_KEY:-}
+      BUSINESS_API_URL: http://127.0.0.1:8787
+      BUSINESS_CATALOG_ROOT: /app/catalog
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    networks:
+      - local
+
+networks:
+  local:
+    name: pose-gallery-local
+
+volumes:
+  business-data:

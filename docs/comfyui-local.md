@@ -6,12 +6,12 @@
 
 | 用途 | 文件 | 目录 | 大小 |
 | --- | --- | --- | --- |
-| 扩散模型 | `qwen_image_edit_2509_fp8_e4m3fn.safetensors` | `models/diffusion_models` 或 `models/unet` | 20.4 GB |
-| 文本/视觉编码器 | `qwen_2.5_vl_7b_fp8_scaled.safetensors` | `models/text_encoders` | 9.4 GB |
-| VAE | `qwen_image_vae.safetensors` | `models/vae` | 254 MB |
-| 4 步加速 LoRA（2509 专用） | `Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors` | `models/loras` | 850 MB |
+| 扩散模型 | `Qwen-Image-Edit-2509-Q4_K_M.gguf` | `models/unet` 或 `models/diffusion_models` | 以模型发布页为准 |
+| 文本/视觉编码器 | `Qwen2.5-VL-7B-Instruct-Q4_K_S.gguf` | `models/clip` 或 `models/text_encoders` | 以模型发布页为准 |
+| VAE | `qwen_image_vae.safetensors` | `models/vae` | 约 254 MB |
+| 4 步加速 LoRA（2509 专用） | `Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors` | `models/loras` | 以模型发布页为准 |
 
-不需要任何自定义节点，ComfyUI 0.3.60 以上的内置节点即可（实测 0.43.0）。
+GGUF workflow 使用 `UnetLoaderGGUF` 和 `CLIPLoaderGGUF`，因此需要已安装并启用提供这些节点的 ComfyUI-GGUF custom node。业务镜像不会安装它；请在授权的 ComfyUI 容器中自行准备，并通过 workflow checker 检查节点与文件名。
 
 ## 工作流
 
@@ -30,7 +30,9 @@
 
 ComfyUI 是独立计算节点。业务服务不会自动启动 ComfyUI，也不会下载或安装模型、节点或工作流。请先由用户自行运行已准备好的 ComfyUI，再在设置页填写同一个服务地址。
 
-远程部署时，使用用户自己的 `COMFYUI_URL`；仓库不提供默认远程域名。Docker Compose 中未设置该变量时，business 与 UI 都保持未配置，渲染接口返回 `503 CONFIGURATION_REQUIRED`。
+远程部署时，使用用户自己的 `COMFYUI_URL`。在 FNOS 的现有 Compose 中，应用和 ComfyUI 共享 `comfyui_default` 网络时配置为 `COMFYUI_URL=http://comfyui:8188`；仓库不需要把 ComfyUI 合并进应用镜像。Docker Compose 中未设置该变量时，渲染接口返回 `503 CONFIGURATION_REQUIRED`。
+
+Docker 单镜像应用、GHCR 标签、`/data` 持久化和 FNOS 部署步骤见 [docs/deployment-fnos.md](deployment-fnos.md)。
 
 本地 ComfyUI 也可以使用同一配置地址连接。例如本地开发时显式配置可选同源代理：
 
