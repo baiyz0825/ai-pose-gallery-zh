@@ -22,6 +22,10 @@ verify_failed.txt
 node_modules/
 .wrangler/
 .tanstack/
+.env
+.env.*
+!.env.example
+.claude/
 
 # 构建产物与原始 PNG 备份（不上传 Git）
 dist/

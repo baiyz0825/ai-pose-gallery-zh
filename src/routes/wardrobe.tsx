@@ -61,7 +61,14 @@ export function filterWardrobeItems(items: WardrobeItem[], filters: WardrobeFilt
     if (filters.category !== 'all' && version.category !== filters.category) return false
     if (!query) return true
 
-    const searchable = [item.id, item.slug, version.name, version.category, ...version.tags].join(' ').toLowerCase()
+    const searchable = [
+      item.id,
+      item.slug,
+      version.name,
+      version.category,
+      ...version.tags,
+      typeof version.attributes === 'string' ? version.attributes : JSON.stringify(version.attributes ?? ''),
+    ].join(' ').toLowerCase()
     return searchable.includes(query)
   })
 }

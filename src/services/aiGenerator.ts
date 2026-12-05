@@ -194,20 +194,24 @@ export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic'
     costumeIdx = idx
     clauses.push(
       recipe.costume.source === 'upload'
-        ? `• 服装：让人物穿上图${idx}中展示的整套服装和配饰，每件单品的颜色、款式、面料与配饰都以图${idx}为准。`
-        : `• 服装：让人物穿上图${idx}中展示的整套服装和配饰（参考名称：${recipe.costume.服装名称}），每件单品的颜色、款式、面料与配饰都以图${idx}为准，名称仅作辅助说明。`
+        ? `• 服装：让人物穿上图${idx}中展示的整套服装和配饰，每件单品的颜色、款式、面料与配饰都以图${idx}为准；图${idx}服装的颜色与层次锁定，尤其锁定主色、辅色、腰带或腰封颜色，以及内外层穿着顺序和结构关系，不得改色、丢层、增删或重排。`
+        : `• 服装：让人物穿上图${idx}中展示的整套服装和配饰（参考名称：${recipe.costume.服装名称}），每件单品的颜色、款式、面料与配饰都以图${idx}为准，名称仅作辅助说明；图${idx}服装的颜色与层次锁定，尤其锁定主色、辅色、腰带或腰封颜色，以及内外层穿着顺序和结构关系，不得改色、丢层、增删或重排。`
     )
     idx++
   }
   if (recipe.pose) {
+    const poseIdx = idx
     const wear = costumeIdx ? `，穿着图${costumeIdx}的服装` : ''
     const body = isPhoto
       ? `最终画面中的人物是真人，皮肤真实自然${wear}`
       : `人物的肤色与质感按风格要求呈现${wear}`
     clauses.push(
       recipe.pose.source === 'upload'
-        ? `• 姿势：按照图${idx}中的人物动作和镜头角度摆姿势；仅参考姿势与构图，不复制图${idx}人物的外观与服装，${body}。`
-        : `• 姿势：按照图${idx}中人体模型的动作和镜头角度摆姿势（${recipe.pose.姿势名称}，${recipe.pose.角度}）；图${idx}只是动作示意，${body}。`
+        ? `• 姿势：图${poseIdx}仅作为姿势与构图参考，按照图${poseIdx}中的人物动作和镜头角度摆姿势；不复制图${poseIdx}人物的外观与服装，${body}。`
+        : `• 姿势：图${poseIdx}仅作为姿势与构图参考，按照图${poseIdx}中人体模型的动作和镜头角度摆姿势（${recipe.pose.姿势名称}，${recipe.pose.角度}）；不采用图${poseIdx}的外观、服装或材质，${body}。`
+    )
+    clauses.push(
+      `• 完整人物结构：生成头部、颈部、肩膀、躯干、骨盆、双臂、双手、双腿和双脚均连贯可见的完整人物，不生成无头、缺失躯干、断裂肢体或不合理的人体连接；严格保留图${poseIdx}中的左右非对称动作、重心、遮挡和关节方向，左/右手臂与左/右腿分别对应参考，不镜像、翻转、交换左右或自动对称化动作。`
     )
     idx++
   }

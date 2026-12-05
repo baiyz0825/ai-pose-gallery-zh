@@ -8,12 +8,14 @@ import { assetSummary, WardrobeService, WardrobeServiceError } from '../wardrobe
 import { ComfyClient } from '../render/comfyClient.js';
 import { RenderService, RenderServiceError } from '../render/renderService.js';
 import { OutfitService, OutfitServiceError } from '../outfit/outfitService.js';
+import { CatalogRepository, CatalogStoreError } from '../catalog/catalogStore.js';
 
 const MAX_JSON_BYTES = 1024 * 1024;
 
 type BusinessServerOptions = {
   database: SqliteDatabase;
   contentStore: ContentAddressedStore;
+  catalog?: CatalogRepository;
   comfyClient?: ComfyClient;
 };
 
@@ -23,7 +25,7 @@ type HttpError = {
   message: string;
 };
 
-export function createBusinessServer({ database, contentStore, comfyClient }: BusinessServerOptions): Server {
+export function createBusinessServer({ database, contentStore, catalog, comfyClient }: BusinessServerOptions): Server {
   const assets = new AssetsRepository(database);
   const builtins = new BuiltinRecordsRepository(database);
   const wardrobe = new WardrobeService(database);
@@ -32,7 +34,7 @@ export function createBusinessServer({ database, contentStore, comfyClient }: Bu
 
   return createServer(async (request, response) => {
     try {
-      await route(request, response, assets, builtins, wardrobe, outfits, contentStore, render);
+      await route(request, response, assets, builtins, wardrobe, outfits, contentStore, catalog, render);
     } catch (error) {
       const mapped = mapError(error);
       sendJson(response, mapped.status, { error: { code: mapped.code, message: mapped.message } });
@@ -48,6 +50,7 @@ async function route(
   wardrobe: WardrobeService,
   outfits: OutfitService,
   contentStore: ContentAddressedStore,
+  catalog: CatalogRepository | undefined,
   render: RenderService | undefined,
 ): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://localhost');
@@ -61,6 +64,25 @@ async function route(
 
   if (method === 'GET' && path === '/api/assets') {
     sendJson(response, 200, { data: assets.list().map((asset) => assetSummary(asset)) });
+    return;
+  }
+
+  if (method === 'GET' && path === '/api/catalog/manifest') {
+    if (!catalog) throw httpError(503, 'CATALOG_UNAVAILABLE', 'Catalog is not configured');
+    sendJson(response, 200, { data: await catalog.manifest() });
+    return;
+  }
+
+  const catalogFileMatch = /^\/api\/catalog\/(.+)$/.exec(path);
+  if (method === 'GET' && catalogFileMatch) {
+    if (!catalog) throw httpError(503, 'CATALOG_UNAVAILABLE', 'Catalog is not configured');
+    const relativePath = decodePathPart(catalogFileMatch[1]);
+    const bytes = await catalog.read(relativePath);
+    response.writeHead(200, {
+      'Content-Type': relativePath.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/octet-stream',
+      'Content-Length': bytes.byteLength,
+    });
+    response.end(bytes);
     return;
   }
 
@@ -230,7 +252,7 @@ function validateTaskBody(value: unknown): asserts value is Record<string, unkno
   if (!isRecord(value)) throw httpError(422, 'INVALID_TASK_BODY', 'Task body must be an object');
   if (Object.hasOwn(value, 'workflow')) throw httpError(422, 'RENDER_UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted');
   if (Object.hasOwn(value, 'inputs')) throw httpError(422, 'RENDER_UNSUPPORTED_INPUT', 'Task inputs must use persisted business references');
-  const allowed = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId', 'prompt', 'seed', 'idempotencyKey']);
+  const allowed = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId', 'poseVariant', 'prompt', 'seed', 'idempotencyKey']);
   for (const field of Object.keys(value)) if (!allowed.has(field)) throw httpError(422, 'INVALID_TASK_BODY', `Unsupported render task input: ${field}`);
   if (typeof value.recipeId !== 'string' || value.recipeId.trim() === '') throw httpError(422, 'INVALID_TASK_BODY', 'recipeId is required');
   if (!Number.isInteger(value.recipeVersion) || (value.recipeVersion as number) <= 0) throw httpError(422, 'INVALID_TASK_BODY', 'recipeVersion must be a positive integer');
@@ -245,6 +267,7 @@ function validateTaskBody(value: unknown): asserts value is Record<string, unkno
   }
   if (value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 32_000)) throw httpError(422, 'INVALID_TASK_BODY', 'prompt must be a string of at most 32000 characters');
   if (value.seed !== undefined && (!Number.isSafeInteger(value.seed) || (value.seed as number) < 0)) throw httpError(422, 'INVALID_TASK_BODY', 'seed must be a non-negative safe integer');
+  if (value.poseVariant !== undefined && value.poseVariant !== 'original' && value.poseVariant !== 'depth') throw httpError(422, 'INVALID_TASK_BODY', 'poseVariant must be original or depth');
   if (value.idempotencyKey !== undefined && typeof value.idempotencyKey !== 'string') throw httpError(422, 'INVALID_TASK_BODY', 'idempotencyKey must be a string');
 }
 
@@ -305,6 +328,15 @@ function mapError(error: unknown): HttpError {
       case 'WARDROBE_ARCHIVED': return httpError(422, 'OUTFIT_WARDROBE_ARCHIVED', error.message);
       case 'OUTFIT_CONFLICT': return httpError(409, 'OUTFIT_CONFLICT', error.message);
       case 'VALIDATION_ERROR': return httpError(422, 'OUTFIT_VALIDATION_ERROR', error.message);
+    }
+  }
+  if (error instanceof CatalogStoreError) {
+    switch (error.code) {
+      case 'INVALID_PATH':
+      case 'PATH_ESCAPE': return httpError(400, 'INVALID_PATH', error.message);
+      case 'NOT_FOUND': return httpError(404, 'CATALOG_NOT_FOUND', error.message);
+      case 'INVALID_MANIFEST':
+      case 'STORAGE_IO_ERROR': return httpError(503, 'CATALOG_UNAVAILABLE', error.message);
     }
   }
   if (error instanceof RenderServiceError) {

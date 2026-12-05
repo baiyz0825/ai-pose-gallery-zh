@@ -110,6 +110,27 @@ test('business task uploads portrait, wardrobe, pose in order, rewrites only per
   } finally { await f.close(); }
 });
 
+test('business depth rendering rejects a graph without a dedicated depth LoadImage', async () => {
+  const f = await fixture();
+  try {
+    const recipe = f.service.createRecipe({
+      name: 'qwen-2509-no-depth',
+      version: 1,
+      recipe: {
+        '10': { class_type: 'LoadImage', inputs: { image: 'portrait.png' } },
+        '20': { class_type: 'LoadImage', inputs: { image: 'wardrobe.png' } },
+        '30': { class_type: 'LoadImage', inputs: { image: 'pose.png' } },
+      },
+      inputs: [],
+    });
+    await assert.rejects(
+      () => f.service.createTask({ recipeId: recipe.id, recipeVersion: 1, assetId: f.portrait.id, wardrobeItemVersionId: f.wardrobe.version.id, poseAssetId: f.pose.id, poseVariant: 'depth' }, 'incompatible-depth-key'),
+      /POSE_VARIANT_INCOMPATIBLE|dedicated pose_depth/,
+    );
+    assert.equal(f.comfy.uploads.length, 0);
+  } finally { await f.close(); }
+});
+
 test('browser workflow injection is rejected and idempotent retry does not upload or submit again', async () => {
   const f = await fixture();
   try {

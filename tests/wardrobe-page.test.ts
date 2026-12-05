@@ -45,6 +45,10 @@ test('filters active wardrobe items by search and category', () => {
     filterWardrobeItems(items, { query: '', category: 'shoes', status: 'active' }).map((entry) => entry.id),
     ['shoes'],
   )
+  assert.deepEqual(
+    filterWardrobeItems([item({ currentVersion: { ...item({}).currentVersion, attributes: { colors: ['深蓝'], material: '亚麻' } } })], { query: '深蓝', category: 'all', status: 'active' }).map((entry) => entry.id),
+    ['item-1'],
+  )
 })
 
 test('shows archived items only when archived status is selected', () => {

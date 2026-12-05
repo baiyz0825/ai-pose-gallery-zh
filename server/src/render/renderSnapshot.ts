@@ -14,6 +14,7 @@ export type RenderSnapshotRequest = {
   wardrobeItemVersionId?: string;
   outfitVersionId?: string;
   poseAssetId?: string;
+  poseVariant?: 'original' | 'depth';
   prompt?: string;
   seed?: number;
 };
@@ -69,6 +70,7 @@ export type BusinessRenderSnapshot = RenderSnapshot & {
   portrait: AssetSnapshot;
   wardrobeAsset: AssetSnapshot;
   pose: AssetSnapshot;
+  poseVariant: 'original' | 'depth';
 };
 
 export class RenderSnapshotError extends Error {
@@ -89,7 +91,8 @@ export class RenderSnapshotError extends Error {
       | 'WARDROBE_ASSET_NOT_FOUND'
       | 'OUTFIT_VERSION_NOT_FOUND'
       | 'OUTFIT_MEMBER_INVALID'
-      | 'OUTFIT_MEMBER_ARCHIVED',
+      | 'OUTFIT_MEMBER_ARCHIVED'
+      | 'PREPROCESS_NOT_READY',
     message: string,
   ) {
     super(message);
@@ -129,6 +132,7 @@ const INPUT_FIELDS = new Set([
   'wardrobeItemVersionId',
   'outfitVersionId',
   'poseAssetId',
+  'poseVariant',
   'prompt',
   'seed',
 ]);
@@ -237,14 +241,28 @@ export class RenderSnapshotResolver {
     const hasOutfit = input.outfitVersionId !== undefined;
     if (hasWardrobe === hasOutfit) throw new RenderSnapshotError('WARDROBE_REFERENCE_REQUIRED', 'Exactly one wardrobeItemVersionId or outfitVersionId is required');
     const snapshot = this.resolve(input);
-    const wardrobe = snapshot.wardrobe ?? snapshot.outfit?.members[0]?.wardrobe;
-    if (!wardrobe) throw new RenderSnapshotError('OUTFIT_MEMBER_INVALID', 'The persisted outfit has no wardrobe member');
+    let wardrobeAsset: AssetSnapshot | undefined = snapshot.wardrobe?.asset;
+    if (!wardrobeAsset && snapshot.outfit) {
+      if (snapshot.outfit.members.length === 0) {
+        throw new RenderSnapshotError('OUTFIT_MEMBER_INVALID', 'The persisted outfit has no wardrobe member');
+      }
+      if (snapshot.outfit.members.length === 1) {
+        wardrobeAsset = snapshot.outfit.members[0]?.wardrobe.asset;
+      } else {
+        throw new RenderSnapshotError(
+          'PREPROCESS_NOT_READY',
+          'A multi-member outfit requires a canonical outfit reference before rendering',
+        );
+      }
+    }
+    if (!wardrobeAsset) throw new RenderSnapshotError('OUTFIT_MEMBER_INVALID', 'The persisted outfit has no wardrobe member');
     if (!snapshot.asset || !snapshot.pose) throw new RenderSnapshotError('INVALID_INPUT', 'Business asset references could not be resolved');
     return freezeDeep(cloneJson({
       ...snapshot,
       portrait: snapshot.asset,
-      wardrobeAsset: wardrobe.asset,
+      wardrobeAsset,
       pose: snapshot.pose,
+      poseVariant: input.poseVariant ?? 'original',
     }));
   }
 
@@ -270,6 +288,9 @@ export class RenderSnapshotResolver {
     }
     if (input.seed !== undefined && (!Number.isSafeInteger(input.seed) || input.seed < 0)) {
       throw new RenderSnapshotError('INVALID_INPUT', 'seed must be a non-negative safe integer');
+    }
+    if (input.poseVariant !== undefined && input.poseVariant !== 'original' && input.poseVariant !== 'depth') {
+      throw new RenderSnapshotError('INVALID_INPUT', 'poseVariant must be original or depth');
     }
   }
 

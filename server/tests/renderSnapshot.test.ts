@@ -133,6 +133,45 @@ test('resolves an outfit version and freezes its member versions', () => {
   }
 });
 
+test('rejects a multi-member outfit without a canonical reference instead of selecting its first member', () => {
+  const f = fixture();
+  try {
+    const first = createWardrobeFixture(f);
+    const second = f.wardrobe.createItemWithVersion('blue-skirt', f.asset.id, {
+      name: 'Blue skirt',
+      category: 'lower',
+      status: 'confirmed',
+      tags: ['blue'],
+      attributes: { warmth: 1 },
+      assetId: f.asset.id,
+    });
+    f.database.prepare('INSERT INTO outfits (id, name) VALUES (?, ?)').run('outfit-multi', 'Blue look');
+    f.database.prepare('INSERT INTO outfit_versions (id, outfit_id, version, snapshot_json) VALUES (?, ?, ?, ?)').run(
+      'outfit-version-multi',
+      'outfit-multi',
+      1,
+      JSON.stringify({ name: 'Blue look', members: [{ slot: 'outerwear', wardrobeItemVersionId: first.version.id }, { slot: 'lower', wardrobeItemVersionId: second.version.id }] }),
+    );
+    for (const [id, versionId, slot] of [['outfit-member-outerwear', first.version.id, 'outerwear'], ['outfit-member-lower', second.version.id, 'lower']] as const) {
+      f.database.prepare(`
+        INSERT INTO outfit_version_members
+          (id, outfit_version_id, wardrobe_item_version_id, slot, snapshot_json)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(id, 'outfit-version-multi', versionId, slot, JSON.stringify({ slot, wardrobeItemVersionId: versionId }));
+    }
+
+    const resolved = f.resolver.resolve({ recipeId: f.recipe.id, recipeVersion: 1, assetId: f.asset.id, outfitVersionId: 'outfit-version-multi', poseAssetId: f.asset.id });
+    assert.equal(resolved.outfit?.members.length, 2);
+    assert.equal(JSON.stringify(resolved.outfit?.record.snapshot), JSON.stringify({ name: 'Blue look', members: [{ slot: 'outerwear', wardrobeItemVersionId: first.version.id }, { slot: 'lower', wardrobeItemVersionId: second.version.id }] }));
+    assert.throws(
+      () => f.resolver.resolveBusiness({ recipeId: f.recipe.id, recipeVersion: 1, assetId: f.asset.id, outfitVersionId: 'outfit-version-multi', poseAssetId: f.asset.id }),
+      (error: unknown) => error instanceof RenderSnapshotError && error.code === 'PREPROCESS_NOT_READY',
+    );
+  } finally {
+    f.database.close();
+  }
+});
+
 test('rejects missing persisted source references', () => {
   const f = fixture();
   try {

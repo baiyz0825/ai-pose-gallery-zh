@@ -31,6 +31,7 @@ test('runtime config reads business environment values', () => {
     BUSINESS_PORT: '9000',
     BUSINESS_DB_PATH: '/tmp/business.sqlite',
     BUSINESS_ASSETS_ROOT: '/tmp/assets',
+    BUSINESS_CATALOG_ROOT: '/tmp/catalog',
     COMFYUI_URL: 'http://comfy:8188',
     COMFYUI_API_KEY: 'runtime-secret',
   }), {
@@ -38,6 +39,7 @@ test('runtime config reads business environment values', () => {
     port: 9000,
     databasePath: '/tmp/business.sqlite',
     assetsRoot: '/tmp/assets',
+    catalogRoot: '/tmp/catalog',
     comfyuiUrl: 'http://comfy:8188',
     comfyuiApiKey: 'runtime-secret',
   });

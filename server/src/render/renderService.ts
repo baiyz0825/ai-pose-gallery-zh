@@ -135,16 +135,34 @@ function queueItemPromptId(item: unknown): string | undefined {
 
 type LoadImageNode = { class_type?: unknown; inputs?: Record<string, unknown> };
 
-function rewriteLoadImageNodes(recipe: unknown, filenames: readonly string[]): Record<string, unknown> {
+function rewriteLoadImageNodes(recipe: unknown, filenames: readonly string[], poseVariant: 'original' | 'depth'): Record<string, unknown> {
   if (!isObject(recipe)) throw new RenderServiceError('RECIPE_GRAPH_INVALID', 'Persisted recipe graph must be an object', 422);
   const workflow = cloneJson(recipe);
   const nodes = Object.entries(workflow).filter(([, value]) => isObject(value) && (value as LoadImageNode).class_type === 'LoadImage');
-  if (nodes.length < filenames.length) throw new RenderServiceError('RECIPE_GRAPH_INVALID', 'Persisted recipe graph does not contain three LoadImage nodes', 422);
-  nodes.slice(0, filenames.length).forEach(([id, value], position) => {
+  const baseNodes = nodes.filter(([, value]) => {
+    const meta = isObject(value) && isObject(value._meta) ? value._meta : undefined;
+    const studio = meta && isObject(meta.studio) ? meta.studio : undefined;
+    return studio?.imageRole !== 'pose_depth';
+  });
+  if (baseNodes.length < 3) throw new RenderServiceError('RECIPE_GRAPH_INVALID', 'Persisted recipe graph does not contain three base LoadImage nodes', 422);
+  baseNodes.slice(0, 3).forEach(([id, value], position) => {
     const node = value as LoadImageNode;
     if (!isObject(node.inputs)) throw new RenderServiceError('RECIPE_GRAPH_INVALID', `LoadImage node ${id} has no inputs`, 422);
     node.inputs.image = filenames[position];
   });
+  if (poseVariant === 'depth') {
+    const depthNode = nodes.find(([, value]) => {
+      const meta = isObject(value) && isObject(value._meta) ? value._meta : undefined;
+      const studio = meta && isObject(meta.studio) ? meta.studio : undefined;
+      return studio?.imageRole === 'pose_depth';
+    });
+    if (!depthNode || filenames.length < 4) {
+      throw new RenderServiceError('POSE_VARIANT_INCOMPATIBLE', 'Depth pose rendering requires a dedicated pose_depth LoadImage node', 422);
+    }
+    const node = depthNode[1] as LoadImageNode;
+    if (!isObject(node.inputs)) throw new RenderServiceError('RECIPE_GRAPH_INVALID', `LoadImage node ${depthNode[0]} has no inputs`, 422);
+    node.inputs.image = filenames[3];
+  }
   return workflow;
 }
 
@@ -240,6 +258,8 @@ export class RenderService {
 
   private async prepareBusinessWorkflow(snapshot: BusinessRenderSnapshot, fingerprint: string): Promise<Record<string, unknown>> {
     const sources = [snapshot.portrait, snapshot.wardrobeAsset, snapshot.pose] as const;
+    const validationFilenames = snapshot.poseVariant === 'depth' ? ['', '', '', ''] : ['', '', ''];
+    rewriteLoadImageNodes(snapshot.recipe.recipe, validationFilenames, snapshot.poseVariant);
     const filenames: string[] = [];
     for (const [position, source] of sources.entries()) {
       const extension = /^(png|jpg|jpeg|webp)$/i.test(source.record.extension) ? source.record.extension.toLowerCase().replace('jpeg', 'jpg') : 'png';
@@ -248,7 +268,7 @@ export class RenderService {
       const uploaded = await this.options.comfyClient.uploadImage(bytes, filename);
       filenames.push(uploaded.name);
     }
-    return rewriteLoadImageNodes(snapshot.recipe.recipe, filenames);
+    return rewriteLoadImageNodes(snapshot.recipe.recipe, filenames, snapshot.poseVariant);
   }
 
   private async prepareBusinessWorkflowOnce(key: string, snapshot: BusinessRenderSnapshot, fingerprint: string): Promise<Record<string, unknown>> {
@@ -270,7 +290,7 @@ export class RenderService {
     if (Object.hasOwn(input, 'workflow')) {
       throw new RenderServiceError('UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted; use persisted recipe and business references', 422);
     }
-    const allowedFields = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId', 'prompt', 'seed', 'idempotencyKey']);
+    const allowedFields = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId', 'poseVariant', 'prompt', 'seed', 'idempotencyKey']);
     for (const field of Object.keys(input)) {
       if (!allowedFields.has(field)) throw new RenderServiceError('UNSUPPORTED_INPUT', `Unsupported render task input: ${field}`, 422);
     }
@@ -292,13 +312,18 @@ export class RenderService {
         ...(input.wardrobeItemVersionId === undefined ? {} : { wardrobeItemVersionId: input.wardrobeItemVersionId }),
         ...(input.outfitVersionId === undefined ? {} : { outfitVersionId: input.outfitVersionId }),
         ...(input.poseAssetId === undefined ? {} : { poseAssetId: input.poseAssetId }),
+        ...(input.poseVariant === undefined ? {} : { poseVariant: input.poseVariant }),
         ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
         ...(input.seed === undefined ? {} : { seed: input.seed }),
       } satisfies RenderSnapshotRequest;
       persisted = business ? this.snapshots.resolveBusiness(request) : this.snapshots.resolve(request);
     } catch (error) {
       if (error instanceof RenderSnapshotError) {
-        const status = error.code === 'RECIPE_NOT_FOUND' ? 404 : 422;
+        const status = error.code === 'RECIPE_NOT_FOUND'
+          ? 404
+          : error.code === 'PREPROCESS_NOT_READY'
+            ? 409
+            : 422;
         throw new RenderServiceError(error.code, error.message, status);
       }
       throw error;

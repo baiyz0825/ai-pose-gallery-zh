@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ContentAddressedStore } from './assets/contentAddressedStore.js';
+import { CatalogRepository, CatalogStore } from './catalog/catalogStore.js';
 import { createDatabase, type SqliteDatabase } from './db/database.js';
 import { createBusinessServer } from './http/server.js';
 import { ComfyClient } from './render/comfyClient.js';
@@ -11,6 +12,7 @@ export type RuntimeConfig = {
   port: number;
   databasePath: string;
   assetsRoot: string;
+  catalogRoot?: string;
   comfyuiUrl?: string;
   comfyuiApiKey?: string;
 };
@@ -26,6 +28,7 @@ export function readRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
     port,
     databasePath: env.BUSINESS_DB_PATH || '/data/business.sqlite',
     assetsRoot: env.BUSINESS_ASSETS_ROOT || '/data/assets',
+    ...(env.BUSINESS_CATALOG_ROOT?.trim() ? { catalogRoot: env.BUSINESS_CATALOG_ROOT.trim() } : {}),
     ...(comfyuiUrl ? { comfyuiUrl } : {}),
     ...(env.COMFYUI_API_KEY ? { comfyuiApiKey: env.COMFYUI_API_KEY } : {}),
   };
@@ -34,13 +37,15 @@ export function readRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
 export async function startBusinessServer(config = readRuntimeConfig()): Promise<{
   close: () => Promise<void>;
 }> {
+  const catalog = new CatalogRepository(new CatalogStore(config.catalogRoot ?? '/app/catalog'));
+  await catalog.assertReady();
   await Promise.all([mkdir(dirname(config.databasePath), { recursive: true }), mkdir(config.assetsRoot, { recursive: true })]);
   const database = createDatabase(config.databasePath);
   const contentStore = new ContentAddressedStore(config.assetsRoot);
   const comfyClient = config.comfyuiUrl
     ? new ComfyClient({ baseUrl: config.comfyuiUrl, ...(config.comfyuiApiKey ? { apiKey: config.comfyuiApiKey } : {}) })
     : undefined;
-  const server = createBusinessServer({ database, contentStore, comfyClient });
+  const server = createBusinessServer({ database, contentStore, catalog, comfyClient });
 
   try {
     await new Promise<void>((resolveListen, rejectListen) => {
