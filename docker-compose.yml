@@ -26,7 +26,7 @@ services:
       args:
         # Keep the browser on the same-origin proxy; COMFYUI_URL is only the
         # server-side upstream endpoint used by Nginx and the business API.
-        VITE_COMFYUI_BASE_URL: ${VITE_COMFYUI_BASE_URL:-}
+        VITE_COMFYUI_BASE_URL: ${VITE_COMFYUI_BASE_URL:-/comfy}
     ports:
       - "80:80"
     environment:
