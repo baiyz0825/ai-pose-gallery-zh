@@ -23,6 +23,7 @@ server {
     }
 
     location /comfy/ {
+        resolver 127.0.0.11 valid=30s ipv6=off;
         set $comfy_target "${COMFYUI_URL}";
         if ($comfy_target = "") {
             return 503;
