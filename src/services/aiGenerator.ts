@@ -4,6 +4,7 @@ import { getGptInputFidelity } from '@/lib/gptImageCapabilities'
 import { applyWorkflowOverrides, getWorkflowImages, validateReferenceCombinations, workflowIdentity, type ComfyObjectInfo } from '@/lib/comfyWorkflowParameters'
 import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
 import qwen2509ThreeImageWorkflow from '@/workflows/qwen_image_edit_2509_3img.api.json'
+import qwen2509ThreeImageGgufWorkflow from '@/workflows/qwen_image_edit_2509_3img_gguf.api.json'
 
 export interface ProviderModelOption {
   value: string
@@ -95,9 +96,9 @@ export const PROVIDER_META: Record<
   },
   comfyui: {
     id: 'comfyui',
-    name: '本地 ComfyUI',
+    name: '独立 ComfyUI',
     shortName: 'ComfyUI',
-    // 本地开发时走 /comfy 同源代理；线上站点直连 ComfyUI Desktop 默认端口 8000
+    // ComfyUI is an independent node; users provide its endpoint explicitly.
     defaultBaseUrl: defaultComfyBaseUrl(),
     docUrl: 'https://docs.comfy.org/essentials/comfyui_server',
     models: [
@@ -193,20 +194,24 @@ export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic'
     costumeIdx = idx
     clauses.push(
       recipe.costume.source === 'upload'
-        ? `• 服装：让人物穿上图${idx}中展示的整套服装和配饰，每件单品的颜色、款式、面料与配饰都以图${idx}为准。`
-        : `• 服装：让人物穿上图${idx}中展示的整套服装和配饰（参考名称：${recipe.costume.服装名称}），每件单品的颜色、款式、面料与配饰都以图${idx}为准，名称仅作辅助说明。`
+        ? `• 服装：让人物穿上图${idx}中展示的整套服装和配饰，每件单品的颜色、款式、面料与配饰都以图${idx}为准；图${idx}服装的颜色与层次锁定，尤其锁定主色、辅色、腰带或腰封颜色，以及内外层穿着顺序和结构关系，不得改色、丢层、增删或重排。`
+        : `• 服装：让人物穿上图${idx}中展示的整套服装和配饰（参考名称：${recipe.costume.服装名称}），每件单品的颜色、款式、面料与配饰都以图${idx}为准，名称仅作辅助说明；图${idx}服装的颜色与层次锁定，尤其锁定主色、辅色、腰带或腰封颜色，以及内外层穿着顺序和结构关系，不得改色、丢层、增删或重排。`
     )
     idx++
   }
   if (recipe.pose) {
+    const poseIdx = idx
     const wear = costumeIdx ? `，穿着图${costumeIdx}的服装` : ''
     const body = isPhoto
       ? `最终画面中的人物是真人，皮肤真实自然${wear}`
       : `人物的肤色与质感按风格要求呈现${wear}`
     clauses.push(
       recipe.pose.source === 'upload'
-        ? `• 姿势：按照图${idx}中的人物动作和镜头角度摆姿势；仅参考姿势与构图，不复制图${idx}人物的外观与服装，${body}。`
-        : `• 姿势：按照图${idx}中人体模型的动作和镜头角度摆姿势（${recipe.pose.姿势名称}，${recipe.pose.角度}）；图${idx}只是动作示意，${body}。`
+        ? `• 姿势：图${poseIdx}仅作为姿势与构图参考，按照图${poseIdx}中的人物动作和镜头角度摆姿势；不复制图${poseIdx}人物的外观与服装，${body}。`
+        : `• 姿势：图${poseIdx}仅作为姿势与构图参考，按照图${poseIdx}中人体模型的动作和镜头角度摆姿势（${recipe.pose.姿势名称}，${recipe.pose.角度}）；不采用图${poseIdx}的外观、服装或材质，${body}。`
+    )
+    clauses.push(
+      `• 完整人物结构：生成头部、颈部、肩膀、躯干、骨盆、双臂、双手、双腿和双脚均连贯可见的完整人物，不生成无头、缺失躯干、断裂肢体或不合理的人体连接；严格保留图${poseIdx}中的左右非对称动作、重心、遮挡和关节方向，左/右手臂与左/右腿分别对应参考，不镜像、翻转、交换左右或自动对称化动作。`
     )
     idx++
   }
@@ -476,7 +481,7 @@ function extractUniversalImage(json: any): string | null {
 type ComfyNode = { class_type: string; inputs: Record<string, any>; _meta?: { title?: string; studio?: { imageRole?: string } } }
 type ComfyWorkflow = Record<string, ComfyNode>
 
-export type ComfyPresetId = 'qwen2509_3img' | 'qwen2509_2img' | 'qwen21_3img' | 'qwen21_2img'
+export type ComfyPresetId = 'qwen2509_3img' | 'qwen2509_3img_gguf' | 'qwen2509_2img' | 'qwen21_3img' | 'qwen21_2img'
 
 export interface ComfyNodeMappings {
   promptNodeId: string
@@ -496,24 +501,16 @@ export function isLocalDevHost(): boolean {
   )
 }
 
-/** ComfyUI Desktop 默认端口 8000；便携版 / 源码版默认 8188 */
+/** Return the endpoint supplied by the user or deployment configuration. */
 // 注意：PROVIDER_META 在模块初始化时就会调用本函数，这里不能引用后面定义的 const
 export function defaultComfyBaseUrl(): string {
-  const configured = (import.meta.env.VITE_COMFYUI_BASE_URL || '').trim()
-  if (configured) return configured.replace(/\/+$/, '')
-  return isLocalDevHost() ? '/comfy' : 'http://127.0.0.1:8000'
+  const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
+  const configured = (metaEnv?.VITE_COMFYUI_BASE_URL || '').trim()
+  return configured.replace(/\/+$/, '')
 }
 
 export function comfyCandidateUrls(current = ''): string[] {
-  const list = [
-    current.trim(),
-    isLocalDevHost() ? defaultComfyBaseUrl() : '',
-    'http://127.0.0.1:8000',
-    'http://127.0.0.1:8188',
-  ]
-    .map((x) => x.replace(/\/+$/, ''))
-    .filter(Boolean)
-  return Array.from(new Set(list))
+  return Array.from(new Set([current.trim().replace(/\/+$/, '')].filter(Boolean)))
 }
 
 function cloneWorkflow<T>(wf: T): T {
@@ -630,6 +627,11 @@ export const COMFYUI_WORKFLOW_TEMPLATES: Record<
   qwen2509_3img: {
     label: 'Qwen Image Edit 2509 三图合成（人像+服装+姿势）· 推荐',
     workflow: qwen2509ThreeImageWorkflow as ComfyWorkflow,
+    defaults: { promptNodeId: '12', portraitNodeId: '1', costumeNodeId: '2', poseNodeId: '3', stitchedNodeId: 'none' },
+  },
+  qwen2509_3img_gguf: {
+    label: 'Qwen Image Edit 2509 三图合成（GGUF Q4_K_M）',
+    workflow: qwen2509ThreeImageGgufWorkflow as ComfyWorkflow,
     defaults: { promptNodeId: '12', portraitNodeId: '1', costumeNodeId: '2', poseNodeId: '3', stitchedNodeId: 'none' },
   },
   qwen2509_2img: {
@@ -760,15 +762,16 @@ export function normalizeComfyBase(baseUrl: string): string {
 }
 
 function describeComfyNetworkError(baseUrl: string, timedOut: boolean): string {
+  if (!baseUrl) return '[ComfyUI] 未配置地址，请在设置中填写用户自行运行的 ComfyUI 服务地址。'
   if (timedOut) {
     return `[ComfyUI] 请求 ${baseUrl} 超时：ComfyUI 可能正忙或无响应，请查看 ComfyUI 终端日志。`
   }
   if (baseUrl.startsWith('/')) {
-    return `[ComfyUI] 本地代理 ${baseUrl} 无法连通 ComfyUI：请确认 ComfyUI 已启动，且端口与启动网页时的 COMFYUI_URL 一致（默认 http://127.0.0.1:8000）。`
+    return `[ComfyUI] 可选代理 ${baseUrl} 无法连通 ComfyUI：请确认 ComfyUI 已由用户启动，并检查代理地址配置。`
   }
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const reasons = [
-    `① ComfyUI 未启动，或地址/端口不对（Desktop 版默认 8000，便携版默认 8188）`,
+    `① ComfyUI 未启动，或用户配置的地址/端口不对`,
     `② 跨域 (CORS) 被拦截：ComfyUI 启动参数需包含 --enable-cors-header "${origin}"（该参数只能填一个来源）`,
   ]
   if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
@@ -787,6 +790,7 @@ export async function comfyFetch(
   apiKey = '',
   timeoutMs = 30000
 ): Promise<Response> {
+  if (!baseUrl.trim()) throw new Error(describeComfyNetworkError('', false))
   const headers = new Headers(init.headers)
   if (apiKey.trim()) headers.set('Authorization', `Bearer ${apiKey.trim()}`)
   const ctrl = new AbortController()
@@ -1385,6 +1389,7 @@ async function generateWithComfyUi(params: {
   apiKey: string
   onProgress?: (p: GenerationProgress) => void
   onSubmitting?: (prepared?: PreparedComfyGeneration) => Promise<void>
+  onServerSubmit?: (prepared: PreparedComfyGeneration) => Promise<GenerationResult | undefined>
   onSubmitted?: (task: ComfyTaskHandle) => Promise<void>
   signal?: AbortSignal
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
@@ -1505,8 +1510,11 @@ async function generateWithComfyUi(params: {
 
   // /prompt is not idempotent: never retry an ambiguous submission.
   checkTrackingSignal(params.signal)
-  await params.onSubmitting?.({ workflow: JSON.parse(JSON.stringify(workflow)) })
+  const prepared = { workflow: JSON.parse(JSON.stringify(workflow)) as Record<string, unknown> }
+  await params.onSubmitting?.(prepared)
   checkTrackingSignal(params.signal)
+  const serverResult = await params.onServerSubmit?.(prepared)
+  if (serverResult) return serverResult
   const clientId = `pose_studio_${crypto.randomUUID()}`
   const submittedAt = Date.now()
   report({ stage: 'queue', message: '正在提交工作流…' })
@@ -1552,6 +1560,7 @@ export async function generateCharacterImage(params: {
   config: ApiConfig
   onProgress?: (p: GenerationProgress) => void
   onSubmitting?: (prepared?: PreparedComfyGeneration | PreparedPixAiGeneration) => Promise<void>
+  onServerSubmit?: (prepared: PreparedComfyGeneration) => Promise<GenerationResult | undefined>
   onSubmitted?: (task: ComfyTaskHandle | PixAiTaskHandle) => Promise<void>
   signal?: AbortSignal
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
@@ -1587,7 +1596,7 @@ export async function generateCharacterImage(params: {
   const baseUrl = (pCfg.baseUrl.trim() || PROVIDER_META[provider].defaultBaseUrl).replace(/\/+$/, '')
 
   if (provider === 'comfyui') {
-    return generateWithComfyUi({ recipe, prompt, config, baseUrl, apiKey, onProgress, onSubmitting: params.onSubmitting, onSubmitted: params.onSubmitted, signal: params.signal })
+    return generateWithComfyUi({ recipe, prompt, config, baseUrl, apiKey, onProgress, onSubmitting: params.onSubmitting, onServerSubmit: params.onServerSubmit, onSubmitted: params.onSubmitted, signal: params.signal })
   }
 
   // 判断当前请求是否需要转换为本地 Base64：

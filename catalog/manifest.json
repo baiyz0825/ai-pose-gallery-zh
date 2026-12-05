@@ -1,0 +1,6 @@
+{
+  "format": "ai-pose-gallery.catalog",
+  "version": 1,
+  "release": "source-working-tree",
+  "roots": ["data", "img", "skills"]
+}

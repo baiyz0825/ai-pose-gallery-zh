@@ -1,0 +1,21 @@
+{
+  "name": "ai-pose-gallery-business-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsx --test",
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migrate:legacy": "tsx src/cli/migrateLegacy.ts",
+    "seed:builtins": "tsx src/cli/seedBuiltins.ts"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.10.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.19.2",
+    "tsx": "^4.23.15",
+    "typescript": "~7.0.2"
+  }
+}

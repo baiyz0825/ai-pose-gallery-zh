@@ -1,0 +1,45 @@
+# ComfyUI is an independently managed calculation node. Set COMFYUI_URL to the
+# same user-provided endpoint for both services; an empty value keeps rendering
+# available as an explicit CONFIGURATION_REQUIRED/503 state.
+services:
+  business:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    expose:
+      - "8787"
+    volumes:
+      - business-data:/data
+    environment:
+      COMFYUI_URL: ${COMFYUI_URL:-}
+      COMFYUI_API_KEY: ${COMFYUI_API_KEY:-}
+      BUSINESS_CATALOG_ROOT: /app/catalog
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  ui:
+    build:
+      context: .
+      args:
+        # Keep the browser on the same-origin proxy; COMFYUI_URL is only the
+        # server-side upstream endpoint used by Nginx and the business API.
+        VITE_COMFYUI_BASE_URL: ${VITE_COMFYUI_BASE_URL:-}
+    ports:
+      - "80:80"
+    environment:
+      BUSINESS_API_URL: http://business:8787
+      COMFYUI_URL: ${COMFYUI_URL:-}
+    depends_on:
+      business:
+        condition: service_healthy
+
+# Keep service discovery on IPv4 because business listens on 0.0.0.0:8787.
+networks:
+  default:
+    enable_ipv6: false
+
+volumes:
+  business-data:

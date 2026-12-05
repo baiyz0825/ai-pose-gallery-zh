@@ -4,8 +4,22 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
+    location /api/ {
+        proxy_pass ${BUSINESS_API_URL};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+
+    # Optional same-origin proxy. With an empty COMFYUI_URL this returns a
+    # gateway error, which the UI reports as unconfigured/connection failed.
     location /comfy/ {
-        proxy_pass ${COMFYUI_URL}/;
+        set $comfy_target "${COMFYUI_URL}";
+        rewrite ^/comfy/?(.*)$ /$1 break;
+        proxy_pass $comfy_target;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;

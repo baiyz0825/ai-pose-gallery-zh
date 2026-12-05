@@ -44,7 +44,7 @@ function SettingsPage() {
     try {
       const found = await detectComfyUi(pCfg.baseUrl, pCfg.apiKey)
       if (!found) {
-        toast.error(t('未找到可用的 ComfyUI（已尝试当前地址、127.0.0.1:8000、127.0.0.1:8188），请确认已启动并检查跨域设置'), {
+        toast.error(t('未找到可用的 ComfyUI，请确认已手动启动服务并填写正确的远程或本地地址'), {
           duration: 10000,
         })
         return
@@ -145,7 +145,7 @@ function SettingsPage() {
           label={pid === 'comfyui' ? t('ComfyUI 地址 (Base URL)') : 'Base URL'}
           hint={
             pid === 'comfyui'
-              ? t('本地运行本站时填 /comfy（同源代理，无需改跨域设置）；直连时 ComfyUI 需加启动参数 --enable-cors-header "{origin}"。Desktop 版默认端口 8000，便携版 8188', { origin: typeof window !== 'undefined' ? window.location.origin : '*' })
+              ? t('ComfyUI 是独立计算节点，请先由用户启动并填写远程地址；本地可选填 /comfy（仅在已配置代理时可用）。直连时可按需设置 --enable-cors-header "{origin}"。', { origin: typeof window !== 'undefined' ? window.location.origin : '*' })
               : undefined
           }
         >
@@ -154,7 +154,7 @@ function SettingsPage() {
             type={pid === 'comfyui' ? 'text' : 'url'}
             value={pCfg.baseUrl}
             onChange={(e) => updateProviderConfig(pid, { baseUrl: e.target.value })}
-            placeholder={meta.defaultBaseUrl}
+            placeholder={pid === 'comfyui' ? t('填写用户配置的 ComfyUI 地址') : meta.defaultBaseUrl}
           />
         </Field>
 

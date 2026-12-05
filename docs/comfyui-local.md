@@ -26,22 +26,23 @@
 
 旧的 Qwen-Image 2.1 预设仍保留，但需要另行安装 2.1 模型；合成台在提交前会检测并列出缺失的模型文件。
 
-## 本地运行
+## 手动配置与本地可选连接
+
+ComfyUI 是独立计算节点。业务服务不会自动启动 ComfyUI，也不会下载或安装模型、节点或工作流。请先由用户自行运行已准备好的 ComfyUI，再在设置页填写同一个服务地址。
+
+远程部署时，使用用户自己的 `COMFYUI_URL`；仓库不提供默认远程域名。Docker Compose 中未设置该变量时，business 与 UI 都保持未配置，渲染接口返回 `503 CONFIGURATION_REQUIRED`。
+
+本地 ComfyUI 也可以使用同一配置地址连接。例如本地开发时显式配置可选同源代理：
 
 ```bash
-corepack pnpm install
+COMFYUI_URL=http://127.0.0.1:8188 \
+VITE_COMFYUI_BASE_URL=/comfy \
 corepack pnpm dev
 ```
 
-打开 http://localhost:5173/studio，接口协议选「本地 ComfyUI」。
-本地运行时 ComfyUI 地址填 `/comfy`（默认值）：Vite 把 `/comfy/*` 同源代理到 `http://127.0.0.1:8000`，
-因此不需要修改 ComfyUI 的 `--enable-cors-header`。ComfyUI 在其他端口时：
+`/comfy` 只是一条可选代理路径，代理目标来自用户提供的 `COMFYUI_URL`；未配置时页面显示“未配置地址”或连接失败。直连远程地址时，按 ComfyUI 部署方式配置 CORS，例如使用 `--enable-cors-header "<网页的来源>"`。
 
-```bash
-COMFYUI_URL=http://127.0.0.1:8188 corepack pnpm dev
-```
-
-直连（不经代理）时，ComfyUI 启动参数需要 `--enable-cors-header "<网页的来源>"`，该参数只能填一个来源。
+工作流 JSON、模型文件和 ComfyUI 进程均由用户自行管理。
 
 ## 显存与速度（RTX 4070 SUPER 12 GB / 32 GB 内存实测）
 

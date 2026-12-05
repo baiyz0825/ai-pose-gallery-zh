@@ -33,6 +33,7 @@ import { toast } from '@/lib/notifications'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
 import { Field, Section } from '@/components/common/FormSection'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
+import { BusinessOutfitSelector } from '@/components/studio/BusinessOutfitSelector'
 import { WorkflowParameters } from '@/components/studio/WorkflowParameters'
 import { applyWorkflowOverrides, validateReferenceCombinations, workflowIdentity } from '@/lib/comfyWorkflowParameters'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -85,7 +86,7 @@ const PROVIDER_LIST: ImageProviderId[] = ['gemini', 'gpt', 'qwen', 'doubao', 'pi
 
 function StudioPage() {
   const {
-    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverPixAiTask,
+    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverPixAiTask, recoverServerRenderTask,
     recipe,
     apiConfig,
     history,
@@ -96,6 +97,7 @@ function StudioPage() {
     generatingModel,
     generationProgress,
     generationError,
+    generationErrorRetryable,
     startGeneration,
     setPortrait,
     setCostume,
@@ -142,6 +144,7 @@ function StudioPage() {
   const defaultPrompt = buildRecipePrompt(activeProvider === 'pixai' ? { ...recipe, extraImages: [] } : recipe, apiConfig.stylePreset, activeWorkflowImages)
   const prompt = customPrompt ?? defaultPrompt
   const [recoveryTaskId, setRecoveryTaskId] = useState('')
+  const [serverRecoveryTaskId, setServerRecoveryTaskId] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [extraUrlInput, setExtraUrlInput] = useState('')
   const [showUrlInput, setShowUrlInput] = useState(false)
@@ -183,7 +186,7 @@ function StudioPage() {
         setComfyCheck({
           ok: false,
           errors: [
-            t('未找到可用的 ComfyUI 服务（已尝试：{url}、127.0.0.1:8000、127.0.0.1:8188）。请确认 ComfyUI 已启动，并检查跨域 (CORS) 设置。', { url: cfg.baseUrl || t('默认地址') }),
+            t('未找到可用的 ComfyUI，请确认已手动启动服务并填写正确的远程或本地地址'),
           ],
           warnings: [],
           fixes: [],
@@ -492,6 +495,8 @@ function StudioPage() {
                 {t('请先选择或上传：{list}。这些槽位已绑定工作流节点。', { list: missingReferences.map((label) => t(label)).join(t('、')) })}
               </div>
             )}
+            {activeProvider === 'comfyui' && apiConfig.comfyuiParams.renderMode === 'business' && <BusinessOutfitSelector />}
+
             {/* 3 个核心图库槽位：手机端单列舒展展示，平板/桌面端三列并排 */}
             <div className="grid min-w-0 grid-cols-1 gap-2 @min-[42rem]/section:grid-cols-3">
               {/* 人像槽 */}
@@ -817,6 +822,22 @@ function StudioPage() {
             </Field>
 
             {activeProvider === 'comfyui' ? (
+              <>
+              <Field label={t('ComfyUI 渲染路径')}>
+                <Select
+                  value={apiConfig.comfyuiParams.renderMode}
+                  onValueChange={(v) => updateComfyUiParams({ renderMode: v as ComfyUiParams['renderMode'] })}
+                >
+                  <SelectTrigger className="w-full text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="business" className="text-xs">{t('业务服务器渲染（写入 SQLite）')}</SelectItem>
+                    <SelectItem value="direct" className="text-xs">{t('离线直连 ComfyUI（本地，不写业务记录）')}</SelectItem>
+                  </SelectContent>
+                </Select>
+                {apiConfig.comfyuiParams.renderMode === 'direct' && <p role="note" className="mt-1 text-xs text-amber-700 dark:text-amber-300">{t('已明确选择离线直连：结果只保存在当前浏览器，不会写入业务 SQLite 或生成资产。')}</p>}
+              </Field>
               <Field label={t('工作流模板 (API 格式)')}>
                 <div className="space-y-2">
                   <Select
@@ -929,6 +950,7 @@ function StudioPage() {
                   )}
                 </div>
               </Field>
+              </>
             ) : (
               <>
                 <Field label={t('模型 ID')}>
@@ -1552,6 +1574,7 @@ function StudioPage() {
                   <p className="whitespace-pre-wrap break-all text-left text-xs leading-relaxed text-muted-foreground">
                     {t(generationError)}
                   </p>
+                  {generationErrorRetryable && <Button variant="outline" size="sm" onClick={handleGenerate}>{t('检查配置后重试')}</Button>}
                   {previewUrl && (
                     <Button variant="ghost" size="sm" onClick={() => setZoomImageUrl(previewUrl)}>
                       {t('查看上一张结果')}
@@ -1569,13 +1592,17 @@ function StudioPage() {
             </div>
           </Section>
           {activeTask && <Section title={t('待确认任务')} className="@lg/section:grid-cols-1">
-            <p className="break-all text-xs">{activeTask.task ? t('任务 {id}：刷新后查询原任务，不重复提交。', { id: activeTask.task.provider === 'pixai' ? activeTask.task.taskId : activeTask.task.promptId }) : t('提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。')}</p>
-            {!activeTask.task && activeTask.provider === 'pixai' && <div className="flex flex-wrap gap-2">
+            <p className="break-all text-xs">{activeTask.serverTask ? t('服务器任务 {id}：刷新后查询原任务，不重复提交。', { id: activeTask.serverTask.taskId }) : activeTask.task ? t('任务 {id}：刷新后查询原任务，不重复提交。', { id: activeTask.task.provider === 'pixai' ? activeTask.task.taskId : activeTask.task.promptId }) : t('提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。')}</p>
+            {!activeTask.task && !activeTask.serverTask && activeTask.provider === 'pixai' && <div className="flex flex-wrap gap-2">
               <Input aria-label={t('PixAI 任务编号')} placeholder={t('已确认的 PixAI 任务编号')} value={recoveryTaskId} onChange={(e) => setRecoveryTaskId(e.target.value)} />
               <Button disabled={isGenerating || !recoveryTaskId.trim()} onClick={() => void recoverPixAiTask(recoveryTaskId)}>{t('按编号恢复（只查询）')}</Button>
             </div>}
+            {!activeTask.task && !activeTask.serverTask && activeTask.renderPath !== 'direct' && activeTask.provider === 'comfyui' && <div className="flex flex-wrap gap-2">
+              <Input aria-label={t('服务器渲染任务编号')} placeholder={t('已确认的服务器任务编号')} value={serverRecoveryTaskId} onChange={(e) => setServerRecoveryTaskId(e.target.value)} />
+              <Button disabled={isGenerating || !serverRecoveryTaskId.trim()} onClick={() => void recoverServerRenderTask(serverRecoveryTaskId)}>{t('按编号恢复（只查询）')}</Button>
+            </div>}
             <div className="flex flex-wrap gap-2">
-              <Button disabled={isGenerating || !activeTask.task} onClick={() => void resumeGeneration()}>{t('恢复跟踪')}</Button>
+              <Button disabled={isGenerating || (!activeTask.task && !activeTask.serverTask)} onClick={() => void resumeGeneration()}>{t('恢复跟踪')}</Button>
               <Button variant="outline" disabled={!isGenerating} onClick={() => void stopTracking()}>{t('暂停跟踪（保留记录）')}</Button>
               <Button variant="outline" disabled={isGenerating} onClick={() => void abandonTask()}>{t('放弃记录（不取消服务器任务）')}</Button>
             </div>
