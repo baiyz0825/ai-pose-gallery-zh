@@ -71,6 +71,17 @@ export function maskApiKey(key: string): string {
   return `${trimmed.slice(0, 4)}****${trimmed.slice(-4)}`;
 }
 
+function getOrigin(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : '';
+  } catch {
+    return '';
+  }
+}
+
 function validateHttpUrl(raw: string, field: string, allowEmpty = false): string {
   const trimmed = raw.trim();
   if (trimmed === '') {
@@ -107,7 +118,7 @@ export class SettingsService {
 
   public get(): AppSettingsView {
     const stored = this.readAllRaw();
-    const vlmKey = typeof stored.vlmApiKey === 'string' ? stored.vlmApiKey : '';
+    const vlmKey = this.getRawVlmConfig().apiKey;
     const envComfy = (process.env.COMFYUI_URL ?? '').trim().replace(/\/+$/, '');
 
     const view: AppSettingsView = {
@@ -147,10 +158,12 @@ export class SettingsService {
 
   public getRawVlmConfig(): { endpoint: string; apiKey: string } {
     const stored = this.readAllRaw();
-    return {
-      endpoint: typeof stored.vlmEndpoint === 'string' ? stored.vlmEndpoint.trim() : '',
-      apiKey: typeof stored.vlmApiKey === 'string' ? stored.vlmApiKey.trim() : '',
-    };
+    const endpoint = typeof stored.vlmEndpoint === 'string' ? stored.vlmEndpoint.trim() : '';
+    const rawKey = typeof stored.vlmApiKey === 'string' ? stored.vlmApiKey.trim() : '';
+    const keyOrigin = typeof stored.vlmKeyOrigin === 'string' ? stored.vlmKeyOrigin.trim() : '';
+    const endpointOrigin = getOrigin(endpoint);
+    const apiKey = keyOrigin && keyOrigin !== endpointOrigin ? '' : rawKey;
+    return { endpoint, apiKey };
   }
 
   public update(input: unknown): AppSettingsView {
@@ -160,7 +173,11 @@ export class SettingsService {
     }
 
     const now = utcNow();
+    const previousEndpoint = this.getRawVlmConfig().endpoint;
     const writes: Array<{ key: string; valueJson: string | null }> = [];
+    const hasNewVlmKey =
+      'vlmApiKey' in input && typeof input.vlmApiKey === 'string' && input.vlmApiKey.trim() !== '';
+    let nextVlmEndpoint: string | undefined;
 
     if ('defaultPortraitRef' in input && input.defaultPortraitRef !== undefined) {
       if (typeof input.defaultPortraitRef !== 'string' || input.defaultPortraitRef.trim() === '' || input.defaultPortraitRef.trim().length > 200) {
@@ -193,7 +210,15 @@ export class SettingsService {
     if ('vlmEndpoint' in input && input.vlmEndpoint !== undefined) {
       if (typeof input.vlmEndpoint !== 'string') fail('vlmEndpoint must be a string');
       const normalized = validateHttpUrl(input.vlmEndpoint, 'vlmEndpoint', true);
+      nextVlmEndpoint = normalized;
       writes.push({ key: 'vlmEndpoint', valueJson: JSON.stringify(normalized) });
+
+      const prevOrigin = getOrigin(previousEndpoint);
+      const nextOrigin = getOrigin(normalized);
+      if (prevOrigin !== '' && prevOrigin !== nextOrigin && !hasNewVlmKey) {
+        writes.push({ key: 'vlmApiKey', valueJson: null });
+        writes.push({ key: 'vlmKeyOrigin', valueJson: null });
+      }
     }
 
     if ('vlmApiKey' in input && input.vlmApiKey !== undefined) {
@@ -201,9 +226,12 @@ export class SettingsService {
       const trimmed = input.vlmApiKey.trim();
       if (trimmed === '') {
         writes.push({ key: 'vlmApiKey', valueJson: null });
+        writes.push({ key: 'vlmKeyOrigin', valueJson: null });
       } else {
         if (trimmed.length > 512) fail('vlmApiKey must be at most 512 characters');
         writes.push({ key: 'vlmApiKey', valueJson: JSON.stringify(trimmed) });
+        const origin = getOrigin(nextVlmEndpoint ?? previousEndpoint);
+        writes.push({ key: 'vlmKeyOrigin', valueJson: origin ? JSON.stringify(origin) : null });
       }
     }
 

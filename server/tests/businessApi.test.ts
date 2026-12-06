@@ -40,7 +40,7 @@ async function fixture(): Promise<Fixture> {
     metadataStatus: 'parsed',
   });
   const server = createBusinessServer({ database, contentStore: store });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   return {

@@ -76,12 +76,13 @@ export class ComfySerialQueue {
   }
 
   public async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.activeTaskId !== null || this.exclusiveRunning) {
+    if (this.activeTaskId !== null || this.exclusiveRunning || this.waiters.length > 0) {
       await new Promise<void>((resolve) => {
         this.waiters.push(resolve);
       });
+    } else {
+      this.exclusiveRunning = true;
     }
-    this.exclusiveRunning = true;
     try {
       return await fn();
     } finally {
@@ -116,6 +117,7 @@ export class ComfySerialQueue {
     if (this.activeTaskId !== null || this.exclusiveRunning) return;
     const nextWaiter = this.waiters.shift();
     if (nextWaiter) {
+      this.exclusiveRunning = true;
       nextWaiter();
       return;
     }

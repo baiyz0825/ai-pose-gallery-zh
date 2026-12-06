@@ -435,3 +435,75 @@ test('SettingsService maskApiKey handles edge lengths and testConnection scopes 
     database.close();
   }
 });
+
+test('regression(gate2 BUG-G2-01): SettingsService.update purges vlmApiKey on vlmEndpoint origin change and preserves on same-origin or simultaneous replacement', async () => {
+  const database = createDatabase(':memory:');
+  const observedAuths: Array<{ url: string; auth: string | null }> = [];
+  const settings = new SettingsService(database, async (input, init) => {
+    const headers = new Headers(init?.headers);
+    observedAuths.push({ url: String(input), auth: headers.get('authorization') });
+    return new Response(JSON.stringify({ data: [{ id: 'model-x' }] }), {
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+
+  try {
+    // 1. Configure Origin A with key
+    const initial = settings.update({
+      vlmEndpoint: 'https://vlm-a.example.com/v1',
+      vlmApiKey: 'sk-secret-origin-a',
+    });
+    assert.equal(initial.hasVlmKey, true);
+    assert.equal(initial.vlmApiKeyMasked, 'sk-s****in-a');
+    assert.equal(Object.hasOwn(initial, 'vlmKeyOrigin'), false);
+    assert.deepEqual(settings.getRawVlmConfig(), {
+      endpoint: 'https://vlm-a.example.com/v1',
+      apiKey: 'sk-secret-origin-a',
+    });
+
+    // Rejects unknown internal field vlmKeyOrigin
+    assert.throws(() => settings.update({ vlmKeyOrigin: 'https://evil.example.com' }), /unknown field/i);
+
+    // 2. Same-origin path update retains vlmApiKey
+    const sameOrigin = settings.update({
+      vlmEndpoint: 'https://vlm-a.example.com/v2',
+    });
+    assert.equal(sameOrigin.hasVlmKey, true);
+    assert.equal(sameOrigin.vlmApiKeyMasked, 'sk-s****in-a');
+    assert.equal(settings.getRawVlmConfig().apiKey, 'sk-secret-origin-a');
+    await settings.testConnection({ target: 'vlm', endpoint: 'https://vlm-a.example.com/v2' });
+    assert.equal(observedAuths.at(-1)?.auth, 'Bearer sk-secret-origin-a');
+
+    // 3. Cross-origin update without vlmApiKey purges Origin A's key completely
+    const crossOrigin = settings.update({
+      vlmEndpoint: 'https://vlm-b.example.com/v1',
+    });
+    assert.equal(crossOrigin.vlmEndpoint, 'https://vlm-b.example.com/v1');
+    assert.equal(crossOrigin.hasVlmKey, false);
+    assert.equal(crossOrigin.vlmApiKeyMasked, '');
+    assert.deepEqual(settings.getRawVlmConfig(), {
+      endpoint: 'https://vlm-b.example.com/v1',
+      apiKey: '',
+    });
+
+    await settings.testConnection({ target: 'vlm', endpoint: 'https://vlm-b.example.com/v1' });
+    assert.equal(observedAuths.at(-1)?.url, 'https://vlm-b.example.com/v1/models');
+    assert.equal(observedAuths.at(-1)?.auth, null);
+
+    // 4. Simultaneous origin change + new vlmApiKey replaces cleanly
+    const replaced = settings.update({
+      vlmEndpoint: 'https://vlm-c.example.com/v1',
+      vlmApiKey: 'sk-secret-origin-c',
+    });
+    assert.equal(replaced.hasVlmKey, true);
+    assert.equal(replaced.vlmApiKeyMasked, 'sk-s****in-c');
+    assert.deepEqual(settings.getRawVlmConfig(), {
+      endpoint: 'https://vlm-c.example.com/v1',
+      apiKey: 'sk-secret-origin-c',
+    });
+    await settings.testConnection({ target: 'vlm', endpoint: 'https://vlm-c.example.com/v1' });
+    assert.equal(observedAuths.at(-1)?.auth, 'Bearer sk-secret-origin-c');
+  } finally {
+    database.close();
+  }
+});

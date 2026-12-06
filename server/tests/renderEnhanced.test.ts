@@ -8,7 +8,7 @@ import { AssetsRepository } from '../src/db/repositories/assetsRepository.js';
 import { ContentAddressedStore } from '../src/assets/contentAddressedStore.js';
 import { ComfyClient } from '../src/render/comfyClient.js';
 import { ComfySerialQueue } from '../src/render/comfyQueue.js';
-import { BUILTIN_TRYON_RECIPE_ID, DEFAULT_TRYON_PROMPT } from '../src/render/renderService.js';
+import { BUILTIN_TRYON_RECIPE_ID, DEFAULT_TRYON_PROMPT, RenderService, RenderServiceError } from '../src/render/renderService.js';
 import { createBusinessServer } from '../src/http/server.js';
 
 const PNG = Buffer.from(
@@ -130,7 +130,7 @@ test('defaults to builtin tryon recipe, injects quality/prompt/seed, resolves ca
   });
 
   const server = createBusinessServer({ database, contentStore, comfyClient });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -303,7 +303,7 @@ test('enforces serial ComfySerialQueue, credit budget 402, cancel + reconcile re
 
   // Start WITHOUT comfyClient
   const server = createBusinessServer({ database, contentStore });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -576,7 +576,7 @@ test('regression: reconcile during background dispatch waits cleanly without 409
   });
 
   const server = createBusinessServer({ database, contentStore, comfyClient });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -630,18 +630,31 @@ test('regression: reconcile during background dispatch waits cleanly without 409
     assert.equal(cancelA.body.data.task.status, 'cancelled');
     assert.equal(interruptCalls, 1);
 
-    // Wait one tick so drainNext() has shifted Task B out of pendingDispatches and into dispatchingTaskIds
-    await new Promise((r) => setTimeout(r, 10));
+    const waitFor = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!(await predicate())) {
+        if (Date.now() > deadline) {
+          throw new Error('Timed out waiting for async test condition');
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    // Wait until Task B dispatch pauses at holdNextUpload (or is dispatching)
+    await waitFor(() => Boolean(releaseSecondDispatch));
     const reconcileMidDispatch = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/reconcile`, {
       method: 'POST',
     });
     assert.equal(reconcileMidDispatch.status, 200);
     assert.equal(reconcileMidDispatch.body.data.waiting, true);
 
-    // Release Task B dispatch and let it submit
+    // Release Task B dispatch and wait for it to finish submitting
     releaseSecondDispatch?.();
-    await new Promise((r) => setTimeout(r, 20));
-    const taskBAfter = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}`);
+    let taskBAfter = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}`);
+    await waitFor(async () => {
+      taskBAfter = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}`);
+      return taskBAfter.body.data.task.status === 'queued';
+    });
     assert.equal(taskBAfter.body.data.task.status, 'queued');
 
     // 4. Bug 2b: Concurrent reconcileTask completing Task B as succeeded while cancelTask awaits getQueue
@@ -660,7 +673,7 @@ test('regression: reconcile during background dispatch waits cleanly without 409
     };
 
     const cancelRacePromise = jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/cancel`, { method: 'POST' });
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => Boolean(releaseQueueCheck));
     const recB = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/reconcile`, { method: 'POST' });
     assert.equal(recB.status, 200);
     assert.equal(recB.body.data.task.status, 'succeeded');
@@ -679,7 +692,7 @@ test('regression: reconcile during background dispatch waits cleanly without 409
     assert.equal(taskC.status, 201);
     holdHistory = true;
     const recCPromise = jsonReq(baseUrl, `/api/render/tasks/${taskC.body.data.task.id}/reconcile`, { method: 'POST' });
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => Boolean(releaseHistory));
     const cancelC = await jsonReq(baseUrl, `/api/render/tasks/${taskC.body.data.task.id}/cancel`, { method: 'POST' });
     assert.equal(cancelC.status, 200);
     assert.equal(cancelC.body.data.task.status, 'cancelled');
@@ -687,6 +700,228 @@ test('regression: reconcile during background dispatch waits cleanly without 409
     const recC = await recCPromise;
     assert.equal(recC.status, 200);
     assert.equal(recC.body.data.task.status, 'cancelled');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('regression(gate2): ComfySerialQueue holds exclusiveRunning across waiter handoffs with zero microtask race', async () => {
+  const queue = new ComfySerialQueue();
+  const events: string[] = [];
+  let concurrent = 0;
+  let maxConcurrent = 0;
+
+  assert.equal(queue.tryAcquireTask('t1'), true);
+  events.push('t1-start');
+
+  const w1Promise = queue.runExclusive(async () => {
+    concurrent += 1;
+    maxConcurrent = Math.max(maxConcurrent, concurrent);
+    events.push('w1-start');
+    assert.equal(queue.tryAcquireTask('t2-during-w1'), false);
+    await new Promise((r) => setTimeout(r, 15));
+    events.push('w1-end');
+    concurrent -= 1;
+    return 'w1';
+  });
+
+  // Release t1 and in the SAME synchronous turn attempt tryAcquireTask('t2') and a second runExclusive W2
+  queue.releaseTask('t1');
+  events.push('t1-released');
+  const acquiredT2Immediately = queue.tryAcquireTask('t2');
+  assert.equal(acquiredT2Immediately, false);
+
+  let w2Promise!: Promise<string>;
+  w2Promise = queue.runExclusive(async () => {
+    concurrent += 1;
+    maxConcurrent = Math.max(maxConcurrent, concurrent);
+    events.push('w2-start');
+    assert.equal(queue.tryAcquireTask('t2-during-w2'), false);
+    await new Promise((r) => setTimeout(r, 10));
+    events.push('w2-end');
+    concurrent -= 1;
+    return 'w2';
+  });
+
+  // Also enqueue 't2' dispatch in the same synchronous turn to verify it never overlaps W1 or W2
+  let resolveT2Dispatch!: () => void;
+  const t2Done = new Promise<void>((resolve) => {
+    resolveT2Dispatch = resolve;
+  });
+  queue.enqueueTaskDispatch('t2', async () => {
+    concurrent += 1;
+    maxConcurrent = Math.max(maxConcurrent, concurrent);
+    events.push('t2-start');
+    await new Promise((r) => setTimeout(r, 5));
+    events.push('t2-end');
+    concurrent -= 1;
+    queue.releaseTask('t2');
+    resolveT2Dispatch();
+  });
+
+  const [r1, r2] = await Promise.all([w1Promise, w2Promise]);
+  await t2Done;
+
+  assert.equal(r1, 'w1');
+  assert.equal(r2, 'w2');
+  assert.equal(maxConcurrent, 1);
+  assert.deepEqual(events, ['t1-start', 't1-released', 'w1-start', 'w1-end', 'w2-start', 'w2-end', 't2-start', 't2-end']);
+  assert.equal(queue.isIdle(), true);
+});
+
+test('regression(gate2): concurrent POST /api/render/tasks with same Idempotency-Key never throws 500 even after first advances to queued', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'render-enhanced-idemp-race-'));
+  const database = createDatabase(':memory:');
+  const contentStore = new ContentAddressedStore(root);
+  const assets = new AssetsRepository(database);
+  const stored = await contentStore.put(PNG, 'idemp.png');
+  const asset = assets.create({
+    kind: 'reference',
+    source: 'test',
+    sha256: stored.sha256,
+    mime: stored.mime,
+    extension: stored.extension,
+    byteSize: stored.byteSize,
+    width: 1,
+    height: 1,
+    storageKey: stored.storageKey,
+    metadataStatus: 'confirmed',
+  });
+
+  let uploadCalls = 0;
+  let promptCalls = 0;
+  let holdFirstUploadBatch = true;
+  let releaseUploadBatch: (() => void) | undefined;
+
+  const comfyClient = new ComfyClient({
+    baseUrl: 'http://comfy-idemp.test',
+    fetch: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/upload/image')) {
+        uploadCalls += 1;
+        if (holdFirstUploadBatch && uploadCalls === 1) {
+          holdFirstUploadBatch = false;
+          await new Promise<void>((resolve) => {
+            releaseUploadBatch = resolve;
+          });
+        }
+        return new Response(JSON.stringify({ name: `up-${uploadCalls}.png`, subfolder: '', type: 'input' }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/prompt')) {
+        promptCalls += 1;
+        return new Response(JSON.stringify({ prompt_id: `idemp-prompt-${promptCalls}` }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/queue')) {
+        return new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('{}', { headers: { 'content-type': 'application/json' } });
+    },
+  });
+
+  const server = createBusinessServer({ database, contentStore, comfyClient });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const payload = JSON.stringify({
+      assetId: asset.id,
+      poseAssetId: asset.id,
+      wardrobeAssetId: asset.id,
+      quality: 'fast',
+    });
+
+    // 1. Overlapping HTTP POSTs sharing Idempotency-Key while prepareBusinessWorkflowOnce is in flight
+    const req1 = jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'race-same-key' },
+      body: payload,
+    });
+    const deadline = Date.now() + 2000;
+    while (!releaseUploadBatch) {
+      if (Date.now() > deadline) throw new Error('Timed out waiting for upload gate');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const req2 = jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'race-same-key' },
+      body: payload,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    releaseUploadBatch();
+
+    const [res1, res2] = await Promise.all([req1, req2]);
+    assert.equal(res1.status, 201);
+    assert.equal(res2.status, 201);
+    assert.equal(res1.body.data.task.id, res2.body.data.task.id);
+    assert.equal([Boolean(res1.body.data.reused), Boolean(res2.body.data.reused)].filter(Boolean).length, 1);
+    assert.equal(uploadCalls, 3);
+    assert.equal(promptCalls, 1);
+
+    const ledgerRows = database
+      .prepare('SELECT delta FROM credit_ledger WHERE task_id = ?')
+      .all(res1.body.data.task.id) as Array<{ delta: number }>;
+    assert.equal(ledgerRows.length, 1);
+    assert.equal(ledgerRows[0]?.delta, -1);
+
+    // 2. Deterministic TOCTOU: Request 1 has already advanced to 'queued' before Request 2 enters DB transaction
+    const renderService = new RenderService({ database, contentStore, comfyClient });
+    const repo = renderService.taskRepository;
+    const origFind = repo.findTaskByIdempotencyKey.bind(repo);
+    let hideOnce = true;
+    repo.findTaskByIdempotencyKey = (key: string) => {
+      if (hideOnce && key === 'race-same-key') {
+        hideOnce = false;
+        return undefined;
+      }
+      return origFind(key);
+    };
+    const queuedTask = origFind('race-same-key');
+    assert(queuedTask);
+    assert.equal(queuedTask.status, 'queued');
+
+    const lateSamePayload = await renderService.createTask(
+      { assetId: asset.id, poseAssetId: asset.id, wardrobeAssetId: asset.id, quality: 'fast' },
+      'race-same-key',
+    );
+    assert.equal(lateSamePayload.reused, true);
+    assert.equal(lateSamePayload.task.id, queuedTask.id);
+    assert.equal(lateSamePayload.task.status, 'queued');
+
+    // Mismatched payload under same TOCTOU race returns 409 IDEMPOTENCY_CONFLICT (not 500)
+    hideOnce = true;
+    await assert.rejects(
+      () =>
+        renderService.createTask(
+          { assetId: asset.id, poseAssetId: asset.id, wardrobeAssetId: asset.id, quality: 'hd' },
+          'race-same-key',
+        ),
+      (err: unknown) => err instanceof RenderServiceError && err.code === 'IDEMPOTENCY_CONFLICT' && err.status === 409,
+    );
+    repo.findTaskByIdempotencyKey = origFind;
+
+    // 3. HTTP-level mismatched payload with same Idempotency-Key returns 409 IDEMPOTENCY_CONFLICT
+    const conflictRes = await jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'race-same-key' },
+      body: JSON.stringify({
+        assetId: asset.id,
+        poseAssetId: asset.id,
+        wardrobeAssetId: asset.id,
+        quality: 'hd',
+      }),
+    });
+    assert.equal(conflictRes.status, 409);
+    assert.equal(conflictRes.body.error.code, 'RENDER_IDEMPOTENCY_CONFLICT');
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
     database.close();

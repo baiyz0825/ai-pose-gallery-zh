@@ -25,7 +25,7 @@ test('serves the catalog manifest and catalog files through read-only routes', a
     contentStore: new ContentAddressedStore(path.join(root, 'user-assets')),
     catalog: new CatalogRepository(new CatalogStore(catalogRoot)),
   });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;

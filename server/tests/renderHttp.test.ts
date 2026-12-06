@@ -15,7 +15,7 @@ test('unconfigured ComfyUI returns a stable configuration error without construc
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-unconfigured-'));
   const database = createDatabase(':memory:');
   const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root) });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}`;
@@ -53,7 +53,7 @@ test('malformed render request bodies return stable client errors', async () => 
   const root = await mkdtemp(path.join(tmpdir(), 'render-http-invalid-'));
   const database = createDatabase(':memory:');
   const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root), comfyClient: new ComfyClient({ baseUrl: 'http://comfy.test', fetch: async () => new Response('{}') }) });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}`;
@@ -76,7 +76,7 @@ test('unknown reconcile outcome uses a non-success HTTP status', async () => {
   const assetId = createReferenceAsset(database);
   const comfyClient = new ComfyClient({ baseUrl: 'http://comfy.test', fetch: async () => { throw new Error('connection reset'); } });
   const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root), comfyClient });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}`;
@@ -107,7 +107,7 @@ test('completed history without output images returns a retryable HTTP outcome',
     return new Response(JSON.stringify({ 'empty-output-prompt': { status: { status_str: 'success', completed: true }, outputs: {} } }), { headers: { 'content-type': 'application/json' } });
   } });
   const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root), comfyClient });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}`;
@@ -141,7 +141,7 @@ test('render HTTP routes create, query, reconcile, and return results', async ()
     return new Response(PNG, { headers: { 'content-type': 'image/png' } });
   } });
   const server = createBusinessServer({ database, contentStore: new ContentAddressedStore(root), comfyClient });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}`;
