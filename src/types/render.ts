@@ -5,6 +5,7 @@ export type RenderJsonObject = { [key: string]: RenderJsonValue }
 export type RenderTaskStatus = 'pending' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'completed'
 export type RenderOutcome = 'accepted' | 'unknown_submission' | 'temporary' | 'terminal_failure'
 export type RenderErrorCode = 'unknown_submission' | 'temporary' | 'terminal_failure' | 'output_conflict'
+export type RenderQualityTier = 'fast' | 'standard' | 'hd'
 
 export interface RenderRecipeInputRequest {
   inputKind: string
@@ -32,12 +33,17 @@ export interface RenderRecipe {
 }
 
 export interface CreateRenderTaskRequest {
-  recipeId: string
-  recipeVersion: number
+  recipeId?: string
+  recipeVersion?: number
   assetId?: string
   wardrobeItemVersionId?: string
   outfitVersionId?: string
+  wardrobeAssetId?: string
   poseAssetId?: string
+  poseVariant?: string
+  quality?: RenderQualityTier
+  outfitId?: string
+  bindToOutfit?: boolean
   prompt?: string
   seed?: number
 }
@@ -46,6 +52,9 @@ export interface RenderTask {
   id: string
   kind: string
   status: RenderTaskStatus
+  outfitId?: string | null
+  quality?: RenderQualityTier
+  creditCost?: number
   snapshot: RenderJsonValue
   idempotencyKey: string | null
   createdAt: string
@@ -82,6 +91,16 @@ export interface RenderTaskView {
   waiting?: boolean
   retryable?: boolean
   errorCode?: RenderErrorCode
+  quality?: RenderQualityTier
+  creditCost?: number
+  remainingCredits?: number
+}
+
+export interface RenderQueueStatus {
+  online: boolean
+  runningCount: number
+  pendingCount: number
+  comfyUrl: string | null
 }
 
 export interface RenderRecoveryRequest {
@@ -103,5 +122,7 @@ export interface RenderErrorBody {
 
 export type RenderRecipeResponse = RenderDataResponse<RenderRecipe>
 export type RenderTaskResponse = RenderDataResponse<RenderTaskView>
+export type RenderTaskListResponse = RenderDataResponse<RenderTaskView[]>
 export type RenderResultsResponse = RenderDataResponse<RenderResult[]>
 export type RenderReconcileResponse = RenderDataResponse<RenderTaskView>
+export type RenderQueueResponse = RenderDataResponse<RenderQueueStatus>

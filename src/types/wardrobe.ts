@@ -8,8 +8,11 @@ export type WardrobeCategory =
   | 'shoes'
   | 'accessory'
   | 'other'
+  | (string & {})
 
 export type WardrobeStatus = 'draft' | 'confirmed' | 'archived'
+export type WardrobeWearStatus = '可穿' | '在洗' | '待熨'
+export type WardrobeSeason = '春秋' | '夏季' | '冬季' | '四季'
 
 export type WardrobeAssetKind = 'reference' | 'wardrobe' | 'generated'
 export type WardrobeAssetMetadataStatus = 'pending' | 'parsed' | 'confirmed' | 'failed'
@@ -29,12 +32,23 @@ export interface WardrobeAssetSummary {
   contentUrl: string
 }
 
+export interface WardrobeCategoryRecord {
+  id: string
+  name: string
+  legacyKey: string | null
+  sortOrder: number
+  isBuiltin: boolean
+  itemCount: number
+}
+
 export interface WardrobeVersion {
   id: string
   version: number
   assetId: string
   createdAt: string
   assetContentUrl: string
+  cutoutAssetId?: string | null
+  cutoutContentUrl?: string | null
   name: string
   category: WardrobeCategory
   status: WardrobeStatus
@@ -46,6 +60,17 @@ export interface WardrobeItem {
   id: string
   slug: string
   status: WardrobeStatus
+  favorite?: boolean
+  wearCount?: number
+  lastWornAt?: string | null
+  lastWornDays?: number | null
+  wearStatus?: WardrobeWearStatus
+  season?: WardrobeSeason
+  colorHex?: string
+  colorName?: string
+  size?: string
+  material?: string
+  archivedAt?: string | null
   createdAt: string
   currentVersion: WardrobeVersion
 }
@@ -67,13 +92,23 @@ export interface WardrobeAssetResponse {
 }
 
 export interface CreateWardrobeItemPayload {
-  slug: string
+  slug?: string
   name: string
   category: WardrobeCategory
   status?: Exclude<WardrobeStatus, 'archived'>
   tags?: string[]
   attributes?: unknown
   assetId: string
+  cutoutAssetId?: string
+  favorite?: boolean
+  wearStatus?: WardrobeWearStatus
+  season?: WardrobeSeason
+  colorHex?: string
+  colorName?: string
+  size?: string
+  material?: string
+  lastWornAt?: string
+  wearCount?: number
 }
 
 export interface CreateWardrobeVersionPayload {
@@ -83,6 +118,75 @@ export interface CreateWardrobeVersionPayload {
   tags?: string[]
   attributes?: unknown
   assetId?: string
+  cutoutAssetId?: string | null
+}
+
+export interface PatchWardrobeItemPayload {
+  name?: string
+  category?: WardrobeCategory
+  status?: WardrobeStatus
+  tags?: string[]
+  attributes?: unknown
+  assetId?: string
+  cutoutAssetId?: string | null
+  favorite?: boolean
+  wearStatus?: WardrobeWearStatus
+  season?: WardrobeSeason
+  colorHex?: string
+  colorName?: string
+  size?: string
+  material?: string
+  wearCount?: number
+  lastWornAt?: string | null
+}
+
+export interface WardrobeHealthSummary {
+  score: number
+  activeCount: number
+  outfitCount: number
+  idleCount: number
+  idleItems: WardrobeItem[]
+  categoryDistribution: Record<string, number>
+  statusDistribution: Record<string, number>
+}
+
+export interface SmartImportDraft {
+  id: string
+  assetId: string
+  cutoutAssetId?: string | null
+  imageUrl: string
+  name: string
+  category: string
+  season: WardrobeSeason
+  colorHex?: string
+  colorName?: string
+  material?: string
+  tags?: string[]
+  confidence: number
+  duplicate?: boolean
+  duplicateItemId?: string
+}
+
+export interface SmartImportAnalyzeResponse {
+  sessionId: string
+  mode: 'vlm' | 'florence2' | 'fallback'
+  drafts: SmartImportDraft[]
+}
+
+export interface CommitWardrobeImportPayload {
+  sessionId?: string
+  items: Array<{
+    name: string
+    category: string
+    season: WardrobeSeason
+    assetId: string
+    cutoutAssetId?: string | null
+    colorHex?: string
+    colorName?: string
+    size?: string
+    material?: string
+    tags?: string[]
+  }>
 }
 
 export type WardrobeItemCreatePayload = CreateWardrobeItemPayload
