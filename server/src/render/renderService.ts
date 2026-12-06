@@ -717,6 +717,17 @@ export class RenderService {
     let created: ReturnType<RenderTasksRepository['createTaskWithComfyJob']>;
     try {
       created = this.options.database.transaction(() => {
+        const concurrent = this.render.findTaskByIdempotencyKey(requestKey);
+        if (concurrent) {
+          if (JSON.stringify(concurrent.snapshot) !== JSON.stringify(snapshot)) {
+            throw new RenderServiceError('IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used for a different payload', 409);
+          }
+          const concurrentJob = this.render.listComfyJobs(concurrent.id)[0];
+          if (!concurrentJob) {
+            throw new Error(`Task ${concurrent.id} has no Comfy job`);
+          }
+          return { task: concurrent, job: concurrentJob, reused: true };
+        }
         const res = this.render.createTaskWithComfyJob({
           task: { kind: 'render', status: 'pending', snapshot, idempotencyKey: requestKey },
           job: {
@@ -748,7 +759,11 @@ export class RenderService {
       })();
     } catch (error) {
       if (error instanceof RenderServiceError) throw error;
-      if (error instanceof Error && /UNIQUE constraint failed: tasks\.idempotency_key/i.test(error.message)) {
+      if (
+        error instanceof Error &&
+        (/UNIQUE constraint failed: tasks\.idempotency_key/i.test(error.message) ||
+          /Task idempotency conflict/i.test(error.message))
+      ) {
         const concurrent = this.render.findTaskByIdempotencyKey(requestKey);
         if (concurrent && JSON.stringify(concurrent.snapshot) === JSON.stringify(snapshot)) {
           return { ...this.view(concurrent.id), reused: true };
