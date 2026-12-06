@@ -367,6 +367,196 @@ function assertRenderPersistenceDataCompatible(database: SqliteDatabase): void {
   if (mismatchedResult) throw new Error(`Cannot harden result task ownership: result ${mismatchedResult.id} references a Comfy job for another task`);
 }
 
+const wardrobeCategoriesAndMetadataSql = `
+CREATE TABLE IF NOT EXISTS wardrobe_categories (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL UNIQUE,
+  legacy_key TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_builtin INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+INSERT OR IGNORE INTO wardrobe_categories (id, name, legacy_key, sort_order, is_builtin) VALUES
+  ('cat-outerwear', '外套', 'outerwear', 10, 1),
+  ('cat-upper', '上衣', 'upper', 20, 1),
+  ('cat-inner', '内搭', 'inner', 30, 1),
+  ('cat-underwear', '内衣', 'underwear', 35, 1),
+  ('cat-lower', '下装', 'lower', 40, 1),
+  ('cat-onepiece', '连衣裙', 'onepiece', 50, 1),
+  ('cat-socks', '袜饰', 'socks', 60, 1),
+  ('cat-shoes', '鞋履', 'shoes', 70, 1),
+  ('cat-bag', '包袋', 'bag', 80, 1),
+  ('cat-hat', '帽子', 'hat', 90, 1),
+  ('cat-accessory', '配饰', 'accessory', 100, 1),
+  ('cat-other', '其他', 'other', 999, 1);
+
+ALTER TABLE wardrobe_items ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1));
+ALTER TABLE wardrobe_items ADD COLUMN wear_count INTEGER NOT NULL DEFAULT 0 CHECK (wear_count >= 0);
+ALTER TABLE wardrobe_items ADD COLUMN last_worn_at TEXT;
+ALTER TABLE wardrobe_items ADD COLUMN wear_status TEXT NOT NULL DEFAULT '可穿' CHECK (wear_status IN ('可穿', '在洗', '待熨'));
+ALTER TABLE wardrobe_items ADD COLUMN season TEXT NOT NULL DEFAULT '四季' CHECK (season IN ('春秋', '夏季', '冬季', '四季'));
+ALTER TABLE wardrobe_items ADD COLUMN color_hex TEXT NOT NULL DEFAULT '#DDD5C7';
+ALTER TABLE wardrobe_items ADD COLUMN color_name TEXT NOT NULL DEFAULT '自然中性';
+ALTER TABLE wardrobe_items ADD COLUMN size TEXT NOT NULL DEFAULT 'M';
+ALTER TABLE wardrobe_items ADD COLUMN material TEXT NOT NULL DEFAULT '';
+ALTER TABLE wardrobe_items ADD COLUMN archived_at TEXT;
+
+ALTER TABLE outfits ADD COLUMN scene TEXT NOT NULL DEFAULT '日常通勤';
+ALTER TABLE outfits ADD COLUMN season TEXT NOT NULL DEFAULT '春秋';
+ALTER TABLE outfits ADD COLUMN temp_range TEXT NOT NULL DEFAULT '18°C – 24°C';
+ALTER TABLE outfits ADD COLUMN style_tags_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(style_tags_json));
+ALTER TABLE outfits ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+ALTER TABLE outfits ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1));
+ALTER TABLE outfits ADD COLUMN wear_count INTEGER NOT NULL DEFAULT 0 CHECK (wear_count >= 0);
+ALTER TABLE outfits ADD COLUMN last_worn_date TEXT;
+ALTER TABLE outfits ADD COLUMN try_on_asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL;
+ALTER TABLE outfits ADD COLUMN try_on_result_id TEXT REFERENCES results(id) ON DELETE SET NULL;
+ALTER TABLE outfits ADD COLUMN try_on_meta_json TEXT CHECK (try_on_meta_json IS NULL OR json_valid(try_on_meta_json));
+ALTER TABLE outfits ADD COLUMN updated_at TEXT;
+ALTER TABLE outfits ADD COLUMN deleted_at TEXT;
+
+ALTER TABLE outfit_versions ADD COLUMN canonical_asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL;
+
+ALTER TABLE tasks ADD COLUMN outfit_id TEXT REFERENCES outfits(id) ON DELETE SET NULL;
+ALTER TABLE tasks ADD COLUMN quality TEXT NOT NULL DEFAULT 'standard' CHECK (quality IN ('fast', 'standard', 'hd'));
+ALTER TABLE tasks ADD COLUMN credit_cost INTEGER NOT NULL DEFAULT 0 CHECK (credit_cost >= 0);
+`;
+
+const atelierHubTablesSql = `
+CREATE TABLE IF NOT EXISTS inspirations (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL,
+  outfit_id TEXT REFERENCES outfits(id) ON DELETE SET NULL,
+  outfit_version_id TEXT REFERENCES outfit_versions(id) ON DELETE SET NULL,
+  result_id TEXT REFERENCES results(id) ON DELETE SET NULL,
+  asset_id TEXT NOT NULL REFERENCES asset_objects(id) ON DELETE CASCADE,
+  scene TEXT NOT NULL DEFAULT '日常通勤',
+  date TEXT NOT NULL,
+  calendar_day INTEGER,
+  item_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(item_ids_json)),
+  pose_label TEXT NOT NULL DEFAULT '',
+  portrait_label TEXT NOT NULL DEFAULT '',
+  quality TEXT NOT NULL DEFAULT '标准画质',
+  seed TEXT NOT NULL DEFAULT '',
+  favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_inspirations_outfit_id ON inspirations(outfit_id);
+CREATE INDEX IF NOT EXISTS idx_inspirations_date ON inspirations(date);
+
+CREATE TABLE IF NOT EXISTS calendar_records (
+  date TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  item_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(item_ids_json)),
+  outfit_id TEXT REFERENCES outfits(id) ON DELETE SET NULL,
+  inspiration_id TEXT REFERENCES inspirations(id) ON DELETE SET NULL,
+  try_on_asset_id TEXT REFERENCES asset_objects(id) ON DELETE SET NULL,
+  weather TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS user_references (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('poses', 'costumes', 'portraits')),
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  asset_id TEXT NOT NULL REFERENCES asset_objects(id) ON DELETE CASCADE,
+  item_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(item_ids_json)),
+  pose_style TEXT,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_user_references_kind ON user_references(kind);
+
+CREATE TABLE IF NOT EXISTS reference_favorites (
+  ref_key TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('poses', 'costumes', 'portraits')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY NOT NULL,
+  value_json TEXT NOT NULL CHECK (json_valid(value_json)),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS credit_ledger (
+  id TEXT PRIMARY KEY NOT NULL,
+  week_key TEXT NOT NULL,
+  delta INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_week_key ON credit_ledger(week_key);
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_task_id ON credit_ledger(task_id);
+`;
+
+const searchFtsAndImportSessionsSql = `
+CREATE VIRTUAL TABLE IF NOT EXISTS wardrobe_search_fts USING fts5(
+  item_id UNINDEXED,
+  name,
+  category,
+  color_name,
+  material,
+  tags_text,
+  tokenize='unicode61'
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS outfit_search_fts USING fts5(
+  outfit_id UNINDEXED,
+  name,
+  scene,
+  temp_range,
+  style_tags_text,
+  notes,
+  member_text,
+  tokenize='unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS import_sessions (
+  id TEXT PRIMARY KEY NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'analyzed', 'committed', 'failed')),
+  drafts_json TEXT NOT NULL CHECK (json_valid(drafts_json)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+INSERT INTO wardrobe_search_fts (item_id, name, category, color_name, material, tags_text)
+SELECT
+  wi.id,
+  COALESCE(json_extract(wiv.snapshot_json, '$.name'), wi.slug),
+  COALESCE(json_extract(wiv.snapshot_json, '$.category'), 'other'),
+  wi.color_name,
+  wi.material,
+  COALESCE((SELECT group_concat(value, ' ') FROM json_each(COALESCE(json_extract(wiv.snapshot_json, '$.tags'), '[]'))), '')
+FROM wardrobe_items wi
+JOIN wardrobe_item_versions wiv
+  ON wiv.wardrobe_item_id = wi.id
+ AND wiv.version = (SELECT MAX(v2.version) FROM wardrobe_item_versions v2 WHERE v2.wardrobe_item_id = wi.id)
+WHERE wi.status <> 'archived';
+
+INSERT INTO outfit_search_fts (outfit_id, name, scene, temp_range, style_tags_text, notes, member_text)
+SELECT
+  o.id,
+  o.name,
+  o.scene,
+  o.temp_range,
+  COALESCE((SELECT group_concat(value, ' ') FROM json_each(o.style_tags_json)), ''),
+  o.notes,
+  COALESCE((
+    SELECT group_concat(COALESCE(json_extract(ovm.snapshot_json, '$.name'), ''), ' ')
+    FROM outfit_version_members ovm
+    WHERE ovm.outfit_version_id = ov.id
+  ), '')
+FROM outfits o
+JOIN outfit_versions ov
+  ON ov.outfit_id = o.id
+ AND ov.version = (SELECT MAX(ov2.version) FROM outfit_versions ov2 WHERE ov2.outfit_id = o.id)
+WHERE o.deleted_at IS NULL;
+`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { version: 1, name: 'initial_business_schema', sql: initialSchemaSql },
   { version: 2, name: 'harden_business_schema', sql: hardeningSchemaSql },
@@ -393,6 +583,9 @@ CREATE UNIQUE INDEX idx_results_idempotency_key ON results(idempotency_key) WHER
     sql: renderPersistenceSchemaSql,
   },
   { version: 6, name: 'builtin_records', sql: builtinRecordsSchemaSql },
+  { version: 7, name: 'wardrobe_categories_and_extended_metadata', sql: wardrobeCategoriesAndMetadataSql },
+  { version: 8, name: 'atelier_hub_tables', sql: atelierHubTablesSql },
+  { version: 9, name: 'search_fts_and_import_sessions', sql: searchFtsAndImportSessionsSql },
 ];
 
 export function findSchemaMigration(version: number, name?: string): SchemaMigrationDefinition {

@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  computeMagazineLayout,
+  computeMannequinLayout,
+} from '../src/components/atelier/OutfitCollage'
+import {
+  applyOutfitItemToggle,
+  computeSmartShuffle,
+  deriveOutfitMetadata,
+  getVisibleComposeCategories,
+  normalizeCategoryToZh,
+} from '../src/lib/composeRules'
+import {
+  computeExportPlacements,
+  OUTFIT_EXPORT_HEIGHT,
+  OUTFIT_EXPORT_WIDTH,
+} from '../src/lib/outfitCanvasExport'
+import type { WardrobeCategoryRecord, WardrobeItem } from '../src/types/wardrobe'
+
+const makeItem = (
+  id: string,
+  name: string,
+  category: string,
+  overrides: Partial<WardrobeItem> = {},
+): WardrobeItem => ({
+  id,
+  slug: id,
+  status: 'confirmed',
+  season: '春秋',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  currentVersion: {
+    id: `${id}-v1`,
+    version: 1,
+    assetId: `${id}-asset`,
+    assetContentUrl: `/api/assets/${id}-asset/content`,
+    name,
+    category,
+    status: 'confirmed',
+    tags: ['通勤', '极简'],
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  ...overrides,
+})
+
+test('normalizes legacy English and Chinese categories consistently', () => {
+  assert.equal(normalizeCategoryToZh('upper'), '上衣')
+  assert.equal(normalizeCategoryToZh('onepiece'), '连衣裙')
+  assert.equal(normalizeCategoryToZh('outerwear'), '外套')
+  assert.equal(normalizeCategoryToZh('围巾'), '围巾')
+  assert.equal(normalizeCategoryToZh(''), '其他')
+})
+
+test('filters empty underwear/other categories unless items exist and keeps custom categories', () => {
+  const backendCats: WardrobeCategoryRecord[] = [
+    { id: 'c1', name: '外套', legacyKey: 'outerwear', sortOrder: 10, isBuiltin: true, itemCount: 1 },
+    { id: 'c2', name: '内衣', legacyKey: 'underwear', sortOrder: 35, isBuiltin: true, itemCount: 0 },
+    { id: 'c3', name: '其他', legacyKey: 'other', sortOrder: 999, isBuiltin: true, itemCount: 0 },
+    { id: 'c4', name: '围巾', legacyKey: null, sortOrder: 1000, isBuiltin: false, itemCount: 0 },
+  ]
+  const visibleEmpty = getVisibleComposeCategories(backendCats, [])
+  assert.deepEqual(visibleEmpty, ['外套', '围巾'])
+
+  const withOther = getVisibleComposeCategories(backendCats, [makeItem('x', 'Other', 'other')])
+  assert.deepEqual(withOther, ['外套', '其他', '围巾'])
+})
+
+test('enforces 1-item-per-category replacement and dress vs upper/lower mutual exclusion', () => {
+  const coat = makeItem('coat', '风衣', '外套')
+  const top1 = makeItem('top1', '白衬衫', 'upper')
+  const top2 = makeItem('top2', '针织衫', '上衣')
+  const bottom = makeItem('bottom', '阔腿裤', 'lower')
+  const dress = makeItem('dress', '红裙', 'onepiece')
+  const bag = makeItem('bag', '托特包', '包袋')
+  const wardrobe = [coat, top1, top2, bottom, dress, bag]
+
+  // Same category replaces old item
+  const r1 = applyOutfitItemToggle(['coat', 'top1', 'bottom'], top2, wardrobe)
+  assert.equal(r1.reason, 'replaced')
+  assert.deepEqual(r1.nextIds, ['coat', 'bottom', 'top2'])
+
+  // Choosing dress removes both upper & lower
+  const r2 = applyOutfitItemToggle(['coat', 'top1', 'bottom', 'bag'], dress, wardrobe)
+  assert.equal(r2.reason, 'dress_replaced_separates')
+  assert.deepEqual(r2.nextIds, ['coat', 'bag', 'dress'])
+
+  // Choosing top removes dress
+  const r3 = applyOutfitItemToggle(['coat', 'dress', 'bag'], top1, wardrobe)
+  assert.equal(r3.reason, 'separates_replaced_dress')
+  assert.deepEqual(r3.nextIds, ['coat', 'bag', 'top1'])
+
+  // Cannot remove the last remaining item when minOne=true
+  const r4 = applyOutfitItemToggle(['dress'], dress, wardrobe, { minOne: true })
+  assert.equal(r4.reason, 'min_one')
+  assert.deepEqual(r4.nextIds, ['dress'])
+
+  // Can remove last item when minOne=false
+  const r5 = applyOutfitItemToggle(['dress'], dress, wardrobe, { minOne: false })
+  assert.equal(r5.reason, 'removed')
+  assert.deepEqual(r5.nextIds, [])
+})
+
+test('smartShuffle preserves locked items and respects dress exclusion', () => {
+  const coat = makeItem('coat', '风衣', '外套')
+  const top = makeItem('top', '衬衫', '上衣')
+  const bottom = makeItem('bottom', '长裤', '下装')
+  const dress = makeItem('dress', '连衣裙', '连衣裙')
+  const shoes = makeItem('shoes', '乐福鞋', '鞋履')
+  const wardrobe = [coat, top, bottom, dress, shoes]
+
+  // Locked dress forces dress mode and excludes top/bottom
+  const shuffledDress = computeSmartShuffle(wardrobe, [dress, shoes], ['dress'], () => 0.9)
+  assert.ok(shuffledDress.includes('dress'))
+  assert.equal(shuffledDress.includes('top'), false)
+  assert.equal(shuffledDress.includes('bottom'), false)
+
+  // Locked top forces separates mode and excludes dress
+  const shuffledSep = computeSmartShuffle(wardrobe, [top], ['top'], () => 0.1)
+  assert.ok(shuffledSep.includes('top'))
+  assert.equal(shuffledSep.includes('dress'), false)
+})
+
+test('derives outfit metadata and computes 1024x1280 canvas export placements sorted by z', () => {
+  const coat = makeItem('coat', '风衣', '外套')
+  const top = makeItem('top', '衬衫', '上衣')
+  const bottom = makeItem('bottom', '长裤', '下装')
+  const items = [coat, top, bottom]
+
+  const meta = deriveOutfitMetadata(items)
+  assert.equal(meta.tempRange, '15°C – 22°C')
+  assert.deepEqual(meta.styleTags, ['通勤', '极简'])
+  assert.equal(meta.season, '春秋')
+
+  const manLayout = computeMannequinLayout(items)
+  assert.ok(manLayout.coat.z > manLayout.top.z)
+  assert.ok(manLayout.top.z > manLayout.bottom.z)
+
+  const magLayout = computeMagazineLayout(items)
+  assert.ok(magLayout.coat.x > magLayout.top.x)
+
+  const placements = computeExportPlacements(items, { mode: 'mannequin' })
+  assert.equal(placements.length, 3)
+  assert.ok(placements[0]!.z <= placements[1]!.z && placements[1]!.z <= placements[2]!.z)
+  const coatPlace = placements.find((p) => p.item.id === 'coat')!
+  assert.equal(coatPlace.xPx, (manLayout.coat.x / 100) * OUTFIT_EXPORT_WIDTH)
+  assert.equal(coatPlace.yPx, (manLayout.coat.y / 100) * OUTFIT_EXPORT_HEIGHT)
+  assert.equal(coatPlace.widthPx, (manLayout.coat.scale / 100) * OUTFIT_EXPORT_WIDTH)
+})

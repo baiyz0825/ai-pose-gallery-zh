@@ -1,4 +1,5 @@
-import { createFileRoute, Link } from '@tanstack/react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import {
   CheckIcon,
   ExternalLinkIcon,
@@ -6,259 +7,722 @@ import {
   EyeOffIcon,
   RotateCcwIcon,
   ScanSearchIcon,
-  SparklesIcon,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from '@/lib/notifications'
+import { testEngineConnection } from '@/api/atelier'
+import { renderQueueQuery } from '@/api/render'
+import { Icon } from '@/components/atelier/Icons'
 import { Field, Section } from '@/components/common/FormSection'
-import { PageHeader } from '@/components/common/PageHeader'
+import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { detectComfyUi, PROVIDER_META } from '@/services/aiGenerator'
+import { Textarea } from '@/components/ui/textarea'
+import { getLang, LANG_LABELS, LANGS, setLang, t } from '@/i18n'
+import {
+  autoDetectComfyMappings,
+  COMFYUI_WORKFLOW_TEMPLATES,
+  detectComfyUi,
+  parseComfyWorkflowNodes,
+  PROVIDER_META,
+} from '@/services/aiGenerator'
+import { QUALITY_META, useAtelier } from '@/store/atelierStore'
 import { useStudio } from '@/store/studioStore'
-import type { ImagePassMode, ImageProviderId } from '@/types/gallery'
-import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
 import { COMFY_CONNECTION_LABELS } from '@/store/useComfyConnection'
-import { t } from '@/i18n'
+import type { ImagePassMode, ImageProviderId } from '@/types/gallery'
+import type { RenderQualityTier } from '@/types/render'
 
 export const Route = createFileRoute('/settings')({
-  staticData: { title: 'API 配置' },
+  staticData: { title: '偏好设置' },
   component: SettingsPage,
 })
 
 const PROVIDER_ORDER: ImageProviderId[] = ['gemini', 'gpt', 'qwen', 'doubao', 'pixai', 'comfyui']
 
 function SettingsPage() {
-  const { apiConfig, updateApiConfig, updateProviderConfig, comfyConnection } = useStudio()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const {
+    settings,
+    remainingCredits,
+    weeklyBudget,
+    portraitChoices,
+    poseChoices,
+    studioRun,
+    updateAtelierSettings,
+  } = useAtelier()
+
+  const queueRes = useQuery({
+    ...renderQueueQuery,
+    refetchInterval: 8000,
+    retry: false,
+  })
+
+  const [vlmEndpoint, setVlmEndpoint] = useState(settings.vlmEndpoint)
+  const [vlmApiKey, setVlmApiKey] = useState('')
+  const [comfyEndpoint, setComfyEndpoint] = useState(settings.comfyEndpoint)
+  const [budgetDraft, setBudgetDraft] = useState(settings.weeklyBudget)
+  const [testingTarget, setTestingTarget] = useState<'vlm' | 'comfyui' | null>(null)
+  const [showAdvancedCompat, setShowAdvancedCompat] = useState(false)
+
+  // Legacy 6-provider state (compatibility mode)
+  const {
+    apiConfig,
+    updateApiConfig,
+    updateProviderConfig,
+    updateComfyUiParams,
+    comfyConnection,
+  } = useStudio()
   const [showKey, setShowKey] = useState(false)
-  const [testingComfy, setTestingComfy] = useState(false)
+  const [testingComfyCompat, setTestingComfyCompat] = useState(false)
+
+  useEffect(() => {
+    setVlmEndpoint(settings.vlmEndpoint)
+    setComfyEndpoint(settings.comfyEndpoint)
+    setBudgetDraft(settings.weeklyBudget)
+  }, [settings.vlmEndpoint, settings.comfyEndpoint, settings.weeklyBudget])
+
+  const queueStatus = queueRes.data ?? {
+    online: false,
+    runningCount: 0,
+    pendingCount: 0,
+    comfyUrl: null,
+  }
+
+  const handleTestConnection = async (target: 'vlm' | 'comfyui') => {
+    const endpoint = (target === 'vlm' ? vlmEndpoint : comfyEndpoint).trim()
+    if (!endpoint) {
+      toast.error(t('请先填写服务地址'))
+      return
+    }
+    setTestingTarget(target)
+    try {
+      const res = await testEngineConnection({
+        target,
+        endpoint,
+        ...(target === 'vlm' && vlmApiKey.trim() ? { apiKey: vlmApiKey.trim() } : {}),
+      })
+      if (res.ok) {
+        toast.success(
+          t('{name} 在线（{ms}ms）· {info}', {
+            name: target === 'vlm' ? 'VLM' : 'ComfyUI',
+            ms: res.latencyMs,
+            info: res.info,
+          }),
+        )
+        void queryClient.invalidateQueries({ queryKey: ['render', 'queue'] })
+      } else {
+        toast.error(t('连接失败：{info}', { info: res.info }))
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('测试连接失败'))
+    } finally {
+      setTestingTarget(null)
+    }
+  }
+
+  const handleSaveEngineConfig = async () => {
+    try {
+      await updateAtelierSettings({
+        vlmEndpoint: vlmEndpoint.trim(),
+        comfyEndpoint: comfyEndpoint.trim(),
+        ...(vlmApiKey.trim() ? { vlmApiKey: vlmApiKey.trim() } : {}),
+      })
+      setVlmApiKey('')
+      await queryClient.invalidateQueries({ queryKey: ['render', 'queue'] })
+      toast.success(t('引擎连接配置已保存'))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('保存失败'))
+    }
+  }
 
   const pid = apiConfig.activeProvider
   const meta = PROVIDER_META[pid]
   const pCfg = apiConfig.providers[pid]
 
-  const handleDetectComfy = async () => {
-    setTestingComfy(true)
+  const handleDetectComfyCompat = async () => {
+    setTestingComfyCompat(true)
     try {
       const found = await detectComfyUi(pCfg.baseUrl, pCfg.apiKey)
       if (!found) {
-        toast.error(t('未找到可用的 ComfyUI，请确认已手动启动服务并填写正确的远程或本地地址'), {
-          duration: 10000,
-        })
+        toast.error(
+          t('未找到可用的 ComfyUI，请确认已手动启动服务并填写正确的远程或本地地址'),
+          { duration: 10000 },
+        )
         return
       }
       updateProviderConfig('comfyui', { baseUrl: found.baseUrl })
       toast.success(t('已识别：{info}（{url}）', { info: found.info, url: found.baseUrl }))
     } finally {
-      setTestingComfy(false)
+      setTestingComfyCompat(false)
     }
   }
 
+  const activePortraitTitle =
+    portraitChoices.find((r) => r.refKey === settings.defaultPortraitRef)?.title ||
+    settings.defaultPortraitRef
+  const activePoseTitle =
+    poseChoices.find((r) => r.refKey === settings.defaultPoseRef)?.title ||
+    settings.defaultPoseRef
+
   return (
-    <>
-      <PageHeader
-        title={t('API 接口配置')}
-        actions={
-          <Button size="sm" asChild>
-            <Link to="/studio">
-              <SparklesIcon className="size-4" />
-              {t('返回合成台')}
-            </Link>
-          </Button>
-        }
-      />
+    <section className="page-shell">
+      <header className="app-topbar">
+        <div className="topbar-left" />
+        <div className="topbar-center">
+          <h1 className="topbar-title">{t('偏好设置')}</h1>
+        </div>
+        <div className="topbar-right" />
+      </header>
 
-      {/* 五大协议切换标签 */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-        {PROVIDER_ORDER.map((id) => {
-          const itemMeta = PROVIDER_META[id]
-          const isActive = pid === id
-          const hasKey =
-            id === 'comfyui'
-              ? Boolean(apiConfig.providers.comfyui.baseUrl.trim())
-              : Boolean(apiConfig.providers[id].apiKey.trim())
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => updateApiConfig({ activeProvider: id })}
-              className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition-all ${
-                isActive
-                  ? 'border-primary bg-primary/6 font-semibold shadow-xs'
-                  : 'border-border/60 bg-card hover:bg-muted/40'
-              }`}
-            >
-              <span className="min-w-0"><span className="block text-sm leading-snug break-words">{t(itemMeta.name)}</span><span className="block text-xs font-normal text-muted-foreground">{id === 'comfyui' ? t(COMFY_CONNECTION_LABELS[comfyConnection.status]) : hasKey ? t('已配置') : t('未配置 Key')}</span></span>
-              <span
-                aria-hidden="true"
-                className={`size-2 shrink-0 rounded-full ${
-                  id === 'comfyui' && comfyConnection.status === 'connected' ? 'bg-emerald-500' : hasKey ? 'bg-amber-500' : 'bg-muted-foreground/30'
-                }`}
-                title={id === 'comfyui' ? t(COMFY_CONNECTION_LABELS[comfyConnection.status]) : hasKey ? t('已配置，尚未检测') : t('未配置 Key')}
-              />
-            </button>
-          )
-        })}
-      </div>
-
-      {pid === 'comfyui' && <ComfyConnectionStatus />}
-
-      {/* 当前厂商连接配置 */}
-      <Section
-        title={t('{name} 连接配置', { name: t(meta.name) })}
-        actions={
-          <div className="flex items-center gap-1.5">
-            {pid === 'comfyui' && (
-              <>
-                <Button variant="outline" size="sm" onClick={handleDetectComfy} disabled={testingComfy}>
-                  <ScanSearchIcon className="size-3.5" />
-                  {t('自动识别')}
-                </Button>
-              </>
-            )}
-            <Button variant="ghost" size="sm" asChild>
-              <a href={meta.docUrl} target="_blank" rel="noreferrer">
-                <ExternalLinkIcon className="size-3.5" />
-                {t('文档')}
-              </a>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                updateProviderConfig(pid, {
-                  baseUrl: meta.defaultBaseUrl,
-                  model: meta.models[0].value,
-                })
-                toast.success(t('已恢复默认'))
-              }}
-            >
-              <RotateCcwIcon className="size-3.5" />
-              {t('重置')}
-            </Button>
-          </div>
-        }
-      >
-        <Field
-          label={pid === 'comfyui' ? t('ComfyUI 地址 (Base URL)') : 'Base URL'}
-          hint={
-            pid === 'comfyui'
-              ? t('ComfyUI 是独立计算节点，请先由用户启动并填写远程地址；本地可选填 /comfy（仅在已配置代理时可用）。直连时可按需设置 --enable-cors-header "{origin}"。', { origin: typeof window !== 'undefined' ? window.location.origin : '*' })
-              : undefined
-          }
-        >
-          <Input
-            disabled={pid === 'pixai'}
-            type={pid === 'comfyui' ? 'text' : 'url'}
-            value={pCfg.baseUrl}
-            onChange={(e) => updateProviderConfig(pid, { baseUrl: e.target.value })}
-            placeholder={pid === 'comfyui' ? t('填写用户配置的 ComfyUI 地址') : meta.defaultBaseUrl}
-          />
-        </Field>
-
-        <Field label={pid === 'comfyui' ? t('API Key（可选，本地留空）') : 'API Key'}>
-          <div className="relative">
-            <Input
-              type={showKey ? 'text' : 'password'}
-              value={pCfg.apiKey}
-              onChange={(e) => updateProviderConfig(pid, { apiKey: e.target.value })}
-              placeholder={
-                pid === 'comfyui'
-                  ? t('本地 ComfyUI 无需填写，远程鉴权可填 Token')
-                  : t('输入 API Key（仅保存在本地浏览器）')
-              }
-              className="pr-10"
-            />
-            <button
-              type="button"
-              onClick={() => setShowKey((s) => !s)}
-              className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              {showKey ? <EyeOffIcon className="size-4" /> : <EyeIcon className="size-4" />}
-            </button>
-          </div>
-        </Field>
-
-        {pid !== 'comfyui' && (
-          <Field label={t('默认模型 ID')}>
-            <Select
-              value={pCfg.model}
-              onValueChange={(v) => updateProviderConfig(pid, { model: v })}
-            >
-              <SelectTrigger className="w-full font-mono text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {meta.models.map((m) => (
-                  <SelectItem key={m.value} value={m.value} className="font-mono text-xs">
-                    {t(m.label)}
-                  </SelectItem>
+      <div className="page-inner is-narrow">
+        {/* Group 1: AI Try-On Defaults */}
+        <div className="settings-group">
+          <span className="settings-group-title">{t('AI 试穿默认配置')}</span>
+          <div className="settings-card">
+            <div className="setting-row">
+              <div>
+                <strong>{t('默认底图')}</strong>
+                <small>{activePortraitTitle}</small>
+              </div>
+              <select
+                className="field-select compact"
+                value={settings.defaultPortraitRef}
+                onChange={(e) =>
+                  void updateAtelierSettings({ defaultPortraitRef: e.target.value })
+                }
+              >
+                {portraitChoices.map((p) => (
+                  <option key={p.refKey} value={p.refKey}>
+                    {p.title}
+                  </option>
                 ))}
-              </SelectContent>
-            </Select>
-          </Field>
-        )}
+              </select>
+            </div>
+            <div className="setting-row">
+              <div>
+                <strong>{t('默认动作姿势')}</strong>
+                <small>{activePoseTitle}</small>
+              </div>
+              <select
+                className="field-select compact"
+                value={settings.defaultPoseRef}
+                onChange={(e) =>
+                  void updateAtelierSettings({ defaultPoseRef: e.target.value })
+                }
+              >
+                {poseChoices.map((p) => (
+                  <option key={p.refKey} value={p.refKey}>
+                    {p.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="setting-row is-stack">
+              <div>
+                <strong>{t('默认试穿画质')}</strong>
+                <small>{t('本地人台组合、RAG 检索与衣橱管理永久零算力')}</small>
+              </div>
+              <div className="chip-row-inline">
+                {(['fast', 'standard', 'hd'] as RenderQualityTier[]).map((tier) => (
+                  <button
+                    key={tier}
+                    type="button"
+                    className={`chip-btn sm ${settings.quality === tier ? 'is-active' : ''}`}
+                    onClick={() => void updateAtelierSettings({ quality: tier })}
+                  >
+                    {t(QUALITY_META[tier].label)} · {t('{n}点', { n: QUALITY_META[tier].cost })}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
 
-        {pid !== 'comfyui' && pCfg.model === 'custom' && (
-          <Field label={t('自定义模型 ID')}>
-            <Input
-              value={pCfg.customModel}
-              onChange={(e) => updateProviderConfig(pid, { customModel: e.target.value })}
-              placeholder={pid === 'doubao' ? t('ep-2026xxxx 或模型 ID') : t('输入模型 ID')}
-              className="font-mono text-xs"
-            />
-          </Field>
-        )}
-      </Section>
-
-      {pid === 'comfyui' && (
-        <p className="text-sm text-muted-foreground">{t('模型由工作流决定。请返回合成台导入工作流，并设置人像、服装和姿势节点。')}</p>
-      )}
-
-      {/* 全局传输设置 */}
-      {pid === 'pixai' && <p className="text-sm text-muted-foreground">{t('支持 Tsubaki.3 和 Tsubaki.3 Flash，每次输出一张。人像、服装、姿势各一图，按原始图片上传；默认启用本站代理。Key 随请求发送到本站代理与 PixAI，请仅在可信部署上使用。')}</p>}
-      {pid !== 'comfyui' && (
-        <Section title={t('全局请求选项')}>
-          {pid !== 'pixai' && <Field label={t('参考图传参方式')}>
-            <Select
-              value={apiConfig.imagePassMode}
-              onValueChange={(v) => updateApiConfig({ imagePassMode: v as ImagePassMode })}
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="url">{t('传递图片 URL（免上传文件，推荐）')}</SelectItem>
-                <SelectItem value="base64">{t('转 Base64 编码传输')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>}
-
-          <Field
-            label={t('服务端 CORS 代理 (/api/proxy)')}
-            hint={t('默认关闭（浏览器直连）；切换到阿里云百炼 (Qwen)、火山方舟 (Doubao) 或 PixAI 时会自动开启。仅支持白名单域名（可通过服务端环境变量 PROXY_ALLOWED_ORIGINS 扩展）')}
-          >
-            <div className="flex h-9 items-center justify-between rounded-xl border bg-background px-3">
-              <span className="text-xs text-muted-foreground">
-                {apiConfig.useProxy ? t('已启用（解决跨域限制）') : t('已关闭（浏览器直连）')}
-              </span>
-              <Switch
-                checked={apiConfig.useProxy}
-                onCheckedChange={(v) => updateApiConfig({ useProxy: v })}
+        {/* Group 2: Budget & Queue */}
+        <div className="settings-group">
+          <span className="settings-group-title">{t('算力预算与队列')}</span>
+          <div className="settings-card">
+            <div className="setting-row is-stack">
+              <div className="setting-flex-between">
+                <strong>{t('每周算力上限')}</strong>
+                <span>
+                  {t('余 {rem} / {total} 点', { rem: remainingCredits, total: weeklyBudget })}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={80}
+                step={5}
+                className="atelier-range"
+                value={budgetDraft}
+                onChange={(e) => setBudgetDraft(Number(e.target.value))}
+                onMouseUp={() => {
+                  if (budgetDraft !== settings.weeklyBudget) {
+                    void updateAtelierSettings({ weeklyBudget: budgetDraft })
+                  }
+                }}
+                onTouchEnd={() => {
+                  if (budgetDraft !== settings.weeklyBudget) {
+                    void updateAtelierSettings({ weeklyBudget: budgetDraft })
+                  }
+                }}
+                onBlur={() => {
+                  if (budgetDraft !== settings.weeklyBudget) {
+                    void updateAtelierSettings({ weeklyBudget: budgetDraft })
+                  }
+                }}
               />
             </div>
-          </Field>
-        </Section>
-      )}
+            <div className="setting-row">
+              <div>
+                <strong>{t('当前队列状态')}</strong>
+                <small>
+                  {studioRun.status === 'running' || queueStatus.runningCount > 0
+                    ? t('{n} 个任务渲染中（排队 {p} 个）', {
+                        n: Math.max(1, queueStatus.runningCount),
+                        p: queueStatus.pendingCount,
+                      })
+                    : queueStatus.online
+                      ? t('空闲 · 即刻响应')
+                      : t('未检测到在线 ComfyUI 节点')}
+                </small>
+              </div>
+              <span
+                className={`status-dot-pill ${
+                  queueStatus.online || studioRun.status === 'running' ? '' : 'is-offline'
+                }`}
+              >
+                <i />
+                {studioRun.status === 'running' || queueStatus.runningCount > 0
+                  ? t('渲染中')
+                  : queueStatus.online
+                    ? t('在线')
+                    : t('离线')}
+              </span>
+            </div>
+          </div>
+        </div>
 
-      <div className="flex justify-end">
-        <Button size="sm" onClick={() => toast.success(t('配置已保存'))}>
-          <CheckIcon className="size-4" />
-          {t('保存配置')}
-        </Button>
+        {/* Group 3: VLM / ComfyUI Engine Connection */}
+        <div className="settings-group">
+          <span className="settings-group-title">{t('VLM / ComfyUI 引擎连接')}</span>
+          <div className="settings-card">
+            <div className="setting-row is-stack">
+              <div className="setting-flex-between">
+                <strong>{t('VLM 识别与 RAG 语义服务')}</strong>
+                <button
+                  type="button"
+                  className="chip-btn sm"
+                  disabled={testingTarget === 'vlm'}
+                  onClick={() => void handleTestConnection('vlm')}
+                >
+                  {testingTarget === 'vlm' ? t('测试中…') : t('测试连接')}
+                </button>
+              </div>
+              <input
+                className="field-input sm"
+                value={vlmEndpoint}
+                onChange={(e) => setVlmEndpoint(e.target.value)}
+                placeholder="https://api.openai.com/v1"
+              />
+              <input
+                type="password"
+                className="field-input sm"
+                value={vlmApiKey}
+                onChange={(e) => setVlmApiKey(e.target.value)}
+                placeholder={
+                  settings.hasVlmKey
+                    ? t('已配置密钥（{mask}），留空保持不变', {
+                        mask: settings.vlmApiKeyMasked || '****',
+                      })
+                    : t('可选：填写 VLM API Key')
+                }
+              />
+            </div>
+
+            <div className="setting-row is-stack">
+              <div className="setting-flex-between">
+                <strong>{t('ComfyUI 试穿渲染节点')}</strong>
+                <button
+                  type="button"
+                  className="chip-btn sm"
+                  disabled={testingTarget === 'comfyui'}
+                  onClick={() => void handleTestConnection('comfyui')}
+                >
+                  {testingTarget === 'comfyui' ? t('测试中…') : t('测试连接')}
+                </button>
+              </div>
+              <input
+                className="field-input sm"
+                value={comfyEndpoint}
+                onChange={(e) => setComfyEndpoint(e.target.value)}
+                placeholder="http://192.168.9.205:8188"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  className="btn-obsidian sm"
+                  onClick={() => void handleSaveEngineConfig()}
+                >
+                  {t('保存连接配置')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Group 4: Notifications & Guide */}
+        <div className="settings-group">
+          <span className="settings-group-title">{t('通知与说明')}</span>
+          <div className="settings-card">
+            <div className="setting-row">
+              <div>
+                <strong>{t('成片生成提醒')}</strong>
+                <small>{t('后台试穿完成后及时通知')}</small>
+              </div>
+              <button
+                type="button"
+                className={`switch-pill ${settings.notifyDone ? 'is-on' : ''}`}
+                onClick={() =>
+                  void updateAtelierSettings({ notifyDone: !settings.notifyDone })
+                }
+                aria-label={t('成片生成提醒')}
+              >
+                <span />
+              </button>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>{t('闲置衣物唤醒提醒')}</strong>
+                <small>{t('定期在灵感推荐中唤醒 90 天未穿单品')}</small>
+              </div>
+              <button
+                type="button"
+                className={`switch-pill ${settings.notifyIdle ? 'is-on' : ''}`}
+                onClick={() =>
+                  void updateAtelierSettings({ notifyIdle: !settings.notifyIdle })
+                }
+                aria-label={t('闲置衣物唤醒提醒')}
+              >
+                <span />
+              </button>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>{t('界面语言')}</strong>
+                <small>{t('支持中文、English 与 ไทย 切换')}</small>
+              </div>
+              <select
+                className="field-select compact"
+                value={getLang()}
+                onChange={(e) => void setLang(e.target.value as (typeof LANGS)[number])}
+              >
+                {LANGS.map((l) => (
+                  <option key={l} value={l}>
+                    {LANG_LABELS[l]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              className="setting-row is-clickable"
+              onClick={() => void navigate({ to: '/guide' })}
+            >
+              <div>
+                <strong>{t('使用说明与隐私免责声明')}</strong>
+                <small>{t('零算力机制、无头原图与真人成片说明')}</small>
+              </div>
+              <Icon name="chevron" size={17} />
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Compatibility Section: 6-Provider & Custom ComfyUI Workflow */}
+        <div className="settings-group">
+          <div className="settings-card">
+            <button
+              type="button"
+              className="setting-row is-clickable"
+              onClick={() => setShowAdvancedCompat((v) => !v)}
+            >
+              <div>
+                <strong>{t('高级模型引擎与工作流（兼容模式）')}</strong>
+                <small>{t('保留 6 厂商 API、自定义 ComfyUI 工作流 JSON 与节点映射')}</small>
+              </div>
+              <Icon name="chevron" size={17} />
+            </button>
+
+            {showAdvancedCompat && (
+              <div className="space-y-4 border-t p-4">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {PROVIDER_ORDER.map((id) => {
+                    const itemMeta = PROVIDER_META[id]
+                    const isActive = pid === id
+                    const hasKey =
+                      id === 'comfyui'
+                        ? Boolean(apiConfig.providers.comfyui.baseUrl.trim())
+                        : Boolean(apiConfig.providers[id].apiKey.trim())
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => updateApiConfig({ activeProvider: id })}
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition-all ${
+                          isActive
+                            ? 'border-primary bg-primary/6 font-semibold'
+                            : 'border-border/60 bg-card hover:bg-muted/40'
+                        }`}
+                      >
+                        <span className="min-w-0">
+                          <span className="block leading-snug break-words">{t(itemMeta.name)}</span>
+                          <span className="block text-[11px] font-normal text-muted-foreground">
+                            {id === 'comfyui'
+                              ? t(COMFY_CONNECTION_LABELS[comfyConnection.status])
+                              : hasKey
+                                ? t('已配置')
+                                : t('未配置 Key')}
+                          </span>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {pid === 'comfyui' && <ComfyConnectionStatus />}
+
+                <Section
+                  title={t('{name} 连接配置', { name: t(meta.name) })}
+                  actions={
+                    <div className="flex items-center gap-1.5">
+                      {pid === 'comfyui' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={handleDetectComfyCompat}
+                          disabled={testingComfyCompat}
+                        >
+                          <ScanSearchIcon className="size-3.5" />
+                          {t('自动识别')}
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="sm" asChild>
+                        <a href={meta.docUrl} target="_blank" rel="noreferrer">
+                          <ExternalLinkIcon className="size-3.5" />
+                          {t('文档')}
+                        </a>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          updateProviderConfig(pid, {
+                            baseUrl: meta.defaultBaseUrl,
+                            model: meta.models[0].value,
+                          })
+                          toast.success(t('已恢复默认'))
+                        }}
+                      >
+                        <RotateCcwIcon className="size-3.5" />
+                        {t('重置')}
+                      </Button>
+                    </div>
+                  }
+                >
+                  <Field label={pid === 'comfyui' ? t('ComfyUI 地址 (Base URL)') : 'Base URL'}>
+                    <Input
+                      disabled={pid === 'pixai'}
+                      type={pid === 'comfyui' ? 'text' : 'url'}
+                      value={pCfg.baseUrl}
+                      onChange={(e) => updateProviderConfig(pid, { baseUrl: e.target.value })}
+                      placeholder={
+                        pid === 'comfyui' ? t('填写用户配置的 ComfyUI 地址') : meta.defaultBaseUrl
+                      }
+                    />
+                  </Field>
+
+                  <Field label={pid === 'comfyui' ? t('API Key（可选，本地留空）') : 'API Key'}>
+                    <div className="relative">
+                      <Input
+                        type={showKey ? 'text' : 'password'}
+                        value={pCfg.apiKey}
+                        onChange={(e) => updateProviderConfig(pid, { apiKey: e.target.value })}
+                        placeholder={
+                          pid === 'comfyui'
+                            ? t('本地 ComfyUI 无需填写，远程鉴权可填 Token')
+                            : t('输入 API Key（仅保存在本地浏览器）')
+                        }
+                        className="pr-10"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowKey((s) => !s)}
+                        className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      >
+                        {showKey ? (
+                          <EyeOffIcon className="size-4" />
+                        ) : (
+                          <EyeIcon className="size-4" />
+                        )}
+                      </button>
+                    </div>
+                  </Field>
+
+                  {pid !== 'comfyui' && (
+                    <Field label={t('默认模型 ID')}>
+                      <Select
+                        value={pCfg.model}
+                        onValueChange={(v) => updateProviderConfig(pid, { model: v })}
+                      >
+                        <SelectTrigger className="w-full font-mono text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {meta.models.map((m) => (
+                            <SelectItem key={m.value} value={m.value} className="font-mono text-xs">
+                              {t(m.label)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  )}
+
+                  {pid !== 'comfyui' && pCfg.model === 'custom' && (
+                    <Field label={t('自定义模型 ID')}>
+                      <Input
+                        value={pCfg.customModel}
+                        onChange={(e) =>
+                          updateProviderConfig(pid, { customModel: e.target.value })
+                        }
+                        placeholder={
+                          pid === 'doubao' ? t('ep-2026xxxx 或模型 ID') : t('输入模型 ID')
+                        }
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                  )}
+
+                  {pid === 'comfyui' && (
+                    <Field label={t('ComfyUI API 工作流 JSON')}>
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const tpl = COMFYUI_WORKFLOW_TEMPLATES.qwen2509_3img
+                              updateComfyUiParams({
+                                workflowPreset: 'qwen2509_3img',
+                                workflowJson: JSON.stringify(tpl.workflow, null, 2),
+                                ...tpl.defaults,
+                              })
+                              toast.success(t('已重置为内置 Qwen 2509 试穿工作流'))
+                            }}
+                          >
+                            {t('恢复默认工作流')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const info = parseComfyWorkflowNodes(
+                                apiConfig.comfyuiParams.workflowJson,
+                              )
+                              if (!info.valid) {
+                                toast.error(t(info.error || '工作流 JSON 无效'))
+                                return
+                              }
+                              const detected = autoDetectComfyMappings(
+                                apiConfig.comfyuiParams.workflowJson,
+                              )
+                              updateComfyUiParams(detected)
+                              toast.success(
+                                t('已自动重新识别节点：{images} 个图片节点、{prompts} 个提示词节点', {
+                                  images: info.imageNodes.length,
+                                  prompts: info.promptNodes.length,
+                                }),
+                              )
+                            }}
+                          >
+                            {t('自动识别节点')}
+                          </Button>
+                        </div>
+                        <Textarea
+                          value={apiConfig.comfyuiParams.workflowJson}
+                          onChange={(e) =>
+                            updateComfyUiParams({
+                              workflowPreset: 'custom',
+                              workflowJson: e.target.value,
+                            })
+                          }
+                          rows={8}
+                          className="font-mono text-xs leading-relaxed"
+                        />
+                      </div>
+                    </Field>
+                  )}
+                </Section>
+
+                {pid !== 'comfyui' && (
+                  <Section title={t('全局请求选项')}>
+                    {pid !== 'pixai' && (
+                      <Field label={t('参考图传参方式')}>
+                        <Select
+                          value={apiConfig.imagePassMode}
+                          onValueChange={(v) =>
+                            updateApiConfig({ imagePassMode: v as ImagePassMode })
+                          }
+                        >
+                          <SelectTrigger className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="url">
+                              {t('传递图片 URL（免上传文件，推荐）')}
+                            </SelectItem>
+                            <SelectItem value="base64">{t('转 Base64 编码传输')}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </Field>
+                    )}
+
+                    <Field label={t('服务端 CORS 代理 (/api/proxy)')}>
+                      <div className="flex h-9 items-center justify-between rounded-xl border bg-background px-3">
+                        <span className="text-xs text-muted-foreground">
+                          {apiConfig.useProxy
+                            ? t('已启用（解决跨域限制）')
+                            : t('已关闭（浏览器直连）')}
+                        </span>
+                        <Switch
+                          checked={apiConfig.useProxy}
+                          onCheckedChange={(v) => updateApiConfig({ useProxy: v })}
+                        />
+                      </div>
+                    </Field>
+                  </Section>
+                )}
+
+                <div className="flex justify-end">
+                  <Button size="sm" onClick={() => toast.success(t('配置已保存'))}>
+                    <CheckIcon className="size-4" />
+                    {t('保存配置')}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
-    </>
+    </section>
   )
 }

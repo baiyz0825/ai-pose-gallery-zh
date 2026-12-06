@@ -1,0 +1,805 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { toast } from '@/lib/notifications'
+import { appSettingsQuery, creditsQuery, referencesQuery, updateAppSettings } from '@/api/atelier'
+import { isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
+import { outfitsQuery } from '@/api/outfits'
+import {
+  cancelRenderTask,
+  createRenderTask,
+  listRenderTasks,
+  reconcileRenderTask,
+  renderQueryKeys,
+} from '@/api/render'
+import { wardrobeCategoriesQuery, wardrobeItemsQuery } from '@/api/wardrobe'
+import type { BoardTransform, CollageMode } from '@/components/atelier/OutfitCollage'
+import { computeMannequinLayout } from '@/components/atelier/OutfitCollage'
+import { t } from '@/i18n'
+import {
+  applyOutfitItemToggle,
+  getVisibleComposeCategories,
+  getWardrobeItemCategory,
+  isItemArchived,
+} from '@/lib/composeRules'
+import { exportAndUploadOutfitComposite } from '@/lib/outfitCanvasExport'
+import { portraitStyle, portraitTitle, poseName } from '@/i18n'
+import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
+import { resolveReferenceAssetId } from '@/lib/referenceAssets'
+import {
+  buildReferenceChoices,
+  type PendingTryOnContext,
+  type RequestTryOnOptions,
+  type ResolvedReferenceSummary,
+  resolvePendingTryOnContext,
+} from '@/lib/tryOnHelpers'
+import type { AppSettings, CreditsOverview, UserReferenceItem } from '@/types/atelier'
+import type { RenderQualityTier, RenderTaskView } from '@/types/render'
+import type { WardrobeItem } from '@/types/wardrobe'
+
+export const QUALITY_META: Record<
+  RenderQualityTier,
+  { label: string; cost: number; eta: string; desc: string }
+> = {
+  fast: { label: '快速预览', cost: 1, eta: '约 12 秒', desc: '快速核对版型与色彩比例' },
+  standard: { label: '标准画质', cost: 2, eta: '约 25 秒', desc: '日常推荐 · 还原织物垂坠与光影' },
+  hd: { label: '杂志高清', cost: 4, eta: '约 45 秒', desc: '细节精修 · 适合收藏与分享' },
+}
+
+export type { PendingTryOnContext, ResolvedReferenceSummary }
+
+export interface TryOnStudioRunState {
+  status: 'idle' | 'running' | 'done' | 'failed'
+  taskId?: string
+  progress: number
+  stepText: string
+  resultImageUrl: string
+  resultAssetId?: string
+  resultId?: string
+  seed: string
+  errorMessage?: string
+  sourceOutfitId?: string
+  sourceOutfitVersionId?: string
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  defaultPortraitRef: 'builtin:f71f980dde3',
+  defaultPoseRef: 'builtin:full_single_P015_front',
+  quality: 'standard',
+  weeklyBudget: 30,
+  vlmEndpoint: '',
+  comfyEndpoint: '',
+  notifyDone: true,
+  notifyIdle: true,
+}
+
+const DEFAULT_CREDITS: CreditsOverview = {
+  weekKey: '',
+  weeklyBudget: 30,
+  usedCredits: 0,
+  remainingCredits: 30,
+  recentLedger: [],
+}
+
+interface AtelierContextValue {
+  wardrobe: WardrobeItem[]
+  activeWardrobe: WardrobeItem[]
+  categories: string[]
+  outfitCount: number
+  settings: AppSettings
+  credits: CreditsOverview
+  remainingCredits: number
+  weeklyBudget: number
+  userReferences: UserReferenceItem[]
+  favoriteRefKeys: string[]
+  portraitChoices: ResolvedReferenceSummary[]
+  poseChoices: ResolvedReferenceSummary[]
+  activePortraitRef: ResolvedReferenceSummary | null
+  activePoseRef: ResolvedReferenceSummary | null
+  overridePortraitRefKey: string | null
+  overridePoseRefKey: string | null
+  setOverridePortraitRefKey: (refKey: string | null) => void
+  setOverridePoseRefKey: (refKey: string | null) => void
+  selectedQuality: RenderQualityTier
+  setSelectedQuality: (q: RenderQualityTier) => void
+  selectedIds: string[]
+  activeItems: WardrobeItem[]
+  lockedIds: string[]
+  composeMode: CollageMode
+  setComposeMode: (m: CollageMode) => void
+  boardTransforms: Record<string, BoardTransform>
+  setBoardTransforms: React.Dispatch<React.SetStateAction<Record<string, BoardTransform>>>
+  canUndo: boolean
+  undoCompose: () => void
+  toggleLock: (id: string) => void
+  toggleItemInOutfit: (item: WardrobeItem) => void
+  applySelection: (
+    itemIds: string[],
+    options?: { outfitId?: string; outfitVersionId?: string; recordHistory?: boolean },
+  ) => void
+  sourceOutfitId?: string
+  sourceOutfitVersionId?: string
+  confirmTryOnOpen: boolean
+  setConfirmTryOnOpen: (open: boolean) => void
+  tweakTryOnInStudio: () => void
+  pendingTryOn: PendingTryOnContext | null
+  requestTryOn: (options?: RequestTryOnOptions) => void
+  studioRun: TryOnStudioRunState
+  setStudioRun: React.Dispatch<React.SetStateAction<TryOnStudioRunState>>
+  submittingTryOn: boolean
+  startAiTryOn: (options?: {
+    quality?: RenderQualityTier
+    prompt?: string
+    seed?: number
+    items?: WardrobeItem[]
+    outfitId?: string
+    outfitVersionId?: string
+  }) => Promise<void>
+  cancelActiveRender: () => Promise<void>
+  resumeLatestRenderTask: () => Promise<void>
+  updateAtelierSettings: (patch: Partial<AppSettings>) => Promise<void>
+}
+
+const AtelierContext = createContext<AtelierContextValue | null>(null)
+
+export function AtelierProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+
+  const wardrobeQueryRes = useQuery({ ...wardrobeItemsQuery(false), retry: false })
+  const categoriesQueryRes = useQuery({ ...wardrobeCategoriesQuery, retry: false })
+  const outfitsQueryRes = useQuery({ ...outfitsQuery, retry: false })
+  const settingsQueryRes = useQuery({ ...appSettingsQuery, retry: false })
+  const creditsQueryRes = useQuery({ ...creditsQuery, retry: false })
+  const referencesQueryRes = useQuery({ ...referencesQuery(), retry: false })
+  const builtinPortraitsRes = useQuery({ ...portraitsQuery, retry: false })
+  const builtinPosesRes = useQuery({ ...posesQuery, retry: false })
+
+  const wardrobe = useMemo(() => wardrobeQueryRes.data ?? [], [wardrobeQueryRes.data])
+  const activeWardrobe = useMemo(() => wardrobe.filter((item) => !isItemArchived(item)), [wardrobe])
+  const categories = useMemo(
+    () => getVisibleComposeCategories(categoriesQueryRes.data ?? [], wardrobe),
+    [categoriesQueryRes.data, wardrobe],
+  )
+  const outfitCount = outfitsQueryRes.data?.length ?? 0
+  const settings = settingsQueryRes.data ?? DEFAULT_SETTINGS
+  const credits = creditsQueryRes.data ?? DEFAULT_CREDITS
+  const remainingCredits = credits.remainingCredits
+  const weeklyBudget = credits.weeklyBudget || settings.weeklyBudget
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [lockedIds, setLockedIds] = useState<string[]>([])
+  const [history, setHistory] = useState<string[][]>([])
+  const [histIdx, setHistIdx] = useState(-1)
+  const [composeMode, setComposeMode] = useState<CollageMode>('mannequin')
+  const [boardTransforms, setBoardTransforms] = useState<Record<string, BoardTransform>>({})
+  const [sourceOutfitId, setSourceOutfitId] = useState<string | undefined>(undefined)
+  const [sourceOutfitVersionId, setSourceOutfitVersionId] = useState<string | undefined>(undefined)
+  const initializedSelectionRef = useRef(false)
+
+  // Seed initial valid compose selection once wardrobe arrives
+  useEffect(() => {
+    if (initializedSelectionRef.current || activeWardrobe.length === 0) return
+    initializedSelectionRef.current = true
+    let initialIds: string[] = []
+    const firstOutfit = outfitsQueryRes.data?.[0]
+    if (firstOutfit?.currentVersion?.members?.length) {
+      const memberItemIds = firstOutfit.currentVersion.members
+        .map((m) => m.wardrobeItemId)
+        .filter((id): id is string => Boolean(id && activeWardrobe.some((w) => w.id === id)))
+      if (memberItemIds.length > 0) {
+        initialIds = memberItemIds
+        setSourceOutfitId(firstOutfit.id)
+        setSourceOutfitVersionId(firstOutfit.currentVersion.id)
+      }
+    }
+    if (initialIds.length === 0) {
+      const picked: string[] = []
+      const usedCats = new Set<string>()
+      for (const item of activeWardrobe) {
+        const cat = getWardrobeItemCategory(item)
+        if (usedCats.has(cat)) continue
+        if (cat === '连衣裙' && (usedCats.has('上衣') || usedCats.has('下装'))) continue
+        if ((cat === '上衣' || cat === '下装') && usedCats.has('连衣裙')) continue
+        usedCats.add(cat)
+        picked.push(item.id)
+        if (picked.length >= 5) break
+      }
+      initialIds = picked
+    }
+    setSelectedIds(initialIds)
+    setHistory([initialIds])
+    setHistIdx(0)
+  }, [activeWardrobe, outfitsQueryRes.data])
+
+  const activeItems = useMemo(
+    () =>
+      selectedIds
+        .map((id) => activeWardrobe.find((item) => item.id === id))
+        .filter((item): item is WardrobeItem => Boolean(item)),
+    [selectedIds, activeWardrobe],
+  )
+
+  const pushSelection = useCallback(
+    (next: string[]) => {
+      setSelectedIds(next)
+      setHistory((prev) => {
+        const base = histIdx >= 0 ? prev.slice(0, histIdx + 1) : []
+        const updated = [...base, next].slice(-16)
+        setHistIdx(updated.length - 1)
+        return updated
+      })
+    },
+    [histIdx],
+  )
+
+  const applySelection = useCallback(
+    (
+      itemIds: string[],
+      options?: { outfitId?: string; outfitVersionId?: string; recordHistory?: boolean },
+    ) => {
+      const validIds = itemIds.filter((id) => activeWardrobe.some((item) => item.id === id))
+      setSourceOutfitId(options?.outfitId)
+      setSourceOutfitVersionId(options?.outfitVersionId)
+      if (options?.recordHistory === false) {
+        setSelectedIds(validIds)
+      } else {
+        pushSelection(validIds)
+      }
+      const nextItems = validIds
+        .map((id) => activeWardrobe.find((w) => w.id === id))
+        .filter((g): g is WardrobeItem => Boolean(g))
+      setBoardTransforms(computeMannequinLayout(nextItems))
+    },
+    [activeWardrobe, pushSelection],
+  )
+
+  const undoCompose = useCallback(() => {
+    if (histIdx <= 0) return
+    const nextIdx = histIdx - 1
+    const restored = history[nextIdx]
+    if (!restored) return
+    setHistIdx(nextIdx)
+    setSelectedIds(restored)
+    setSourceOutfitId(undefined)
+    setSourceOutfitVersionId(undefined)
+    toast.success(t('已撤销上一步'))
+  }, [histIdx, history])
+
+  const toggleLock = useCallback((id: string) => {
+    setLockedIds((prev) => {
+      const has = prev.includes(id)
+      toast.success(has ? t('已解锁该单品') : t('已锁定，智能换搭将保留它'))
+      return has ? prev.filter((x) => x !== id) : [...prev, id]
+    })
+  }, [])
+
+  const toggleItemInOutfit = useCallback(
+    (item: WardrobeItem) => {
+      const { nextIds, reason } = applyOutfitItemToggle(selectedIds, item, activeWardrobe, {
+        minOne: true,
+      })
+      if (reason === 'min_one') {
+        toast.info(t('至少保留一件单品'))
+        return
+      }
+      if (reason === 'removed') {
+        setLockedIds((l) => l.filter((id) => id !== item.id))
+      } else if (reason === 'dress_replaced_separates') {
+        toast.info(t('已切换连衣裙，自动收起上下装'))
+      }
+      setSourceOutfitId(undefined)
+      setSourceOutfitVersionId(undefined)
+      pushSelection(nextIds)
+    },
+    [selectedIds, activeWardrobe, pushSelection],
+  )
+
+  // Reference Choices (User uploads + Built-in gallery items)
+  const userReferences = referencesQueryRes.data?.items ?? []
+  const favoriteRefKeys = referencesQueryRes.data?.favoriteKeys ?? []
+  const [overridePortraitRefKey, setOverridePortraitRefKey] = useState<string | null>(null)
+  const [overridePoseRefKey, setOverridePoseRefKey] = useState<string | null>(null)
+
+  const portraitChoices = useMemo<ResolvedReferenceSummary[]>(() => {
+    const userItems = userReferences
+      .filter((r) => r.kind === 'portraits')
+      .map((r) => ({
+        refKey: `user:${r.id}`,
+        title: r.title,
+        imageUrl: r.assetContentUrl,
+        assetId: r.assetId,
+        userReference: r,
+      }))
+    return buildReferenceChoices({
+      userChoices: userItems,
+      builtinPool: builtinPortraitsRes.data ?? [],
+      mapBuiltin: (p) => ({
+        refKey: `builtin:${p.id}`,
+        title: `${portraitStyle(p)} · ${portraitTitle(p)}`,
+        imageUrl: referenceImageUrl(p.原图 || p.缩略图),
+      }),
+      defaultRefKey: settings.defaultPortraitRef,
+      overrideRefKey: overridePortraitRefKey,
+    })
+  }, [
+    userReferences,
+    builtinPortraitsRes.data,
+    settings.defaultPortraitRef,
+    overridePortraitRefKey,
+  ])
+
+  const poseChoices = useMemo<ResolvedReferenceSummary[]>(() => {
+    const userItems = userReferences
+      .filter((r) => r.kind === 'poses')
+      .map((r) => ({
+        refKey: `user:${r.id}`,
+        title: r.title,
+        imageUrl: r.assetContentUrl,
+        assetId: r.assetId,
+        userReference: r,
+      }))
+    const allPoses = builtinPosesRes.data?.items ?? []
+    const sfwPoses = allPoses.filter((p) => !isNsfwPose(p))
+    return buildReferenceChoices({
+      userChoices: userItems,
+      builtinPool: sfwPoses,
+      overridePool: allPoses,
+      mapBuiltin: (p) => ({
+        refKey: `builtin:${p.id}`,
+        title: `${poseName(p)} · ${p.角度}`,
+        imageUrl: referenceImageUrl(poseImagePath(p, false)),
+      }),
+      defaultRefKey: settings.defaultPoseRef,
+      overrideRefKey: overridePoseRefKey,
+    })
+  }, [userReferences, builtinPosesRes.data, settings.defaultPoseRef, overridePoseRefKey])
+
+  const [selectedQuality, setSelectedQuality] = useState<RenderQualityTier>(settings.quality)
+
+  useEffect(() => {
+    setSelectedQuality(settings.quality)
+  }, [settings.quality])
+
+  const activePortraitRef = useMemo(() => {
+    const targetKey = overridePortraitRefKey ?? settings.defaultPortraitRef
+    return portraitChoices.find((c) => c.refKey === targetKey) ?? portraitChoices[0] ?? null
+  }, [overridePortraitRefKey, settings.defaultPortraitRef, portraitChoices])
+
+  const activePoseRef = useMemo(() => {
+    const targetKey = overridePoseRefKey ?? settings.defaultPoseRef
+    return poseChoices.find((c) => c.refKey === targetKey) ?? poseChoices[0] ?? null
+  }, [overridePoseRefKey, settings.defaultPoseRef, poseChoices])
+
+  // Global TryOnConfirmSheet & Render Polling
+  const [confirmTryOnOpen, setConfirmTryOnOpen] = useState(false)
+  const [pendingTryOn, setPendingTryOn] = useState<PendingTryOnContext | null>(null)
+  const [submittingTryOn, setSubmittingTryOn] = useState(false)
+  const [studioRun, setStudioRun] = useState<TryOnStudioRunState>({
+    status: 'idle',
+    progress: 0,
+    stepText: '准备就绪',
+    resultImageUrl: '',
+    seed: String(Math.floor(100000 + Math.random() * 899999)),
+  })
+  const pollTimerRef = useRef<number | null>(null)
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => stopPolling(), [stopPolling])
+
+  const applyTaskViewToState = useCallback(
+    (view: RenderTaskView) => {
+      const status = view.task.status
+      const result = view.results.find((r) => r.assetId)
+      const resultUrl = result?.assetId ? `/api/assets/${encodeURIComponent(result.assetId)}/content` : ''
+      const snapshot = (view.task.snapshot ?? {}) as Record<string, unknown>
+      const seedVal = snapshot.seed !== undefined ? String(snapshot.seed) : undefined
+
+      if (status === 'succeeded' || status === 'completed') {
+        stopPolling()
+        setStudioRun((prev) => ({
+          ...prev,
+          status: 'done',
+          taskId: view.task.id,
+          progress: 100,
+          stepText: '真人试穿成片已生成',
+          resultImageUrl: resultUrl || prev.resultImageUrl,
+          resultAssetId: result?.assetId ?? prev.resultAssetId,
+          resultId: result?.id ?? prev.resultId,
+          seed: seedVal || prev.seed,
+          errorMessage: undefined,
+        }))
+        void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
+        void queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] })
+        void queryClient.invalidateQueries({ queryKey: renderQueryKeys.tasks })
+        toast.success(t('AI 试穿成片已生成'))
+      } else if (status === 'failed') {
+        stopPolling()
+        setStudioRun((prev) => ({
+          ...prev,
+          status: 'failed',
+          taskId: view.task.id,
+          progress: 0,
+          stepText: '试穿生成失败',
+          errorMessage: view.error || 'ComfyUI 试穿任务执行失败',
+        }))
+        void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
+      } else if (status === 'cancelled') {
+        stopPolling()
+        setStudioRun((prev) => ({
+          ...prev,
+          status: 'idle',
+          taskId: undefined,
+          progress: 0,
+          stepText: '已取消本次任务',
+        }))
+        void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
+      } else {
+        setStudioRun((prev) => ({
+          ...prev,
+          status: 'running',
+          taskId: view.task.id,
+          progress:
+            status === 'pending'
+              ? Math.max(12, prev.progress)
+              : status === 'queued'
+                ? Math.max(24, Math.min(48, prev.progress + 4))
+                : Math.max(48, Math.min(92, prev.progress + 7)),
+          stepText:
+            status === 'pending'
+              ? '任务已排队，等待前序任务完成…'
+              : status === 'queued'
+                ? '正在提交至 ComfyUI 试穿管线…'
+                : '正在渲染真实面料纹理与自然棚拍光…',
+          seed: seedVal || prev.seed,
+        }))
+      }
+    },
+    [queryClient, stopPolling],
+  )
+
+  const beginPollingTask = useCallback(
+    (taskId: string) => {
+      stopPolling()
+      const pollOnce = async () => {
+        try {
+          const view = await reconcileRenderTask(taskId)
+          if (view) applyTaskViewToState(view)
+        } catch {
+          // Keep polling quietly on transient errors
+        }
+      }
+      void pollOnce()
+      pollTimerRef.current = window.setInterval(() => {
+        void pollOnce()
+      }, 1500)
+    },
+    [applyTaskViewToState, stopPolling],
+  )
+
+  const resumeLatestRenderTask = useCallback(async () => {
+    try {
+      const tasks = await listRenderTasks(10, 0)
+      const active = tasks.find((item) =>
+        ['pending', 'queued', 'running'].includes(item.task.status),
+      )
+      if (active) {
+        applyTaskViewToState(active)
+        beginPollingTask(active.task.id)
+      }
+    } catch {
+      // Ignore if backend has no tasks or offline
+    }
+  }, [applyTaskViewToState, beginPollingTask])
+
+  const handleSetConfirmTryOnOpen = useCallback((open: boolean) => {
+    setConfirmTryOnOpen(open)
+    if (!open) {
+      setPendingTryOn(null)
+    }
+  }, [])
+
+  const tweakTryOnInStudio = useCallback(() => {
+    if (pendingTryOn) {
+      applySelection(
+        pendingTryOn.items.map((i) => i.id),
+        {
+          outfitId: pendingTryOn.outfitId,
+          outfitVersionId: pendingTryOn.outfitVersionId,
+          recordHistory: false,
+        },
+      )
+    }
+    setConfirmTryOnOpen(false)
+    setPendingTryOn(null)
+    void navigate({ to: '/studio' })
+  }, [applySelection, navigate, pendingTryOn])
+
+  const requestTryOn = useCallback(
+    (options?: RequestTryOnOptions) => {
+      const resolved = resolvePendingTryOnContext(options, {
+        activeItems,
+        activeWardrobe,
+        sourceOutfitId,
+        sourceOutfitVersionId,
+        outfits: outfitsQueryRes.data ?? [],
+      })
+      if (resolved.items.length === 0) {
+        toast.info(t('请先在搭配台选择至少一件衣物'))
+        return
+      }
+      setPendingTryOn(resolved)
+      setConfirmTryOnOpen(true)
+    },
+    [activeItems, activeWardrobe, outfitsQueryRes.data, sourceOutfitId, sourceOutfitVersionId],
+  )
+
+  const startAiTryOn = useCallback(
+    async (options?: {
+      quality?: RenderQualityTier
+      prompt?: string
+      seed?: number
+      items?: WardrobeItem[]
+      outfitId?: string
+      outfitVersionId?: string
+    }) => {
+      const q = options?.quality ?? selectedQuality
+      const cost = QUALITY_META[q].cost
+      if (remainingCredits < cost) {
+        toast.error(t('本周算力余额不足，可在设置中调整预算'))
+        return
+      }
+      const pendingSnap = pendingTryOn
+      const resolved =
+        options?.items !== undefined
+          ? resolvePendingTryOnContext(
+              {
+                items: options.items,
+                outfitId: options.outfitId,
+                outfitVersionId: options.outfitVersionId,
+              },
+              {
+                activeItems,
+                activeWardrobe,
+                sourceOutfitId,
+                sourceOutfitVersionId,
+                outfits: outfitsQueryRes.data ?? [],
+              },
+            )
+          : pendingSnap
+            ? pendingSnap
+            : resolvePendingTryOnContext(
+                {
+                  outfitId: options?.outfitId,
+                  outfitVersionId: options?.outfitVersionId,
+                },
+                {
+                  activeItems,
+                  activeWardrobe,
+                  sourceOutfitId,
+                  sourceOutfitVersionId,
+                  outfits: outfitsQueryRes.data ?? [],
+                },
+              )
+
+      const items = resolved.items
+      if (items.length === 0) {
+        toast.error(t('请先选择要试穿的衣物'))
+        return
+      }
+      if (!activePortraitRef || !activePoseRef) {
+        toast.error(t('请先在参考图库或设置中选择默认底图与动作姿势'))
+        return
+      }
+
+      if (pendingSnap || options?.items !== undefined) {
+        applySelection(
+          items.map((i) => i.id),
+          {
+            outfitId: resolved.outfitId,
+            outfitVersionId: resolved.outfitVersionId,
+            recordHistory: false,
+          },
+        )
+      }
+      setConfirmTryOnOpen(false)
+      setPendingTryOn(null)
+      setSubmittingTryOn(true)
+      try {
+        const [portraitAssetId, poseAssetId] = await Promise.all([
+          resolveReferenceAssetId(activePortraitRef, { queryClient }),
+          resolveReferenceAssetId(activePoseRef, { queryClient }),
+        ])
+
+        const targetOutfitId = resolved.outfitId
+        const targetOutfitVersionId = resolved.outfitVersionId
+        const seedNumber =
+          options?.seed ??
+          (Number.isSafeInteger(Number(studioRun.seed)) && Number(studioRun.seed) > 0
+            ? Number(studioRun.seed)
+            : Math.floor(100000 + Math.random() * 899999))
+
+        const basePayload = {
+          assetId: portraitAssetId,
+          poseAssetId,
+          quality: q,
+          seed: seedNumber,
+          ...(options?.prompt?.trim() ? { prompt: options.prompt.trim() } : {}),
+        }
+
+        let payload
+        if (targetOutfitId && targetOutfitVersionId) {
+          payload = {
+            ...basePayload,
+            outfitVersionId: targetOutfitVersionId,
+            outfitId: targetOutfitId,
+            bindToOutfit: true,
+          }
+        } else {
+          // Export headless mannequin composite PNG and upload as independent wardrobe asset
+          const compositeAsset = await exportAndUploadOutfitComposite(items, {
+            mode: composeMode,
+            boardTransforms,
+          })
+          payload = {
+            ...basePayload,
+            wardrobeAssetId: compositeAsset.id,
+          }
+        }
+
+        const idempotencyKey = `atelier-${crypto.randomUUID()}`
+        setStudioRun({
+          status: 'running',
+          progress: 14,
+          stepText: '正在解析服装轮廓与材质垂感…',
+          resultImageUrl: '',
+          seed: String(seedNumber),
+          sourceOutfitId: targetOutfitId,
+          sourceOutfitVersionId: targetOutfitVersionId,
+        })
+        void navigate({ to: '/studio' })
+
+        const view = await createRenderTask(payload, idempotencyKey)
+        void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
+        if (view) {
+          applyTaskViewToState(view)
+          if (['pending', 'queued', 'running'].includes(view.task.status)) {
+            beginPollingTask(view.task.id)
+          }
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : '发起试穿任务失败'
+        setStudioRun((prev) => ({
+          ...prev,
+          status: 'failed',
+          progress: 0,
+          stepText: '试穿发起失败',
+          errorMessage: msg,
+        }))
+        toast.error(msg)
+      } finally {
+        setSubmittingTryOn(false)
+      }
+    },
+    [
+      activeItems,
+      activePoseRef,
+      activePortraitRef,
+      activeWardrobe,
+      applySelection,
+      applyTaskViewToState,
+      beginPollingTask,
+      boardTransforms,
+      composeMode,
+      navigate,
+      outfitsQueryRes.data,
+      pendingTryOn,
+      queryClient,
+      remainingCredits,
+      selectedQuality,
+      sourceOutfitId,
+      sourceOutfitVersionId,
+      studioRun.seed,
+    ],
+  )
+
+  const cancelActiveRender = useCallback(async () => {
+    const taskId = studioRun.taskId
+    stopPolling()
+    if (!taskId) {
+      setStudioRun((prev) => ({ ...prev, status: 'idle', progress: 0 }))
+      return
+    }
+    try {
+      const view = await cancelRenderTask(taskId)
+      if (view) applyTaskViewToState(view)
+      toast.success(t('已取消任务并退还算力'))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('取消任务失败'))
+    }
+  }, [applyTaskViewToState, stopPolling, studioRun.taskId])
+
+  const updateAtelierSettings = useCallback(
+    async (patch: Partial<AppSettings>) => {
+      const updated = await updateAppSettings(patch)
+      queryClient.setQueryData(appSettingsQuery.queryKey, updated)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['atelier', 'settings'] }),
+        queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] }),
+      ])
+    },
+    [queryClient],
+  )
+
+  const value: AtelierContextValue = {
+    wardrobe,
+    activeWardrobe,
+    categories,
+    outfitCount,
+    settings,
+    credits,
+    remainingCredits,
+    weeklyBudget,
+    userReferences,
+    favoriteRefKeys,
+    portraitChoices,
+    poseChoices,
+    activePortraitRef,
+    activePoseRef,
+    overridePortraitRefKey,
+    overridePoseRefKey,
+    setOverridePortraitRefKey,
+    setOverridePoseRefKey,
+    selectedQuality,
+    setSelectedQuality,
+    selectedIds,
+    activeItems,
+    lockedIds,
+    composeMode,
+    setComposeMode,
+    boardTransforms,
+    setBoardTransforms,
+    canUndo: histIdx > 0,
+    undoCompose,
+    toggleLock,
+    toggleItemInOutfit,
+    applySelection,
+    sourceOutfitId,
+    sourceOutfitVersionId,
+    confirmTryOnOpen,
+    setConfirmTryOnOpen: handleSetConfirmTryOnOpen,
+    tweakTryOnInStudio,
+    pendingTryOn,
+    requestTryOn,
+    studioRun,
+    setStudioRun,
+    submittingTryOn,
+    startAiTryOn,
+    cancelActiveRender,
+    resumeLatestRenderTask,
+    updateAtelierSettings,
+  }
+
+  return <AtelierContext.Provider value={value}>{children}</AtelierContext.Provider>
+}
+
+export function useAtelier() {
+  const ctx = useContext(AtelierContext)
+  if (!ctx) throw new Error('useAtelier must be used inside AtelierProvider')
+  return ctx
+}
