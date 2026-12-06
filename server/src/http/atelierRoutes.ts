@@ -1,5 +1,236 @@
-import type { SubRouter, SubRouterContext } from './httpUtils.js';
+import type { IncomingMessage } from 'node:http';
+import { CalendarService, CalendarServiceError } from '../calendar/calendarService.js';
+import { CreditsService } from '../credits/creditsService.js';
+import { InspirationService, InspirationServiceError } from '../inspiration/inspirationService.js';
+import { RecommendationService, RecommendationServiceError } from '../recommend/recommendationService.js';
+import { ReferencesService, ReferencesServiceError } from '../references/referencesService.js';
+import { SettingsService, SettingsServiceError } from '../settings/settingsService.js';
+import { SmartImportService, SmartImportServiceError } from '../wardrobe/smartImportService.js';
+import {
+  decodePathPart,
+  httpError,
+  MAX_JSON_BYTES,
+  readJsonBody,
+  sendJson,
+  type SubRouter,
+  type SubRouterContext,
+} from './httpUtils.js';
 
-export function createAtelierRouters(_ctx: SubRouterContext): SubRouter[] {
-  return [];
+async function readOptionalJsonBody(request: IncomingMessage): Promise<unknown> {
+  const declaredLength = Number(request.headers['content-length']);
+  if (Number.isFinite(declaredLength) && declaredLength === 0) {
+    return undefined;
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.byteLength;
+    if (size > MAX_JSON_BYTES) {
+      throw httpError(413, 'BODY_TOO_LARGE', 'Request body exceeds the 1 MiB limit');
+    }
+    chunks.push(buffer);
+  }
+  if (size === 0) return undefined;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw httpError(400, 'INVALID_JSON', 'Request body contains malformed JSON');
+  }
+}
+
+function mapAtelierError(error: unknown): never {
+  if (error instanceof InspirationServiceError) {
+    switch (error.code) {
+      case 'INSPIRATION_NOT_FOUND':
+        throw httpError(404, 'INSPIRATION_NOT_FOUND', error.message);
+      case 'ASSET_NOT_FOUND':
+        throw httpError(422, 'ASSET_NOT_FOUND', error.message);
+      case 'REFERENCE_NOT_FOUND':
+        throw httpError(422, 'INSPIRATION_REFERENCE_NOT_FOUND', error.message);
+      case 'VALIDATION_ERROR':
+        throw httpError(422, 'INSPIRATION_VALIDATION_ERROR', error.message);
+    }
+  }
+  if (error instanceof CalendarServiceError) {
+    switch (error.code) {
+      case 'CALENDAR_NOT_FOUND':
+        throw httpError(404, 'CALENDAR_NOT_FOUND', error.message);
+      case 'ASSET_NOT_FOUND':
+        throw httpError(422, 'ASSET_NOT_FOUND', error.message);
+      case 'REFERENCE_NOT_FOUND':
+        throw httpError(422, 'CALENDAR_REFERENCE_NOT_FOUND', error.message);
+      case 'VALIDATION_ERROR':
+        throw httpError(422, 'CALENDAR_VALIDATION_ERROR', error.message);
+    }
+  }
+  if (error instanceof ReferencesServiceError) {
+    switch (error.code) {
+      case 'REFERENCE_NOT_FOUND':
+        throw httpError(404, 'REFERENCE_NOT_FOUND', error.message);
+      case 'ASSET_NOT_FOUND':
+        throw httpError(422, 'ASSET_NOT_FOUND', error.message);
+      case 'VALIDATION_ERROR':
+        throw httpError(422, 'REFERENCE_VALIDATION_ERROR', error.message);
+    }
+  }
+  if (error instanceof SettingsServiceError) {
+    throw httpError(422, 'SETTINGS_VALIDATION_ERROR', error.message);
+  }
+  if (error instanceof SmartImportServiceError) {
+    switch (error.code) {
+      case 'SESSION_NOT_FOUND':
+        throw httpError(404, 'IMPORT_SESSION_NOT_FOUND', error.message);
+      case 'ASSET_NOT_FOUND':
+        throw httpError(422, 'ASSET_NOT_FOUND', error.message);
+      case 'VALIDATION_ERROR':
+        throw httpError(422, 'IMPORT_VALIDATION_ERROR', error.message);
+    }
+  }
+  if (error instanceof RecommendationServiceError) {
+    throw httpError(422, 'RECOMMENDATION_VALIDATION_ERROR', error.message);
+  }
+  throw error;
+}
+
+export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
+  const inspirations = new InspirationService(ctx.database);
+  const calendar = new CalendarService(ctx.database);
+  const references = new ReferencesService(ctx.database);
+  const settings = new SettingsService(ctx.database);
+  const credits = new CreditsService(ctx.database);
+  const smartImport = new SmartImportService({
+    database: ctx.database,
+    contentStore: ctx.contentStore,
+    getComfyClient: ctx.getComfyClient,
+    comfyQueue: ctx.comfyQueue,
+  });
+  const recommendations = new RecommendationService(ctx.database);
+
+  const router: SubRouter = async (request, response, url, path, method) => {
+    try {
+      // 1. Inspirations (/api/inspirations)
+      if (method === 'GET' && path === '/api/inspirations') {
+        const scene = url.searchParams.get('scene') ?? undefined;
+        const favorite = url.searchParams.get('favorite') === 'true' ? true : undefined;
+        const q = url.searchParams.get('q') ?? undefined;
+        sendJson(response, 200, { data: inspirations.list({ scene, favorite, q }) });
+        return true;
+      }
+      if (method === 'POST' && path === '/api/inspirations') {
+        const created = inspirations.create(await readJsonBody(request));
+        sendJson(response, 201, { data: created });
+        return true;
+      }
+      const inspirationMatch = /^\/api\/inspirations\/([^/]+)$/.exec(path);
+      if (inspirationMatch) {
+        const id = decodePathPart(inspirationMatch[1]!);
+        if (method === 'PATCH') {
+          const updated = inspirations.update(id, await readJsonBody(request));
+          sendJson(response, 200, { data: updated });
+          return true;
+        }
+        if (method === 'DELETE') {
+          inspirations.remove(id);
+          response.writeHead(204);
+          response.end();
+          return true;
+        }
+      }
+
+      // 2. Calendar (/api/calendar)
+      if (method === 'GET' && path === '/api/calendar') {
+        const month = url.searchParams.get('month') ?? undefined;
+        sendJson(response, 200, { data: calendar.listMonth(month) });
+        return true;
+      }
+      const calendarDateMatch = /^\/api\/calendar\/([^/]+)$/.exec(path);
+      if (calendarDateMatch) {
+        const date = decodePathPart(calendarDateMatch[1]!);
+        if (method === 'PUT') {
+          const saved = calendar.upsert(date, await readJsonBody(request));
+          sendJson(response, 200, { data: saved });
+          return true;
+        }
+        if (method === 'DELETE') {
+          calendar.remove(date);
+          response.writeHead(204);
+          response.end();
+          return true;
+        }
+      }
+
+      // 3. References (/api/references)
+      if (method === 'GET' && path === '/api/references') {
+        const kind = url.searchParams.get('kind') ?? undefined;
+        sendJson(response, 200, { data: references.list(kind) });
+        return true;
+      }
+      if (method === 'POST' && path === '/api/references') {
+        const created = references.create(await readJsonBody(request));
+        sendJson(response, 201, { data: created });
+        return true;
+      }
+      const refFavoriteMatch = /^\/api\/references\/([^/]+)\/favorite$/.exec(path);
+      if (method === 'POST' && refFavoriteMatch) {
+        const refKey = decodePathPart(refFavoriteMatch[1]!);
+        const body = await readOptionalJsonBody(request);
+        sendJson(response, 200, { data: references.toggleFavorite(refKey, body) });
+        return true;
+      }
+      const refMatch = /^\/api\/references\/([^/]+)$/.exec(path);
+      if (method === 'DELETE' && refMatch) {
+        references.remove(decodePathPart(refMatch[1]!));
+        response.writeHead(204);
+        response.end();
+        return true;
+      }
+
+      // 4. Settings & Credits (/api/settings, /api/credits)
+      if (method === 'GET' && path === '/api/settings') {
+        sendJson(response, 200, { data: settings.get() });
+        return true;
+      }
+      if (method === 'PUT' && path === '/api/settings') {
+        const updated = settings.update(await readJsonBody(request));
+        sendJson(response, 200, { data: updated });
+        return true;
+      }
+      if (method === 'POST' && path === '/api/settings/test-connection') {
+        const result = await settings.testConnection(await readJsonBody(request));
+        sendJson(response, 200, { data: result });
+        return true;
+      }
+      if (method === 'GET' && path === '/api/credits') {
+        sendJson(response, 200, { data: credits.getOverview() });
+        return true;
+      }
+
+      // 5. Smart Import (/api/wardrobe/import/*)
+      if (method === 'POST' && path === '/api/wardrobe/import/analyze') {
+        const result = await smartImport.analyze(await readJsonBody(request));
+        sendJson(response, 200, { data: result });
+        return true;
+      }
+      if (method === 'POST' && path === '/api/wardrobe/import/commit') {
+        const result = smartImport.commit(await readJsonBody(request));
+        sendJson(response, 201, { data: result });
+        return true;
+      }
+
+      // 6. RAG Recommendations (/api/recommendations/query)
+      if (method === 'POST' && path === '/api/recommendations/query') {
+        const body = await readOptionalJsonBody(request);
+        const results = await recommendations.query(body ?? {});
+        sendJson(response, 200, { data: results });
+        return true;
+      }
+
+      return false;
+    } catch (error) {
+      mapAtelierError(error);
+    }
+  };
+
+  return [router];
 }
