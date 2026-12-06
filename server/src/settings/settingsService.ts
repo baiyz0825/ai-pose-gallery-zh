@@ -90,7 +90,9 @@ function validateHttpUrl(raw: string, field: string, allowEmpty = false): string
   if (hostname === '169.254.169.254' || hostname === 'metadata.google.internal') {
     fail(`${field} host is not allowed`);
   }
-  return trimmed.replace(/\/+$/, '');
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.toString().replace(/\/+$/, '');
 }
 
 export class SettingsService {
@@ -277,7 +279,25 @@ export class SettingsService {
       fail('apiKey must be a string');
     }
     const providedKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
-    const storedKey = target === 'vlm' && !providedKey ? this.getRawVlmConfig().apiKey : '';
+    let storedKey = '';
+    if (target === 'vlm' && !providedKey) {
+      const rawVlm = this.getRawVlmConfig();
+      if (rawVlm.endpoint && rawVlm.apiKey) {
+        try {
+          const inputUrl = new URL(baseUrl);
+          const storedUrl = new URL(rawVlm.endpoint);
+          const normPath = (p: string) => p.replace(/\/+$/, '') || '/';
+          if (
+            inputUrl.origin === storedUrl.origin &&
+            normPath(inputUrl.pathname) === normPath(storedUrl.pathname)
+          ) {
+            storedKey = rawVlm.apiKey;
+          }
+        } catch {
+          // Do not fall back to stored key if endpoint URLs cannot be compared
+        }
+      }
+    }
     const effectiveKey = providedKey || storedKey;
 
     const probeUrl = target === 'comfyui' ? `${baseUrl}/system_stats` : `${baseUrl}/models`;

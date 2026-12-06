@@ -250,6 +250,14 @@ export class RecommendationService {
         memberItems.push(wItem);
       }
       if (!valid || memberItems.length === 0) continue;
+      let hasDress = false;
+      let hasUpperOrLower = false;
+      for (const m of memberItems) {
+        const cat = normalizeSlotCategory(m.currentVersion.category);
+        if (cat === '连衣裙') hasDress = true;
+        if (cat === '上衣' || cat === '下装') hasUpperOrLower = true;
+      }
+      if (hasDress && hasUpperOrLower) continue;
       const sig = memberItems.map((i) => i.id).sort().join(',');
       if (seenSignature.has(sig)) continue;
       seenSignature.add(sig);

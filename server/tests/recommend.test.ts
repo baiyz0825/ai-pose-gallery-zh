@@ -156,6 +156,33 @@ test('T4.2 Recommendations filter out washing/ironing/archived items, enforce dr
     });
     assert.equal(hazardRes.status, 200);
     assert.ok(Array.isArray(hazardRes.body.data));
+
+    // 5. Legacy saved outfit violating dress vs upper/lower exclusivity is defensively filtered out
+    const now = new Date().toISOString();
+    database
+      .prepare('INSERT INTO outfits (id, name, scene, season, temp_range, style_tags_json, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('legacy-conflict-outfit', '遗留冲突套装', '日常通勤', '春秋', '18°C – 24°C', '[]', '', now, now);
+    database
+      .prepare('INSERT INTO outfit_versions (id, outfit_id, version, snapshot_json, created_at) VALUES (?, ?, 1, ?, ?)')
+      .run('legacy-conflict-ver', 'legacy-conflict-outfit', JSON.stringify({ name: '遗留冲突套装' }), now);
+    database
+      .prepare('INSERT INTO outfit_version_members (id, outfit_version_id, wardrobe_item_version_id, slot, snapshot_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('legacy-m1', 'legacy-conflict-ver', dress.currentVersion.id, '连衣裙', JSON.stringify(dress.currentVersion), now);
+    database
+      .prepare('INSERT INTO outfit_version_members (id, outfit_version_id, wardrobe_item_version_id, slot, snapshot_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('legacy-m2', 'legacy-conflict-ver', shirt.currentVersion.id, '上衣', JSON.stringify(shirt.currentVersion), now);
+
+    const afterLegacyRes = await jsonReq(baseUrl, '/api/recommendations/query', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '法式', limit: 10 }),
+    });
+    assert.equal(afterLegacyRes.status, 200);
+    assert.equal(
+      afterLegacyRes.body.data.some((r: any) => r.id === 'rec-outfit-legacy-conflict-outfit'),
+      false,
+      'Legacy conflicting outfit must be filtered out',
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     database.close();

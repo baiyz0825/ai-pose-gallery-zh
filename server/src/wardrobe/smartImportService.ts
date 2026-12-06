@@ -8,13 +8,19 @@ import type { SqliteDatabase } from '../db/database.js';
 import { utcNow } from '../db/database.js';
 import { AssetsRepository, type AssetRecord } from '../db/repositories/assetsRepository.js';
 import type { ComfyClient, ComfyHistoryEntry } from '../render/comfyClient.js';
+import { ComfyUnavailableError } from '../render/comfyClient.js';
 import type { ComfySerialQueue } from '../render/comfyQueue.js';
 import { SettingsService } from '../settings/settingsService.js';
+import { CategoryRepository } from './categoryRepository.js';
 import type { WardrobeSeason } from './wardrobeRepository.js';
 import { WardrobeService, type WardrobeItemView } from './wardrobeService.js';
 
 const PER_IMAGE_COMFY_TIMEOUT_MS = 45_000;
+const BATCH_COMFY_TIMEOUT_MS = 240_000;
 const VLM_TIMEOUT_MS = 20_000;
+const MAX_PNG_DIMENSION = 16_384;
+const MAX_PNG_PIXELS = 33_554_432;
+const MAX_PNG_IDAT_BYTES = 64 * 1024 * 1024;
 const VALID_SEASONS = new Set<WardrobeSeason>(['春秋', '夏季', '冬季', '四季']);
 
 const FALLBACK_REMBG_WORKFLOW: Record<string, unknown> = {
@@ -83,6 +89,7 @@ export type SmartImportServiceOptions = {
   fetchImpl?: SmartImportFetch;
   pollIntervalMs?: number;
   perImageTimeoutMs?: number;
+  batchTimeoutMs?: number;
   contentBase?: string;
 };
 
@@ -227,11 +234,17 @@ export function samplePngCentralColor(bytes: Uint8Array): { colorHex: string; co
     if (width === 0 || height === 0 || bitDepth !== 8 || interlace !== 0 || idatChunks.length === 0) {
       return undefined;
     }
+    if (width > MAX_PNG_DIMENSION || height > MAX_PNG_DIMENSION || width * height > MAX_PNG_PIXELS) {
+      return undefined;
+    }
     const channelsMap: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
     const bpp = channelsMap[colorType];
     if (!bpp) return undefined;
 
     const totalIdatLen = idatChunks.reduce((acc, c) => acc + c.byteLength, 0);
+    if (totalIdatLen === 0 || totalIdatLen > MAX_PNG_IDAT_BYTES) {
+      return undefined;
+    }
     const idatCombined = new Uint8Array(totalIdatLen);
     let pos = 0;
     for (const chunk of idatChunks) {
@@ -239,9 +252,10 @@ export function samplePngCentralColor(bytes: Uint8Array): { colorHex: string; co
       pos += chunk.byteLength;
     }
 
-    const raw = inflateSync(idatCombined);
     const stride = width * bpp;
-    if (raw.byteLength < (stride + 1) * height) return undefined;
+    const expectedRawBytes = (stride + 1) * height;
+    const raw = inflateSync(idatCombined, { maxOutputLength: expectedRawBytes });
+    if (raw.byteLength < expectedRawBytes) return undefined;
 
     const recon = new Uint8Array(stride * height);
     for (let y = 0; y < height; y += 1) {
@@ -400,26 +414,190 @@ function extractMaterialFromPhrase(phrase: string): string {
   return '';
 }
 
-function normalizeCategoryName(raw: string): string {
+const SUBCATEGORY_ZH_MAP: Record<string, string> = {
+  outerwear: '外套',
+  coat: '外套',
+  jacket: '外套',
+  blazer: '外套',
+  trench: '外套',
+  cardigan: '外套',
+  upper: '上衣',
+  top: '上衣',
+  shirt: '上衣',
+  blouse: '上衣',
+  sweater: '上衣',
+  hoodie: '上衣',
+  inner: '内搭',
+  underwear: '内衣',
+  lower: '下装',
+  bottom: '下装',
+  pants: '下装',
+  trousers: '下装',
+  jeans: '下装',
+  skirt: '下装',
+  shorts: '下装',
+  onepiece: '连衣裙',
+  dress: '连衣裙',
+  socks: '袜饰',
+  shoes: '鞋履',
+  bag: '包袋',
+  hat: '帽子',
+  accessory: '配饰',
+  other: '其他',
+  // Chinese sub-categories
+  风衣: '外套',
+  大衣: '外套',
+  夹克: '外套',
+  羽绒服: '外套',
+  西装外套: '外套',
+  西装: '外套',
+  开衫: '外套',
+  棉服: '外套',
+  冲锋衣: '外套',
+  皮衣: '外套',
+  棒球服: '外套',
+  牛仔外套: '外套',
+  衬衫: '上衣',
+  衬衣: '上衣',
+  毛衣: '上衣',
+  针织衫: '上衣',
+  卫衣: '上衣',
+  't恤': '上衣',
+  t恤衫: '上衣',
+  短袖: '上衣',
+  长袖: '上衣',
+  polo衫: '上衣',
+  雪纺衫: '上衣',
+  上装: '上衣',
+  罩衫: '上衣',
+  打底衫: '内搭',
+  背心: '内搭',
+  吊带: '内搭',
+  吊带衫: '内搭',
+  秋衣: '内搭',
+  文胸: '内衣',
+  内裤: '内衣',
+  睡衣: '内衣',
+  家居服: '内衣',
+  半身裙: '下装',
+  长裤: '下装',
+  短裤: '下装',
+  牛仔裤: '下装',
+  阔腿裤: '下装',
+  西裤: '下装',
+  休闲裤: '下装',
+  百褶裙: '下装',
+  短裙: '下装',
+  运动裤: '下装',
+  打底裤: '下装',
+  下衣: '下装',
+  裙子: '连衣裙',
+  长裙: '连衣裙',
+  礼服: '连衣裙',
+  背带裙: '连衣裙',
+  吊带裙: '连衣裙',
+  连体裤: '连衣裙',
+  袜子: '袜饰',
+  短袜: '袜饰',
+  长袜: '袜饰',
+  连裤袜: '袜饰',
+  丝袜: '袜饰',
+  靴子: '鞋履',
+  短靴: '鞋履',
+  长靴: '鞋履',
+  运动鞋: '鞋履',
+  休闲鞋: '鞋履',
+  高跟鞋: '鞋履',
+  平底鞋: '鞋履',
+  乐福鞋: '鞋履',
+  凉鞋: '鞋履',
+  拖鞋: '鞋履',
+  帆布鞋: '鞋履',
+  皮鞋: '鞋履',
+  鞋子: '鞋履',
+  手提包: '包袋',
+  背包: '包袋',
+  单肩包: '包袋',
+  斜挎包: '包袋',
+  托特包: '包袋',
+  双肩包: '包袋',
+  帆布包: '包袋',
+  钱包: '包袋',
+  包包: '包袋',
+  草帽: '帽子',
+  鸭舌帽: '帽子',
+  棒球帽: '帽子',
+  贝雷帽: '帽子',
+  渔夫帽: '帽子',
+  毛线帽: '帽子',
+  围巾: '配饰',
+  丝巾: '配饰',
+  腰带: '配饰',
+  皮带: '配饰',
+  眼镜: '配饰',
+  墨镜: '配饰',
+  太阳镜: '配饰',
+  项链: '配饰',
+  耳环: '配饰',
+  手链: '配饰',
+  发饰: '配饰',
+  领带: '配饰',
+};
+
+const BUILTIN_ZH_CATEGORIES = new Set([
+  '外套',
+  '上衣',
+  '内搭',
+  '内衣',
+  '下装',
+  '连衣裙',
+  '袜饰',
+  '鞋履',
+  '包袋',
+  '帽子',
+  '配饰',
+  '其他',
+]);
+
+export function normalizeCategoryName(raw: string, acceptedCategories?: Set<string>): string {
   const trimmed = raw.trim();
-  const map: Record<string, string> = {
-    outerwear: '外套',
-    upper: '上衣',
-    top: '上衣',
-    inner: '内搭',
-    underwear: '内衣',
-    lower: '下装',
-    bottom: '下装',
-    onepiece: '连衣裙',
-    dress: '连衣裙',
-    socks: '袜饰',
-    shoes: '鞋履',
-    bag: '包袋',
-    hat: '帽子',
-    accessory: '配饰',
-    other: '其他',
-  };
-  return map[trimmed.toLowerCase()] ?? (trimmed || '其他');
+  const lower = trimmed.toLowerCase();
+
+  let candidate: string;
+  if (SUBCATEGORY_ZH_MAP[lower]) {
+    candidate = SUBCATEGORY_ZH_MAP[lower]!;
+  } else if (SUBCATEGORY_ZH_MAP[trimmed]) {
+    candidate = SUBCATEGORY_ZH_MAP[trimmed]!;
+  } else if (acceptedCategories?.has(trimmed) || BUILTIN_ZH_CATEGORIES.has(trimmed)) {
+    candidate = trimmed;
+  } else if (/连衣裙|礼服|背带裙|吊带裙|连体裤/.test(trimmed)) {
+    candidate = '连衣裙';
+  } else if (/外套|风衣|大衣|夹克|羽绒|西装|开衫|棉服|冲锋衣|皮衣/.test(trimmed)) {
+    candidate = '外套';
+  } else if (/打底|背心|吊带|内搭/.test(trimmed)) {
+    candidate = '内搭';
+  } else if (/半身裙|长裤|短裤|牛仔裤|阔腿裤|西裤|休闲裤|裤|裙/.test(trimmed)) {
+    candidate = '下装';
+  } else if (/衬衫|毛衣|针织|卫衣|t恤|短袖|长袖|上衣|衫/i.test(trimmed)) {
+    candidate = '上衣';
+  } else if (/鞋|靴/.test(trimmed)) {
+    candidate = '鞋履';
+  } else if (/包/.test(trimmed)) {
+    candidate = '包袋';
+  } else if (/帽/.test(trimmed)) {
+    candidate = '帽子';
+  } else if (/袜/.test(trimmed)) {
+    candidate = '袜饰';
+  } else if (/围巾|丝巾|腰带|皮带|眼镜|墨镜|项链|耳环|饰/.test(trimmed)) {
+    candidate = '配饰';
+  } else {
+    candidate = trimmed || '其他';
+  }
+
+  if (acceptedCategories) {
+    return acceptedCategories.has(candidate) ? candidate : '其他';
+  }
+  return BUILTIN_ZH_CATEGORIES.has(candidate) ? candidate : '其他';
 }
 
 function normalizeSeason(raw: unknown): WardrobeSeason {
@@ -545,20 +723,24 @@ export function parseFlorence2Caption(
 
 export class SmartImportService {
   private readonly assets: AssetsRepository;
+  private readonly categories: CategoryRepository;
   private readonly settings: SettingsService;
   private readonly wardrobe: WardrobeService;
   private readonly fetchImpl: SmartImportFetch;
   private readonly pollIntervalMs: number;
   private readonly perImageTimeoutMs: number;
+  private readonly batchTimeoutMs: number;
   private readonly contentBase: string;
 
   public constructor(private readonly options: SmartImportServiceOptions) {
     this.assets = new AssetsRepository(options.database);
+    this.categories = new CategoryRepository(options.database);
     this.settings = new SettingsService(options.database, options.fetchImpl);
     this.wardrobe = new WardrobeService(options.database, options.contentBase ?? '/api/assets');
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.pollIntervalMs = options.pollIntervalMs ?? 350;
     this.perImageTimeoutMs = options.perImageTimeoutMs ?? PER_IMAGE_COMFY_TIMEOUT_MS;
+    this.batchTimeoutMs = options.batchTimeoutMs ?? BATCH_COMFY_TIMEOUT_MS;
     this.contentBase = options.contentBase ?? '/api/assets';
   }
 
@@ -598,9 +780,12 @@ export class SmartImportService {
       }
     }
 
+    const acceptedCategories = this.categories.listAcceptedValues();
     const allDrafts: SmartImportDraft[] = [];
     let usedVlm = false;
     let usedFlorence2 = false;
+    const batchDeadline = Date.now() + this.batchTimeoutMs;
+    let comfyCircuitOpen = false;
 
     for (const asset of assetRecords) {
       const assetBytes = await this.readAssetBytes(asset);
@@ -611,12 +796,15 @@ export class SmartImportService {
       let cutoutBytes: Uint8Array | undefined;
       let uploadedInputName: string | undefined;
 
-      if (comfyClient) {
-        const rembgResult = await this.tryRunRembg(comfyClient, asset, assetBytes);
-        if (rembgResult) {
-          cutoutAssetId = rembgResult.cutoutAssetId;
-          cutoutBytes = rembgResult.cutoutBytes;
-          uploadedInputName = rembgResult.uploadedInputName;
+      if (comfyClient && !comfyCircuitOpen && Date.now() < batchDeadline) {
+        const rembgTimeout = Math.min(this.perImageTimeoutMs, Math.max(100, batchDeadline - Date.now()));
+        const rembgAttempt = await this.tryRunRembg(comfyClient, asset, assetBytes, rembgTimeout);
+        if (rembgAttempt.circuitTripped) {
+          comfyCircuitOpen = true;
+        } else if (rembgAttempt.result) {
+          cutoutAssetId = rembgAttempt.result.cutoutAssetId;
+          cutoutBytes = rembgAttempt.result.cutoutBytes;
+          uploadedInputName = rembgAttempt.result.uploadedInputName;
         }
       }
 
@@ -642,17 +830,34 @@ export class SmartImportService {
 
       const vlmConfig = this.settings.getRawVlmConfig();
       if (vlmConfig.endpoint) {
-        const vlmItems = await this.tryRunVlm(vlmConfig.endpoint, vlmConfig.apiKey, asset, assetBytes, sampledColor);
+        const vlmItems = await this.tryRunVlm(
+          vlmConfig.endpoint,
+          vlmConfig.apiKey,
+          asset,
+          assetBytes,
+          sampledColor,
+          acceptedCategories,
+        );
         if (vlmItems && vlmItems.length > 0) {
           recognizedItems = vlmItems;
           usedVlm = true;
         }
       }
 
-      if (recognizedItems.length === 0 && comfyClient) {
-        const fl2Items = await this.tryRunFlorence2(comfyClient, asset, assetBytes, uploadedInputName, sampledColor);
-        if (fl2Items && fl2Items.length > 0) {
-          recognizedItems = fl2Items;
+      if (recognizedItems.length === 0 && comfyClient && !comfyCircuitOpen && Date.now() < batchDeadline) {
+        const fl2Timeout = Math.min(this.perImageTimeoutMs, Math.max(100, batchDeadline - Date.now()));
+        const fl2Attempt = await this.tryRunFlorence2(
+          comfyClient,
+          asset,
+          assetBytes,
+          uploadedInputName,
+          sampledColor,
+          fl2Timeout,
+        );
+        if (fl2Attempt.circuitTripped) {
+          comfyCircuitOpen = true;
+        } else if (fl2Attempt.items && fl2Attempt.items.length > 0) {
+          recognizedItems = fl2Attempt.items;
           usedFlorence2 = true;
         }
       }
@@ -677,7 +882,7 @@ export class SmartImportService {
       for (const item of recognizedItems) {
         const nameCatMatch = activeItems.find(
           (existing) =>
-            normalizeCategoryName(existing.currentVersion.category ?? '') === item.category &&
+            normalizeCategoryName(existing.currentVersion.category ?? '', acceptedCategories) === item.category &&
             existing.currentVersion.name?.trim().toLowerCase() === item.name.trim().toLowerCase(),
         );
         const duplicateItemId = shaMatchItemId ?? nameCatMatch?.id;
@@ -737,13 +942,18 @@ export class SmartImportService {
       fail('items must contain 1-50 wardrobe items');
     }
 
+    const acceptedCategories = this.categories.listAcceptedValues();
     const createdItems = this.options.database.transaction(() => {
       const results: WardrobeItemView[] = [];
       for (const rawItem of input.items as unknown[]) {
         if (!isRecord(rawItem)) fail('each item must be an object');
+        const normalizedCategory =
+          typeof rawItem.category === 'string' && rawItem.category.trim() !== ''
+            ? normalizeCategoryName(rawItem.category, acceptedCategories)
+            : rawItem.category;
         const payload: Record<string, unknown> = {
           name: rawItem.name,
-          category: rawItem.category,
+          category: normalizedCategory,
           season: rawItem.season ?? '四季',
           assetId: rawItem.assetId,
           status: 'confirmed',
@@ -781,10 +991,17 @@ export class SmartImportService {
     comfyClient: ComfyClient,
     asset: AssetRecord,
     bytes: Buffer,
-  ): Promise<{ cutoutAssetId: string; cutoutBytes: Uint8Array; uploadedInputName: string } | undefined> {
+    timeoutBudgetMs: number,
+  ): Promise<{
+    result?: { cutoutAssetId: string; cutoutBytes: Uint8Array; uploadedInputName: string };
+    circuitTripped: boolean;
+  }> {
+    const deadline = Date.now() + timeoutBudgetMs;
     try {
-      return await this.options.comfyQueue.runExclusive(async () => {
-        const deadline = Date.now() + this.perImageTimeoutMs;
+      const result = await this.options.comfyQueue.runExclusive(async () => {
+        if (Date.now() >= deadline) {
+          throw new ComfyUnavailableError();
+        }
         const filename = `import_${asset.id.slice(0, 12)}.${asset.extension}`;
         const upload = await comfyClient.uploadImage(bytes, filename, {
           timeoutMs: this.remainingTimeout(deadline),
@@ -831,8 +1048,13 @@ export class SmartImportService {
           uploadedInputName: upload.name,
         };
       });
-    } catch {
-      return undefined;
+      return { result, circuitTripped: Date.now() >= deadline && !result };
+    } catch (error) {
+      const circuitTripped =
+        error instanceof ComfyUnavailableError ||
+        (error instanceof Error && error.name === 'AbortError') ||
+        Date.now() >= deadline;
+      return { circuitTripped };
     }
   }
 
@@ -842,10 +1064,17 @@ export class SmartImportService {
     bytes: Buffer,
     existingUploadName: string | undefined,
     fallbackColor: { colorHex: string; colorName: string },
-  ) {
+    timeoutBudgetMs: number,
+  ): Promise<{
+    items?: ReturnType<typeof parseFlorence2Caption>;
+    circuitTripped: boolean;
+  }> {
+    const deadline = Date.now() + timeoutBudgetMs;
     try {
       const captionText = await this.options.comfyQueue.runExclusive(async () => {
-        const deadline = Date.now() + this.perImageTimeoutMs;
+        if (Date.now() >= deadline) {
+          throw new ComfyUnavailableError();
+        }
         let inputName = existingUploadName;
         if (!inputName) {
           const upload = await comfyClient.uploadImage(
@@ -872,10 +1101,16 @@ export class SmartImportService {
         return this.extractTextOutput(entry);
       });
 
-      if (!captionText) return undefined;
-      return parseFlorence2Caption(captionText, fallbackColor);
-    } catch {
-      return undefined;
+      if (!captionText) {
+        return { circuitTripped: Date.now() >= deadline };
+      }
+      return { items: parseFlorence2Caption(captionText, fallbackColor), circuitTripped: false };
+    } catch (error) {
+      const circuitTripped =
+        error instanceof ComfyUnavailableError ||
+        (error instanceof Error && error.name === 'AbortError') ||
+        Date.now() >= deadline;
+      return { circuitTripped };
     }
   }
 
@@ -885,6 +1120,7 @@ export class SmartImportService {
     asset: AssetRecord,
     bytes: Buffer,
     fallbackColor: { colorHex: string; colorName: string },
+    acceptedCategories: Set<string>,
   ) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.min(VLM_TIMEOUT_MS, this.perImageTimeoutMs));
@@ -950,7 +1186,10 @@ export class SmartImportService {
         .filter((entry): entry is Record<string, unknown> => isRecord(entry))
         .map((entry) => {
           const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 100) : '未命名衣物';
-          const category = normalizeCategoryName(typeof entry.category === 'string' ? entry.category : '上衣');
+          const category = normalizeCategoryName(
+            typeof entry.category === 'string' ? entry.category : '上衣',
+            acceptedCategories,
+          );
           const season = normalizeSeason(entry.season);
           const colorHex =
             typeof entry.colorHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(entry.colorHex.trim())

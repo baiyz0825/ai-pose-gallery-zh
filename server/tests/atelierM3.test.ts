@@ -12,6 +12,7 @@ import { getIsoWeekKey } from '../src/render/renderService.js';
 import {
   DEFAULT_PORTRAIT_REF,
   DEFAULT_POSE_REF,
+  maskApiKey,
   SettingsService,
 } from '../src/settings/settingsService.js';
 import { WardrobeService } from '../src/wardrobe/wardrobeService.js';
@@ -394,6 +395,43 @@ test('T1.6 References, Settings (API key masking & connection test), and Credits
   }
 });
 
-test('SettingsService maskApiKey handles edge lengths cleanly', () => {
-  assert.equal(SettingsService.name, 'SettingsService');
+test('SettingsService maskApiKey handles edge lengths and testConnection scopes stored vlmApiKey to matching origin & path', async () => {
+  assert.equal(maskApiKey(''), '');
+  assert.equal(maskApiKey('   '), '');
+  assert.equal(maskApiKey('ab'), '****');
+  assert.equal(maskApiKey('abcd'), '****');
+  assert.equal(maskApiKey('12345678'), '12****78');
+  assert.equal(maskApiKey('sk-1234567890abcdef'), 'sk-1****cdef');
+
+  const database = createDatabase(':memory:');
+  const observedAuths: Array<{ url: string; auth: string | null }> = [];
+  const settings = new SettingsService(database, async (input, init) => {
+    const headers = new Headers(init?.headers);
+    observedAuths.push({ url: String(input), auth: headers.get('authorization') });
+    return new Response(JSON.stringify({ data: [{ id: 'test-model' }] }), {
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+
+  try {
+    const saved = settings.update({
+      vlmEndpoint: 'https://vlm.example.com/v1?ignored=1#frag',
+      vlmApiKey: 'sk-super-secret-9999',
+    });
+    assert.equal(saved.vlmEndpoint, 'https://vlm.example.com/v1');
+    assert.equal(saved.vlmApiKeyMasked, 'sk-s****9999');
+
+    // Same origin + same normalized path -> stored key IS attached
+    await settings.testConnection({ target: 'vlm', endpoint: 'https://vlm.example.com/v1/' });
+    // Different origin -> stored key MUST NOT be leaked
+    await settings.testConnection({ target: 'vlm', endpoint: 'https://evil.attacker.example/v1' });
+    // Same origin, different path -> stored key MUST NOT be leaked
+    await settings.testConnection({ target: 'vlm', endpoint: 'https://vlm.example.com/other-path' });
+
+    assert.equal(observedAuths[0]?.auth, 'Bearer sk-super-secret-9999');
+    assert.equal(observedAuths[1]?.auth, null);
+    assert.equal(observedAuths[2]?.auth, null);
+  } finally {
+    database.close();
+  }
 });
