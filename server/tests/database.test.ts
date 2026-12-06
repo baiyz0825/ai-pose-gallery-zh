@@ -60,6 +60,9 @@ test('upgrades a fa0509a version 1 database with the version 2 hardening migrati
         { version: 4, name: 'render_task_idempotency' },
         { version: 5, name: 'render_persistence_invariants' },
         { version: 6, name: 'builtin_records' },
+        { version: 7, name: 'wardrobe_categories_and_extended_metadata' },
+        { version: 8, name: 'atelier_hub_tables' },
+        { version: 9, name: 'search_fts_and_import_sessions' },
       ],
     );
     const variantColumns = database.prepare('PRAGMA table_info(asset_variants)').all() as Array<{
@@ -105,6 +108,9 @@ test('upgrades an existing version 2 database with the version 3 wardrobe status
       { version: 4, name: 'render_task_idempotency' },
       { version: 5, name: 'render_persistence_invariants' },
       { version: 6, name: 'builtin_records' },
+      { version: 7, name: 'wardrobe_categories_and_extended_metadata' },
+      { version: 8, name: 'atelier_hub_tables' },
+      { version: 9, name: 'search_fts_and_import_sessions' },
     ]);
     const statusColumn = (database.prepare('PRAGMA table_info(wardrobe_items)').all() as Array<{ name: string; notnull: number }>).
       find((column) => column.name === 'status');
@@ -140,6 +146,9 @@ test('upgrades version 3 databases with nullable task idempotency and keeps migr
       { version: 4, name: 'render_task_idempotency' },
       { version: 5, name: 'render_persistence_invariants' },
       { version: 6, name: 'builtin_records' },
+      { version: 7, name: 'wardrobe_categories_and_extended_metadata' },
+      { version: 8, name: 'atelier_hub_tables' },
+      { version: 9, name: 'search_fts_and_import_sessions' },
     ]);
     database.prepare('INSERT INTO tasks (id, kind, status, snapshot_json, idempotency_key) VALUES (?, ?, ?, ?, ?)').run(
       'task-v4', 'render', 'pending', '{}', 'same-request',
@@ -153,7 +162,7 @@ test('upgrades version 3 databases with nullable task idempotency and keeps migr
     database.close();
 
     const restarted = createDatabase(temp.file);
-    assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count, 6);
+    assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count, 9);
     assert.equal((restarted.prepare('SELECT COUNT(*) AS count FROM tasks').get() as { count: number }).count, 1);
     restarted.close();
   } finally {
@@ -297,31 +306,51 @@ test('creates the complete schema on first open and preserves it after restart',
       .map((row) => (row as { name: string }).name);
 
     assert.deepEqual(tables, [
+      'app_settings',
       'asset_metadata',
       'asset_objects',
       'asset_variants',
       'builtin_records',
+      'calendar_records',
       'comfy_jobs',
+      'credit_ledger',
+      'import_sessions',
+      'inspirations',
       'legacy_asset_refs',
       'migration_batches',
       'migration_entries',
+      'outfit_search_fts',
+      'outfit_search_fts_config',
+      'outfit_search_fts_content',
+      'outfit_search_fts_data',
+      'outfit_search_fts_docsize',
+      'outfit_search_fts_idx',
       'outfit_version_members',
       'outfit_versions',
       'outfits',
+      'reference_favorites',
       'render_recipe_inputs',
       'render_recipes',
       'results',
       'schema_migrations',
       'tasks',
+      'user_references',
+      'wardrobe_categories',
       'wardrobe_item_versions',
       'wardrobe_items',
+      'wardrobe_search_fts',
+      'wardrobe_search_fts_config',
+      'wardrobe_search_fts_content',
+      'wardrobe_search_fts_data',
+      'wardrobe_search_fts_docsize',
+      'wardrobe_search_fts_idx',
     ]);
     first.close();
 
     const second = createDatabase(temp.file);
     assert.equal(
       (second.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-      6,
+      9,
     );
     second.close();
   } finally {
@@ -390,7 +419,7 @@ test('supports an in-memory database without requiring WAL mode', () => {
   assert.equal(database.pragma('busy_timeout', { simple: true }), 5000);
   assert.equal(
     (database.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number }).count,
-    6,
+    9,
   );
   database.close();
 });
@@ -406,7 +435,10 @@ test('applies schema versions idempotently', () => {
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
       { version: 5, name: 'render_persistence_invariants' },
-      { version: 6, name: 'builtin_records' }
+      { version: 6, name: 'builtin_records' },
+      { version: 7, name: 'wardrobe_categories_and_extended_metadata' },
+      { version: 8, name: 'atelier_hub_tables' },
+      { version: 9, name: 'search_fts_and_import_sessions' },
     ]);
     migrations.apply(1, 'initial_business_schema');
     assert.deepEqual(migrations.list(), [
@@ -415,7 +447,10 @@ test('applies schema versions idempotently', () => {
       { version: 3, name: 'wardrobe_item_status' },
       { version: 4, name: 'render_task_idempotency' },
       { version: 5, name: 'render_persistence_invariants' },
-      { version: 6, name: 'builtin_records' }
+      { version: 6, name: 'builtin_records' },
+      { version: 7, name: 'wardrobe_categories_and_extended_metadata' },
+      { version: 8, name: 'atelier_hub_tables' },
+      { version: 9, name: 'search_fts_and_import_sessions' },
     ]);
     assert.throws(() => migrations.apply(1, 'different_name'), /different name/i);
     database.close();
@@ -884,4 +919,85 @@ test('repositories insert and read assets and migration batches', () => {
   });
   assert.equal(migrations.listEntries(batch.id)[0]?.relativePath, entry.relativePath);
   database.close();
+});
+
+test('seeds builtin wardrobe categories including underwear and other and manages custom categories', async () => {
+  const { ContentAddressedStore } = await import('../src/assets/contentAddressedStore.js');
+  const { createBusinessServer } = await import('../src/http/server.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wardrobe-categories-'));
+  const database = createDatabase(':memory:');
+  const contentStore = new ContentAddressedStore(root);
+  const server = createBusinessServer({ database, contentStore });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const initialRes = await fetch(`${baseUrl}/api/wardrobe/categories`);
+    assert.equal(initialRes.status, 200);
+    const initial = (await initialRes.json()) as { data: Array<{ id: string; name: string; legacyKey: string | null; isBuiltin: boolean; itemCount: number }> };
+    assert.equal(initial.data.length, 12);
+    assert(initial.data.some((c) => c.name === '内衣' && c.legacyKey === 'underwear' && c.isBuiltin));
+    assert(initial.data.some((c) => c.name === '其他' && c.legacyKey === 'other' && c.isBuiltin));
+
+    const createRes = await fetch(`${baseUrl}/api/wardrobe/categories`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '围巾' }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as { data: { id: string; name: string; legacyKey: string | null; isBuiltin: boolean } };
+    assert.equal(created.data.name, '围巾');
+    assert.equal(created.data.legacyKey, null);
+    assert.equal(created.data.isBuiltin, false);
+
+    const dupRes = await fetch(`${baseUrl}/api/wardrobe/categories`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '围巾' }),
+    });
+    assert.equal(dupRes.status, 409);
+    assert.equal(((await dupRes.json()) as { error: { code: string } }).error.code, 'CATEGORY_EXISTS');
+
+    const delBuiltinRes = await fetch(`${baseUrl}/api/wardrobe/categories/cat-upper`, { method: 'DELETE' });
+    assert.equal(delBuiltinRes.status, 422);
+    assert.equal(((await delBuiltinRes.json()) as { error: { code: string } }).error.code, 'BUILTIN_CATEGORY');
+
+    // Link an item to the custom category and verify 409 CATEGORY_IN_USE
+    const asset = new AssetsRepository(database).create({
+      kind: 'wardrobe',
+      source: 'test',
+      sha256: 'a'.repeat(64),
+      mime: 'image/png',
+      extension: 'png',
+      byteSize: 10,
+      storageKey: 'objects/sha256/aa/aa/test.png',
+      metadataStatus: 'confirmed',
+    });
+    new WardrobeRepository(database).createItemWithVersion('scarf-1', asset.id, {
+      name: '羊绒围巾',
+      category: '围巾',
+      status: 'confirmed',
+      tags: [],
+      assetId: asset.id,
+    });
+    const delInUseRes = await fetch(`${baseUrl}/api/wardrobe/categories/${created.data.id}`, { method: 'DELETE' });
+    assert.equal(delInUseRes.status, 409);
+    assert.equal(((await delInUseRes.json()) as { error: { code: string } }).error.code, 'CATEGORY_IN_USE');
+
+    // Create another unused custom category and delete it
+    const unusedRes = await fetch(`${baseUrl}/api/wardrobe/categories`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '腰带' }),
+    });
+    const unused = (await unusedRes.json()) as { data: { id: string } };
+    const delOkRes = await fetch(`${baseUrl}/api/wardrobe/categories/${unused.data.id}`, { method: 'DELETE' });
+    assert.equal(delOkRes.status, 204);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    database.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

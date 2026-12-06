@@ -223,6 +223,10 @@ export class ComfyClient {
     }
   }
 
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
   async uploadImage(
     bytes: Uint8Array,
     filename: string,
@@ -297,6 +301,60 @@ export class ComfyClient {
       const queue = jsonObject(body);
       if (!queue) throw new ComfyInvalidResponseError();
       return queue as ComfyQueue;
+    });
+  }
+
+  async interrupt(options: ComfyRequestOptions = {}): Promise<void> {
+    await this.request('/interrupt', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({}),
+    }, options, 'query', async () => undefined);
+  }
+
+  async deleteQueueItems(promptIds: string[], options: ComfyRequestOptions = {}): Promise<void> {
+    const safeIds = promptIds.map((id) => validatePromptId(id));
+    if (safeIds.length === 0) return;
+    await this.request('/queue', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ delete: safeIds }),
+    }, options, 'query', async () => undefined);
+  }
+
+  async getSystemStats(options: ComfyRequestOptions = {}): Promise<Record<string, unknown>> {
+    return this.request('/system_stats', {
+      headers: { accept: 'application/json' },
+    }, options, 'query', async (response) => {
+      const body = await this.readJson(response);
+      const stats = jsonObject(body);
+      if (!stats) throw new ComfyInvalidResponseError();
+      return stats;
+    });
+  }
+
+  async getObjectInfo(nodeClass?: string, options: ComfyRequestOptions = {}): Promise<Record<string, unknown>> {
+    let path = '/object_info';
+    if (nodeClass !== undefined) {
+      if (
+        typeof nodeClass !== 'string' ||
+        nodeClass.length === 0 ||
+        nodeClass.length > 256 ||
+        !/^[A-Za-z0-9_ .-]+$/.test(nodeClass) ||
+        nodeClass === '.' ||
+        nodeClass === '..'
+      ) {
+        return invalidParameter('node class');
+      }
+      path = `/object_info/${encodeURIComponent(nodeClass)}`;
+    }
+    return this.request(path, {
+      headers: { accept: 'application/json' },
+    }, options, 'query', async (response) => {
+      const body = await this.readJson(response);
+      const info = jsonObject(body);
+      if (!info) throw new ComfyInvalidResponseError();
+      return info;
     });
   }
 

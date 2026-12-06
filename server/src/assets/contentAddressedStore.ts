@@ -339,7 +339,9 @@ function parseWebp(bytes: Uint8Array): DetectedImage | undefined {
 function inferExtension(originalName: string): string | undefined {
   const name = originalName.replaceAll('\\', '/').split('/').at(-1) ?? '';
   const dot = name.lastIndexOf('.');
-  return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : undefined;
+  if (dot <= 0 || dot >= name.length - 1) return undefined;
+  const ext = name.slice(dot + 1).toLowerCase();
+  return ext === 'jpeg' ? 'jpg' : ext;
 }
 
 function validateStorageKey(storageKey: string): void {

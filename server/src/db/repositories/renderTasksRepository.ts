@@ -63,12 +63,17 @@ export type CreateTaskWithComfyJobResult = {
   reused: boolean;
 };
 
+export type RenderQuality = 'fast' | 'standard' | 'hd';
+
 export type TaskRecord = {
   id: string;
   kind: string;
   status: TaskStatus;
   snapshot: unknown;
   idempotencyKey: string | null;
+  outfitId: string | null;
+  quality: RenderQuality;
+  creditCost: number;
   createdAt: string;
 };
 
@@ -143,6 +148,9 @@ type TaskRow = {
   status: TaskStatus;
   snapshot_json: string;
   idempotency_key: string | null;
+  outfit_id?: string | null;
+  quality?: RenderQuality;
+  credit_cost?: number;
   created_at: string;
 };
 
@@ -274,6 +282,9 @@ function toTask(row: TaskRow): TaskRecord {
     status: row.status,
     snapshot: parseJson(row.snapshot_json, 'task snapshot'),
     idempotencyKey: row.idempotency_key,
+    outfitId: row.outfit_id ?? null,
+    quality: row.quality ?? 'standard',
+    creditCost: row.credit_cost ?? 0,
     createdAt: row.created_at,
   };
 }
@@ -549,6 +560,33 @@ export class RenderTasksRepository {
     return (this.database.prepare('SELECT * FROM tasks ORDER BY created_at, id').all() as TaskRow[]).map(toTask);
   }
 
+  public listTasksPage(limit = 20, offset = 0): TaskRecord[] {
+    return (
+      this.database
+        .prepare('SELECT * FROM tasks ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?')
+        .all(limit, offset) as TaskRow[]
+    ).map(toTask);
+  }
+
+  public updateTaskMeta(id: string, meta: { outfitId?: string | null; quality?: RenderQuality; creditCost?: number }): void {
+    const sets: string[] = [];
+    const params: Record<string, unknown> = { id };
+    if (meta.outfitId !== undefined) {
+      sets.push('outfit_id = @outfitId');
+      params.outfitId = meta.outfitId;
+    }
+    if (meta.quality !== undefined) {
+      sets.push('quality = @quality');
+      params.quality = meta.quality;
+    }
+    if (meta.creditCost !== undefined) {
+      sets.push('credit_cost = @creditCost');
+      params.creditCost = meta.creditCost;
+    }
+    if (sets.length === 0) return;
+    this.database.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  }
+
   public updateTaskStatus(id: string, status: TaskStatus): TaskRecord {
     assertTaskStatus(status);
     this.database.transaction(() => {
@@ -599,6 +637,13 @@ export class RenderTasksRepository {
   public updateComfyJobExternalId(id: string, externalJobId: string | null): ComfyJobRecord {
     if (externalJobId !== null) assertNonEmpty(externalJobId, 'externalJobId');
     const result = this.database.prepare('UPDATE comfy_jobs SET external_job_id = ? WHERE id = ?').run(externalJobId, id);
+    if (result.changes === 0) throw new Error(`Comfy job ${id} was not found`);
+    return this.findComfyJobById(id) as ComfyJobRecord;
+  }
+
+  public updateComfyJobWorkflow(id: string, workflow: unknown): ComfyJobRecord {
+    const workflowJson = encodeJson(workflow, 'Comfy job workflow');
+    const result = this.database.prepare('UPDATE comfy_jobs SET workflow_json = ? WHERE id = ?').run(workflowJson, id);
     if (result.changes === 0) throw new Error(`Comfy job ${id} was not found`);
     return this.findComfyJobById(id) as ComfyJobRecord;
   }

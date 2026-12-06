@@ -1,9 +1,13 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { SqliteDatabase } from '../db/database.js';
+import { utcNow } from '../db/database.js';
 import { AssetsRepository, type AssetRecord } from '../db/repositories/assetsRepository.js';
 import {
   RenderTasksRepository,
   type ComfyJobRecord,
+  type RenderQuality,
   type RenderRecipeRecord,
   type ResultRecord,
   type TaskRecord,
@@ -17,6 +21,76 @@ import {
   ComfySubmissionUnknownError,
   type ComfyHistoryEntry,
 } from './comfyClient.js';
+import { ComfySerialQueue } from './comfyQueue.js';
+
+export const BUILTIN_TRYON_RECIPE_ID = 'builtin-qwen-2509-tryon-gguf';
+export const DEFAULT_TRYON_PROMPT =
+  '保持图1人物面部特征与身份，将图2中的整套服装自然真实地穿在图1人物身上，严格保持图3的身体动作与构图，自然棚拍柔光，还原织物垂感与细节。';
+
+const QUALITY_PRESETS: Record<RenderQuality, { megapixels: number; steps: number; credits: number }> = {
+  fast: { megapixels: 0.7, steps: 4, credits: 1 },
+  standard: { megapixels: 1.0, steps: 4, credits: 2 },
+  hd: { megapixels: 1.35, steps: 8, credits: 4 },
+};
+
+const DEFAULT_WEEKLY_BUDGET = 30;
+
+const FALLBACK_QWEN_WORKFLOW: Record<string, unknown> = {
+  '1': { class_type: 'LoadImage', inputs: { image: 'portrait_ref.png' }, _meta: { title: '图1：人像参考 (Portrait)' } },
+  '2': { class_type: 'LoadImage', inputs: { image: 'costume_ref.png' }, _meta: { title: '图2：服装参考 (Costume)' } },
+  '3': { class_type: 'LoadImage', inputs: { image: 'pose_ref.png' }, _meta: { title: '图3：姿势参考 (Pose)' } },
+  '4': { class_type: 'UnetLoaderGGUF', inputs: { unet_name: 'Qwen-Image-Edit-2509-Q4_K_M.gguf' } },
+  '5': { class_type: 'LoraLoaderModelOnly', inputs: { model: ['4', 0], lora_name: 'Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors', strength_model: 1.0 } },
+  '6': { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['5', 0], shift: 3.0 } },
+  '7': { class_type: 'CFGNorm', inputs: { model: ['6', 0], strength: 1.0 } },
+  '8': { class_type: 'CLIPLoaderGGUF', inputs: { clip_name: 'Qwen2.5-VL-7B-Instruct-Q4_K_S.gguf', type: 'qwen_image' } },
+  '9': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+  '10': { class_type: 'ImageScaleToTotalPixels', inputs: { image: ['3', 0], upscale_method: 'lanczos', megapixels: 1.0, resolution_steps: 16 } },
+  '11': { class_type: 'VAEEncode', inputs: { pixels: ['10', 0], vae: ['9', 0] } },
+  '12': { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['8', 0], image1: ['1', 0], image2: ['2', 0], image3: ['3', 0], prompt: '' } },
+  '13': { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['8', 0], image1: ['1', 0], image2: ['2', 0], image3: ['3', 0], prompt: '' } },
+  '14': { class_type: 'KSampler', inputs: { model: ['7', 0], positive: ['25', 0], negative: ['27', 0], latent_image: ['11', 0], seed: 20261031, steps: 4, cfg: 1.0, sampler_name: 'euler', scheduler: 'simple', denoise: 1.0 } },
+  '15': { class_type: 'VAEDecode', inputs: { samples: ['14', 0], vae: ['9', 0] } },
+  '16': { class_type: 'SaveImage', inputs: { images: ['15', 0], filename_prefix: 'pose_studio/result' } },
+  '20': { class_type: 'ImageScaleToTotalPixels', inputs: { image: ['1', 0], upscale_method: 'lanczos', megapixels: 1.0, resolution_steps: 16 } },
+  '21': { class_type: 'VAEEncode', inputs: { pixels: ['20', 0], vae: ['9', 0] } },
+  '22': { class_type: 'ImageScaleToTotalPixels', inputs: { image: ['2', 0], upscale_method: 'lanczos', megapixels: 1.0, resolution_steps: 16 } },
+  '23': { class_type: 'VAEEncode', inputs: { pixels: ['22', 0], vae: ['9', 0] } },
+  '24': { class_type: 'ReferenceLatent', inputs: { conditioning: ['12', 0], latent: ['21', 0] } },
+  '25': { class_type: 'ReferenceLatent', inputs: { conditioning: ['24', 0], latent: ['23', 0] } },
+  '26': { class_type: 'ReferenceLatent', inputs: { conditioning: ['13', 0], latent: ['21', 0] } },
+  '27': { class_type: 'ReferenceLatent', inputs: { conditioning: ['26', 0], latent: ['23', 0] } },
+};
+
+function loadBuiltinWorkflow(): Record<string, unknown> {
+  const candidates = [
+    new URL('../../../src/workflows/qwen_image_edit_2509_3img_gguf.api.json', import.meta.url),
+    path.resolve(process.cwd(), 'src/workflows/qwen_image_edit_2509_3img_gguf.api.json'),
+    path.resolve(process.cwd(), '../src/workflows/qwen_image_edit_2509_3img_gguf.api.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      }
+    } catch {
+      // ignore and try next candidate
+    }
+  }
+  return FALLBACK_QWEN_WORKFLOW;
+}
+
+export function getIsoWeekKey(date = new Date()): string {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
 
 export class RenderServiceError extends Error {
   public constructor(public readonly code: string, message: string, public readonly status = 422) {
@@ -41,16 +115,24 @@ export type CreateRecipeRequest = {
   inputs?: RecipeInputRequest[];
 };
 
-export type CreateTaskRequest = RenderSnapshotRequest & {
+export type CreateTaskRequest = Omit<RenderSnapshotRequest, 'recipeId' | 'recipeVersion'> & {
+  recipeId?: string;
+  recipeVersion?: number;
   /** Legacy clients may send this field, but it is always rejected. */
   workflow?: unknown;
   idempotencyKey?: string;
+  quality?: RenderQuality;
+  outfitId?: string;
+  bindToOutfit?: boolean;
 };
 
 export type RenderTaskView = {
   task: TaskRecord;
   job: ComfyJobRecord | null;
   results: ResultRecord[];
+  quality?: RenderQuality;
+  creditCost?: number;
+  remainingCredits?: number;
   reused?: boolean;
   outcome?: 'accepted' | 'unknown_submission' | 'temporary' | 'terminal_failure';
   error?: string;
@@ -62,6 +144,13 @@ export type ReconcileView = RenderTaskView & {
   error?: string;
   errorCode?: 'unknown_submission' | 'temporary' | 'terminal_failure' | 'output_conflict';
   outcome?: 'accepted' | 'unknown_submission' | 'temporary' | 'terminal_failure';
+};
+
+export type RenderQueueStatus = {
+  online: boolean;
+  runningCount: number;
+  pendingCount: number;
+  comfyUrl: string | null;
 };
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -113,16 +202,35 @@ function safePromptId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 256 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
 }
 
-function taskFingerprint(request: CreateTaskRequest): string {
+function taskFingerprint(request: {
+  recipeId: string;
+  recipeVersion: number;
+  assetId?: string;
+  wardrobeItemVersionId?: string;
+  outfitVersionId?: string;
+  wardrobeAssetId?: string;
+  poseAssetId?: string;
+  poseVariant?: string;
+  prompt?: string;
+  seed?: number;
+  quality: RenderQuality;
+  outfitId: string | null;
+  bindToOutfit: boolean;
+}): string {
   const payload = cloneJson({
     recipeId: request.recipeId,
     recipeVersion: request.recipeVersion,
     assetId: request.assetId ?? null,
     wardrobeItemVersionId: request.wardrobeItemVersionId ?? null,
     outfitVersionId: request.outfitVersionId ?? null,
+    wardrobeAssetId: request.wardrobeAssetId ?? null,
     poseAssetId: request.poseAssetId ?? null,
+    poseVariant: request.poseVariant ?? null,
     prompt: request.prompt ?? null,
     seed: request.seed ?? null,
+    quality: request.quality,
+    outfitId: request.outfitId,
+    bindToOutfit: request.bindToOutfit,
   });
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
@@ -166,6 +274,40 @@ function rewriteLoadImageNodes(recipe: unknown, filenames: readonly string[], po
   return workflow;
 }
 
+export function rewriteWorkflowParameters(
+  workflowInput: Record<string, unknown>,
+  params: { prompt?: string; seed?: number; quality: RenderQuality },
+): { workflow: Record<string, unknown>; resolvedSeed?: number } {
+  const workflow = cloneJson(workflowInput);
+  const preset = QUALITY_PRESETS[params.quality];
+
+  const node10 = workflow['10'];
+  if (isObject(node10) && node10.class_type === 'ImageScaleToTotalPixels' && isObject(node10.inputs) && Object.hasOwn(node10.inputs, 'megapixels')) {
+    node10.inputs.megapixels = preset.megapixels;
+  }
+
+  const node12 = workflow['12'];
+  if (isObject(node12) && node12.class_type === 'TextEncodeQwenImageEditPlus' && isObject(node12.inputs) && Object.hasOwn(node12.inputs, 'prompt')) {
+    node12.inputs.prompt = params.prompt && params.prompt.trim() !== '' ? params.prompt : DEFAULT_TRYON_PROMPT;
+  }
+
+  let resolvedSeed = params.seed;
+  const node14 = workflow['14'];
+  if (isObject(node14) && node14.class_type === 'KSampler' && isObject(node14.inputs)) {
+    if (Object.hasOwn(node14.inputs, 'seed')) {
+      if (resolvedSeed === undefined) {
+        resolvedSeed = randomInt(1, 2_147_483_647);
+      }
+      node14.inputs.seed = resolvedSeed;
+    }
+    if (Object.hasOwn(node14.inputs, 'steps')) {
+      node14.inputs.steps = preset.steps;
+    }
+  }
+
+  return { workflow, resolvedSeed };
+}
+
 function outputImages(entry: ComfyHistoryEntry): Array<{ key: string; filename: string; subfolder: string; type: string }> {
   const outputs = entry.outputs ?? {};
   const found: Array<{ key: string; filename: string; subfolder: string; type: string }> = [];
@@ -190,16 +332,96 @@ export class RenderService {
   private readonly render: RenderTasksRepository;
   private readonly assets: AssetsRepository;
   private readonly snapshots: RenderSnapshotResolver;
+  private readonly comfyQueue: ComfySerialQueue;
   private readonly businessPreparations = new Map<string, Promise<Record<string, unknown>>>();
 
   public constructor(private readonly options: {
     database: SqliteDatabase;
     contentStore: ContentAddressedStore;
-    comfyClient: ComfyClient;
+    comfyClient?: ComfyClient;
+    getComfyClient?: () => ComfyClient | undefined;
+    comfyQueue?: ComfySerialQueue;
   }) {
     this.render = new RenderTasksRepository(options.database);
     this.assets = new AssetsRepository(options.database);
     this.snapshots = new RenderSnapshotResolver(options.database);
+    this.comfyQueue = options.comfyQueue ?? new ComfySerialQueue();
+    this.ensureBuiltinRecipe();
+  }
+
+  public ensureBuiltinRecipe(): RenderRecipeRecord {
+    const existing = this.render.findRecipeById(BUILTIN_TRYON_RECIPE_ID) ??
+      this.render.findRecipe(BUILTIN_TRYON_RECIPE_ID, 1);
+    if (existing) return existing;
+
+    const workflow = sanitizePublic(cloneJson(loadBuiltinWorkflow()));
+    const snapshot = sanitizePublic(cloneJson({
+      name: BUILTIN_TRYON_RECIPE_ID,
+      version: 1,
+      recipe: workflow,
+      inputs: [],
+    }));
+    try {
+      return freezeDeep(this.render.createRecipe({
+        id: BUILTIN_TRYON_RECIPE_ID,
+        name: BUILTIN_TRYON_RECIPE_ID,
+        version: 1,
+        recipe: workflow,
+        snapshot,
+        inputs: [],
+      }));
+    } catch {
+      const raced = this.render.findRecipeById(BUILTIN_TRYON_RECIPE_ID) ??
+        this.render.findRecipe(BUILTIN_TRYON_RECIPE_ID, 1);
+      if (raced) return raced;
+      throw new RenderServiceError('BUILTIN_RECIPE_ERROR', 'Failed to initialize builtin render recipe', 500);
+    }
+  }
+
+  private resolveComfyClient(): ComfyClient | undefined {
+    return this.options.getComfyClient ? this.options.getComfyClient() : this.options.comfyClient;
+  }
+
+  private getWeeklyBudget(): number {
+    try {
+      const row = this.options.database
+        .prepare("SELECT value_json FROM app_settings WHERE key = 'weeklyBudget'")
+        .get() as { value_json: string } | undefined;
+      if (row) {
+        const parsed = JSON.parse(row.value_json);
+        if (typeof parsed === 'number' && Number.isFinite(parsed) && parsed >= 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore and return default
+    }
+    return DEFAULT_WEEKLY_BUDGET;
+  }
+
+  public getRemainingCredits(weekKey = getIsoWeekKey()): number {
+    const weeklyBudget = this.getWeeklyBudget();
+    const row = this.options.database
+      .prepare('SELECT COALESCE(SUM(delta), 0) AS net_delta FROM credit_ledger WHERE week_key = ?')
+      .get(weekKey) as { net_delta: number };
+    const usedCredits = Math.max(0, -row.net_delta);
+    return Math.max(0, weeklyBudget - usedCredits);
+  }
+
+  private refundTaskCreditsIfCharged(taskId: string): void {
+    this.options.database.transaction(() => {
+      const row = this.options.database
+        .prepare('SELECT COALESCE(SUM(delta), 0) AS net_for_task, MAX(week_key) AS week_key FROM credit_ledger WHERE task_id = ?')
+        .get(taskId) as { net_for_task: number; week_key: string | null };
+      if (row.net_for_task < 0) {
+        this.options.database
+          .prepare(
+            `INSERT INTO credit_ledger (id, week_key, delta, reason, task_id, created_at)
+             VALUES (?, ?, ?, 'render_refund', ?, ?)`,
+          )
+          .run(randomUUID(), row.week_key ?? getIsoWeekKey(), -row.net_for_task, taskId, utcNow());
+      }
+    })();
   }
 
   public createRecipe(input: CreateRecipeRequest): RenderRecipeRecord {
@@ -256,7 +478,12 @@ export class RenderService {
     }
   }
 
-  private async prepareBusinessWorkflow(snapshot: BusinessRenderSnapshot, fingerprint: string): Promise<Record<string, unknown>> {
+  private async prepareBusinessWorkflow(
+    comfyClient: ComfyClient,
+    snapshot: BusinessRenderSnapshot,
+    fingerprint: string,
+    params: { prompt?: string; seed?: number; quality: RenderQuality },
+  ): Promise<{ workflow: Record<string, unknown>; resolvedSeed?: number }> {
     const sources = [snapshot.portrait, snapshot.wardrobeAsset, snapshot.pose] as const;
     const validationFilenames = snapshot.poseVariant === 'depth' ? ['', '', '', ''] : ['', '', ''];
     rewriteLoadImageNodes(snapshot.recipe.recipe, validationFilenames, snapshot.poseVariant);
@@ -265,16 +492,23 @@ export class RenderService {
       const extension = /^(png|jpg|jpeg|webp)$/i.test(source.record.extension) ? source.record.extension.toLowerCase().replace('jpeg', 'jpg') : 'png';
       const filename = `business-${fingerprint.slice(0, 24)}-${position}.${extension}`;
       const bytes = await this.options.contentStore.read(source.record.storageKey);
-      const uploaded = await this.options.comfyClient.uploadImage(bytes, filename);
+      const uploaded = await comfyClient.uploadImage(bytes, filename);
       filenames.push(uploaded.name);
     }
-    return rewriteLoadImageNodes(snapshot.recipe.recipe, filenames, snapshot.poseVariant);
+    const loadRewritten = rewriteLoadImageNodes(snapshot.recipe.recipe, filenames, snapshot.poseVariant);
+    return rewriteWorkflowParameters(loadRewritten, params);
   }
 
-  private async prepareBusinessWorkflowOnce(key: string, snapshot: BusinessRenderSnapshot, fingerprint: string): Promise<Record<string, unknown>> {
+  private async prepareBusinessWorkflowOnce(
+    key: string,
+    comfyClient: ComfyClient,
+    snapshot: BusinessRenderSnapshot,
+    fingerprint: string,
+    params: { prompt?: string; seed?: number; quality: RenderQuality },
+  ): Promise<Record<string, unknown>> {
     const existing = this.businessPreparations.get(key);
     if (existing) return existing;
-    const preparation = this.prepareBusinessWorkflow(snapshot, fingerprint);
+    const preparation = this.prepareBusinessWorkflow(comfyClient, snapshot, fingerprint, params).then((r) => r.workflow);
     this.businessPreparations.set(key, preparation);
     try {
       return await preparation;
@@ -284,15 +518,51 @@ export class RenderService {
   }
 
   public async createTask(input: CreateTaskRequest, idempotencyKey?: string): Promise<RenderTaskView> {
-    if (!isObject(input) || typeof input.recipeId !== 'string') {
-      throw new RenderServiceError('VALIDATION_ERROR', 'recipeId is required');
+    const comfyClient = this.resolveComfyClient();
+    if (!comfyClient) {
+      throw new RenderServiceError('CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured', 503);
+    }
+    if (!isObject(input)) {
+      throw new RenderServiceError('VALIDATION_ERROR', 'Task body must be an object');
     }
     if (Object.hasOwn(input, 'workflow')) {
       throw new RenderServiceError('UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted; use persisted recipe and business references', 422);
     }
-    const allowedFields = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId', 'poseVariant', 'prompt', 'seed', 'idempotencyKey']);
+    const allowedFields = new Set([
+      'recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId',
+      'wardrobeAssetId', 'poseAssetId', 'poseVariant', 'prompt', 'seed', 'idempotencyKey',
+      'quality', 'outfitId', 'bindToOutfit',
+    ]);
     for (const field of Object.keys(input)) {
       if (!allowedFields.has(field)) throw new RenderServiceError('UNSUPPORTED_INPUT', `Unsupported render task input: ${field}`, 422);
+    }
+
+    let recipeId: string;
+    let recipeVersion: number;
+    if (input.recipeId === undefined && input.recipeVersion === undefined) {
+      this.ensureBuiltinRecipe();
+      recipeId = BUILTIN_TRYON_RECIPE_ID;
+      recipeVersion = 1;
+    } else {
+      if (typeof input.recipeId !== 'string' || input.recipeId.trim() === '') {
+        throw new RenderServiceError('VALIDATION_ERROR', 'recipeId is required');
+      }
+      if (!Number.isInteger(input.recipeVersion) || (input.recipeVersion as number) <= 0) {
+        throw new RenderServiceError('VALIDATION_ERROR', 'recipeVersion must be a positive integer');
+      }
+      recipeId = input.recipeId;
+      recipeVersion = input.recipeVersion as number;
+    }
+
+    const quality: RenderQuality = input.quality ?? 'standard';
+    if (!Object.hasOwn(QUALITY_PRESETS, quality)) {
+      throw new RenderServiceError('VALIDATION_ERROR', 'quality must be fast, standard, or hd');
+    }
+    if (input.outfitId !== undefined && (typeof input.outfitId !== 'string' || input.outfitId.trim() === '')) {
+      throw new RenderServiceError('VALIDATION_ERROR', 'outfitId must be a non-empty string');
+    }
+    if (input.bindToOutfit !== undefined && typeof input.bindToOutfit !== 'boolean') {
+      throw new RenderServiceError('VALIDATION_ERROR', 'bindToOutfit must be a boolean');
     }
     if (input.idempotencyKey !== undefined && typeof input.idempotencyKey !== 'string') {
       throw new RenderServiceError('VALIDATION_ERROR', 'idempotencyKey must be a string');
@@ -302,20 +572,26 @@ export class RenderService {
       throw new RenderServiceError('IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required', 400);
     }
 
-    const business = input.poseAssetId !== undefined || input.wardrobeItemVersionId !== undefined || input.outfitVersionId !== undefined;
+    const business =
+      input.poseAssetId !== undefined ||
+      input.wardrobeItemVersionId !== undefined ||
+      input.outfitVersionId !== undefined ||
+      input.wardrobeAssetId !== undefined;
+
     let persisted: RenderSnapshot;
     try {
-      const request = {
-        recipeId: input.recipeId,
-        recipeVersion: input.recipeVersion,
+      const request: RenderSnapshotRequest = {
+        recipeId,
+        recipeVersion,
         ...(input.assetId === undefined ? {} : { assetId: input.assetId }),
         ...(input.wardrobeItemVersionId === undefined ? {} : { wardrobeItemVersionId: input.wardrobeItemVersionId }),
         ...(input.outfitVersionId === undefined ? {} : { outfitVersionId: input.outfitVersionId }),
+        ...(input.wardrobeAssetId === undefined ? {} : { wardrobeAssetId: input.wardrobeAssetId }),
         ...(input.poseAssetId === undefined ? {} : { poseAssetId: input.poseAssetId }),
         ...(input.poseVariant === undefined ? {} : { poseVariant: input.poseVariant }),
         ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
         ...(input.seed === undefined ? {} : { seed: input.seed }),
-      } satisfies RenderSnapshotRequest;
+      };
       persisted = business ? this.snapshots.resolveBusiness(request) : this.snapshots.resolve(request);
     } catch (error) {
       if (error instanceof RenderSnapshotError) {
@@ -329,17 +605,54 @@ export class RenderService {
       throw error;
     }
 
+    let resolvedOutfitId: string | null = input.outfitId ? input.outfitId.trim() : null;
+    if (resolvedOutfitId) {
+      const exists = this.options.database
+        .prepare('SELECT id FROM outfits WHERE id = ? AND deleted_at IS NULL')
+        .get(resolvedOutfitId) as { id: string } | undefined;
+      if (!exists) {
+        throw new RenderServiceError('OUTFIT_NOT_FOUND', `Outfit ${resolvedOutfitId} was not found`, 422);
+      }
+    } else if (input.bindToOutfit === true && input.outfitVersionId) {
+      const ov = this.options.database
+        .prepare('SELECT outfit_id FROM outfit_versions WHERE id = ?')
+        .get(input.outfitVersionId) as { outfit_id: string } | undefined;
+      if (ov) resolvedOutfitId = ov.outfit_id;
+    }
+    const bindToOutfit = input.bindToOutfit ?? Boolean(resolvedOutfitId);
+
     const recipeGraph = persisted.recipe.recipe;
     if (!isObject(recipeGraph)) {
       throw new RenderServiceError('RECIPE_GRAPH_INVALID', 'Persisted recipe graph must be an object', 422);
     }
-    const fingerprint = taskFingerprint(input);
+
+    const fingerprint = taskFingerprint({
+      recipeId: persisted.recipe.id,
+      recipeVersion: persisted.recipe.version,
+      assetId: input.assetId,
+      wardrobeItemVersionId: input.wardrobeItemVersionId,
+      outfitVersionId: input.outfitVersionId,
+      wardrobeAssetId: input.wardrobeAssetId,
+      poseAssetId: input.poseAssetId,
+      poseVariant: input.poseVariant,
+      prompt: input.prompt,
+      seed: input.seed,
+      quality,
+      outfitId: resolvedOutfitId,
+      bindToOutfit,
+    });
+    const creditCost = QUALITY_PRESETS[quality].credits;
     const snapshot = sanitizePublic(cloneJson({
       recipeId: persisted.recipe.id,
       recipeVersion: persisted.recipe.version,
       persisted,
       requestFingerprint: fingerprint,
+      quality,
+      creditCost,
+      outfitId: resolvedOutfitId,
+      bindToOutfit,
     }));
+
     const existing = this.render.findTaskByIdempotencyKey(requestKey);
     if (existing) {
       if (JSON.stringify(existing.snapshot) !== JSON.stringify(snapshot)) {
@@ -348,24 +661,93 @@ export class RenderService {
       return { ...this.view(existing.id), reused: true };
     }
 
-    let workflow: Record<string, unknown>;
     if (business) {
-      workflow = await this.prepareBusinessWorkflowOnce(requestKey, persisted as BusinessRenderSnapshot, fingerprint);
-    } else {
-      workflow = cloneJson(recipeGraph);
+      const bizSnapshot = persisted as BusinessRenderSnapshot;
+      const validationFilenames = bizSnapshot.poseVariant === 'depth' ? ['', '', '', ''] : ['', '', ''];
+      rewriteLoadImageNodes(bizSnapshot.recipe.recipe, validationFilenames, bizSnapshot.poseVariant);
     }
+
+    const weekKey = getIsoWeekKey();
+    const remainingBefore = this.getRemainingCredits(weekKey);
+    if (remainingBefore < creditCost) {
+      throw new RenderServiceError(
+        'INSUFFICIENT_CREDITS',
+        `Insufficient weekly credits: need ${creditCost}, remaining ${remainingBefore}`,
+        402,
+      );
+    }
+
+    const shouldSubmitSync = this.comfyQueue.isIdle() || this.businessPreparations.has(requestKey);
+    let workflow: Record<string, unknown>;
+    if (shouldSubmitSync) {
+      if (business) {
+        try {
+          workflow = await this.prepareBusinessWorkflowOnce(
+            requestKey,
+            comfyClient,
+            persisted as BusinessRenderSnapshot,
+            fingerprint,
+            { prompt: input.prompt, seed: input.seed, quality },
+          );
+        } catch (error) {
+          if (error instanceof RenderServiceError) throw error;
+          if (error instanceof ComfySubmissionRejectedError || (error instanceof ComfyClientError && error.code === 'rejected')) {
+            throw new RenderServiceError('COMFY_REJECTED', error.message, 422);
+          }
+          if (error instanceof ComfyClientError) {
+            throw new RenderServiceError('COMFY_UNAVAILABLE', error.message, 503);
+          }
+          throw error;
+        }
+      } else {
+        workflow = rewriteWorkflowParameters(cloneJson(recipeGraph), {
+          prompt: input.prompt,
+          seed: input.seed,
+          quality,
+        }).workflow;
+      }
+    } else {
+      workflow = rewriteWorkflowParameters(cloneJson(recipeGraph), {
+        prompt: input.prompt,
+        seed: input.seed,
+        quality,
+      }).workflow;
+    }
+
     let created: ReturnType<RenderTasksRepository['createTaskWithComfyJob']>;
     try {
-      created = this.render.createTaskWithComfyJob({
-        task: { kind: 'render', status: 'pending', snapshot, idempotencyKey: requestKey },
-        job: {
-          externalJobId: null,
-          status: 'pending',
-          workflow,
-          snapshot: { recipeId: persisted.recipe.id, recipeVersion: persisted.recipe.version, requestFingerprint: fingerprint },
-        },
-      });
+      created = this.options.database.transaction(() => {
+        const res = this.render.createTaskWithComfyJob({
+          task: { kind: 'render', status: 'pending', snapshot, idempotencyKey: requestKey },
+          job: {
+            externalJobId: null,
+            status: 'pending',
+            workflow,
+            snapshot: { recipeId: persisted.recipe.id, recipeVersion: persisted.recipe.version, requestFingerprint: fingerprint },
+          },
+        });
+        if (!res.reused) {
+          const remaining = this.getRemainingCredits(weekKey);
+          if (remaining < creditCost) {
+            throw new RenderServiceError('INSUFFICIENT_CREDITS', `Insufficient weekly credits: need ${creditCost}, remaining ${remaining}`, 402);
+          }
+          this.render.updateTaskMeta(res.task.id, {
+            outfitId: resolvedOutfitId,
+            quality,
+            creditCost,
+          });
+          this.options.database
+            .prepare(
+              `INSERT INTO credit_ledger (id, week_key, delta, reason, task_id, created_at)
+               VALUES (?, ?, ?, 'render_charge', ?, ?)`,
+            )
+            .run(randomUUID(), weekKey, -creditCost, res.task.id, utcNow());
+          res.task = this.render.findTaskById(res.task.id) ?? res.task;
+        }
+        return res;
+      })();
     } catch (error) {
+      if (error instanceof RenderServiceError) throw error;
       if (error instanceof Error && /UNIQUE constraint failed: tasks\.idempotency_key/i.test(error.message)) {
         const concurrent = this.render.findTaskByIdempotencyKey(requestKey);
         if (concurrent && JSON.stringify(concurrent.snapshot) === JSON.stringify(snapshot)) {
@@ -375,12 +757,25 @@ export class RenderService {
       }
       throw error;
     }
+
     if (created.reused) return { ...this.view(created.task.id), reused: true };
     const task = created.task;
     const job = created.job;
-    if (created.reused) return this.view(task.id);
+
+    const acquired = shouldSubmitSync && this.comfyQueue.tryAcquireTask(task.id);
+    if (!acquired) {
+      this.comfyQueue.enqueueTaskDispatch(task.id, async () => {
+        await this.dispatchQueuedTask(task.id, job.id, persisted, fingerprint, {
+          prompt: input.prompt,
+          seed: input.seed,
+          quality,
+        }, business);
+      });
+      return this.view(task.id);
+    }
+
     try {
-      const submitted = await this.options.comfyClient.submitPrompt(workflow);
+      const submitted = await comfyClient.submitPrompt(workflow);
       this.render.updateComfyJobExternalId(job.id, submitted.promptId);
       this.render.updateComfyJobStatus(job.id, 'queued');
       this.render.updateTaskStatus(task.id, 'queued');
@@ -388,26 +783,183 @@ export class RenderService {
       if (error instanceof ComfySubmissionRejectedError) {
         this.render.updateComfyJobStatus(job.id, 'failed');
         this.render.updateTaskStatus(task.id, 'failed');
+        this.refundTaskCreditsIfCharged(task.id);
+        this.comfyQueue.releaseTask(task.id);
         throw new RenderServiceError('COMFY_REJECTED', error.message, 422);
       }
       if (error instanceof ComfySubmissionUnknownError || (error instanceof ComfyClientError && error.code === 'unknown_submission')) {
         return { ...this.view(task.id), outcome: 'unknown_submission', error: error.message };
       }
       if (error instanceof ComfyClientError && (error.code === 'temporary' || error.code === 'unavailable')) {
+        if (error.code === 'unavailable') this.comfyQueue.releaseTask(task.id);
         return { ...this.view(task.id), outcome: 'temporary', error: error.message };
       }
       this.render.updateComfyJobStatus(job.id, 'failed');
       this.render.updateTaskStatus(task.id, 'failed');
+      this.refundTaskCreditsIfCharged(task.id);
+      this.comfyQueue.releaseTask(task.id);
       throw new RenderServiceError('COMFY_UNAVAILABLE', 'ComfyUI submission failed', 503);
     }
     return this.view(task.id);
+  }
+
+  private async dispatchQueuedTask(
+    taskId: string,
+    jobId: string,
+    persisted: RenderSnapshot,
+    fingerprint: string,
+    params: { prompt?: string; seed?: number; quality: RenderQuality },
+    business: boolean,
+  ): Promise<void> {
+    try {
+      const currentTask = this.render.findTaskById(taskId);
+      if (!currentTask || currentTask.status !== 'pending') {
+        this.comfyQueue.releaseTask(taskId);
+        return;
+      }
+      const comfyClient = this.resolveComfyClient();
+      if (!comfyClient) {
+        this.render.updateComfyJobStatus(jobId, 'failed');
+        this.render.updateTaskStatus(taskId, 'failed');
+        this.refundTaskCreditsIfCharged(taskId);
+        this.comfyQueue.releaseTask(taskId);
+        return;
+      }
+
+      let workflow: Record<string, unknown>;
+      if (business) {
+        workflow = (await this.prepareBusinessWorkflow(comfyClient, persisted as BusinessRenderSnapshot, fingerprint, params)).workflow;
+      } else {
+        workflow = rewriteWorkflowParameters(cloneJson(persisted.recipe.recipe as Record<string, unknown>), params).workflow;
+      }
+      const beforeSubmit = this.render.findTaskById(taskId);
+      if (!beforeSubmit || beforeSubmit.status !== 'pending') {
+        this.comfyQueue.releaseTask(taskId);
+        return;
+      }
+      this.render.updateComfyJobWorkflow(jobId, workflow);
+      const submitted = await comfyClient.submitPrompt(workflow);
+      const afterCheck = this.render.findTaskById(taskId);
+      if (!afterCheck || afterCheck.status === 'cancelled') {
+        await comfyClient.deleteQueueItems([submitted.promptId]).catch(() => undefined);
+        this.comfyQueue.releaseTask(taskId);
+        return;
+      }
+      this.render.updateComfyJobExternalId(jobId, submitted.promptId);
+      this.render.updateComfyJobStatus(jobId, 'queued');
+      this.render.updateTaskStatus(taskId, 'queued');
+    } catch (error) {
+      const afterError = this.render.findTaskById(taskId);
+      if (afterError?.status === 'cancelled') {
+        this.comfyQueue.releaseTask(taskId);
+        return;
+      }
+      if (error instanceof ComfySubmissionUnknownError || (error instanceof ComfyClientError && error.code === 'unknown_submission')) {
+        return;
+      }
+      this.render.updateComfyJobStatus(jobId, 'failed');
+      this.render.updateTaskStatus(taskId, 'failed');
+      this.refundTaskCreditsIfCharged(taskId);
+      this.comfyQueue.releaseTask(taskId);
+    } finally {
+      this.comfyQueue.markDispatchFinished(taskId);
+    }
+  }
+
+  public listTasks(limit = 20, offset = 0): RenderTaskView[] {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const safeOffset = Math.max(0, Math.floor(offset));
+    return this.render.listTasksPage(safeLimit, safeOffset).map((task) => this.view(task.id));
+  }
+
+  public async getQueueStatus(): Promise<RenderQueueStatus> {
+    const client = this.resolveComfyClient();
+    if (!client) {
+      return { online: false, runningCount: 0, pendingCount: 0, comfyUrl: null };
+    }
+    const comfyUrl = client.getBaseUrl();
+    try {
+      const queue = await client.getQueue({ timeoutMs: 5000 });
+      return {
+        online: true,
+        runningCount: Array.isArray(queue.queue_running) ? queue.queue_running.length : 0,
+        pendingCount: (Array.isArray(queue.queue_pending) ? queue.queue_pending.length : 0) + this.comfyQueue.getPendingCount(),
+        comfyUrl,
+      };
+    } catch {
+      return { online: false, runningCount: 0, pendingCount: 0, comfyUrl };
+    }
+  }
+
+  public async cancelTask(id: string): Promise<RenderTaskView> {
+    const current = this.view(id);
+    if (current.task.status === 'cancelled') {
+      return { ...current, remainingCredits: this.getRemainingCredits() };
+    }
+    if (current.task.status === 'succeeded' || current.task.status === 'failed') {
+      throw new RenderServiceError('TASK_ALREADY_TERMINAL', 'Completed or failed tasks cannot be cancelled', 409);
+    }
+
+    const wasDispatching = this.comfyQueue.isDispatching(id);
+    this.comfyQueue.removePendingTask(id);
+    const client = this.resolveComfyClient();
+    const externalJobId = current.job?.externalJobId;
+    if (client && externalJobId) {
+      await client.deleteQueueItems([externalJobId]).catch(() => undefined);
+      let shouldInterrupt = current.task.status === 'running';
+      if (!shouldInterrupt) {
+        const queue = await client.getQueue({ timeoutMs: 5000 }).catch(() => undefined);
+        if (
+          queue &&
+          Array.isArray(queue.queue_running) &&
+          queue.queue_running.some((item) => queueItemPromptId(item) === externalJobId)
+        ) {
+          shouldInterrupt = true;
+        }
+      }
+      if (shouldInterrupt) {
+        await client.interrupt().catch(() => undefined);
+      }
+    }
+
+    this.options.database.transaction(() => {
+      const freshTask = this.render.findTaskById(id);
+      if (!freshTask) {
+        throw new RenderServiceError('TASK_NOT_FOUND', 'Task was not found', 404);
+      }
+      if (freshTask.status === 'cancelled') {
+        return;
+      }
+      if (freshTask.status === 'succeeded' || freshTask.status === 'failed') {
+        throw new RenderServiceError('TASK_ALREADY_TERMINAL', 'Completed or failed tasks cannot be cancelled', 409);
+      }
+      const freshJob = this.render.listComfyJobs(id)[0] ?? null;
+      if (freshJob && freshJob.status !== 'cancelled' && freshJob.status !== 'succeeded' && freshJob.status !== 'failed') {
+        this.render.updateComfyJobStatus(freshJob.id, 'cancelled');
+      }
+      this.render.updateTaskStatus(id, 'cancelled');
+      this.refundTaskCreditsIfCharged(id);
+    })();
+
+    if (!wasDispatching) {
+      this.comfyQueue.releaseTask(id);
+    }
+    return this.view(id);
   }
 
   public view(id: string): RenderTaskView {
     const task = this.render.findTaskById(id);
     if (!task) throw new RenderServiceError('TASK_NOT_FOUND', 'Task was not found', 404);
     const job = this.render.listComfyJobs(id)[0] ?? null;
-    return { task: sanitizePublic(task), job: job ? sanitizePublic(job) : null, results: sanitizePublic(this.render.listResults(id)) };
+    const sanitizedTask = sanitizePublic(task);
+    return {
+      task: sanitizedTask,
+      job: job ? sanitizePublic(job) : null,
+      results: sanitizePublic(this.render.listResults(id)),
+      quality: sanitizedTask.quality,
+      creditCost: sanitizedTask.creditCost,
+      remainingCredits: this.getRemainingCredits(),
+    };
   }
 
   public findTaskByIdempotencyKey(key: string): RenderTaskView | undefined {
@@ -426,6 +978,23 @@ export class RenderService {
   public async reconcileTask(id: string, recovery?: { promptId?: string; clientId?: string }): Promise<ReconcileView> {
     let current = this.view(id);
     let job = current.job;
+    if (current.task.status === 'cancelled' || job?.status === 'cancelled') {
+      this.comfyQueue.releaseTask(id);
+      return current;
+    }
+    if (job && (job.status === 'succeeded' || job.status === 'failed')) {
+      this.comfyQueue.releaseTask(id);
+      return current;
+    }
+    if (!job?.externalJobId && recovery?.promptId === undefined && (this.comfyQueue.isQueuedForDispatch(id) || this.comfyQueue.isDispatching(id))) {
+      return { ...current, waiting: true, retryable: false };
+    }
+
+    const comfyClient = this.resolveComfyClient();
+    if (!comfyClient) {
+      throw new RenderServiceError('CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured', 503);
+    }
+
     if (!job?.externalJobId) {
       if (recovery?.promptId !== undefined) {
         if (!safePromptId(recovery.promptId)) throw new RenderServiceError('INVALID_PROMPT_ID', 'promptId is invalid', 422);
@@ -439,17 +1008,24 @@ export class RenderService {
       }
     }
     if (!job?.externalJobId) return { ...current, waiting: false, retryable: true, outcome: 'unknown_submission', errorCode: 'unknown_submission', error: 'Submission outcome is unknown' };
-    if (job.status === 'succeeded' || job.status === 'failed') return current;
+    if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled') {
+      this.comfyQueue.releaseTask(id);
+      return current;
+    }
     let history: ComfyHistoryEntry | undefined;
     try {
-      history = await this.options.comfyClient.getHistory(job.externalJobId);
+      history = await comfyClient.getHistory(job.externalJobId);
     } catch (error) {
       if (!(error instanceof ComfyClientError)) throw error;
       return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error.message };
     }
     if (!history) {
       try {
-        const queue = await this.options.comfyClient.getQueue();
+        const queue = await comfyClient.getQueue();
+        if (this.render.findTaskById(id)?.status === 'cancelled') {
+          this.comfyQueue.releaseTask(id);
+          return this.view(id);
+        }
         const running = queue.queue_running.some((item) => queueItemPromptId(item) === job?.externalJobId);
         const pending = queue.queue_pending.some((item) => queueItemPromptId(item) === job?.externalJobId);
         if (!running && !pending) {
@@ -463,6 +1039,10 @@ export class RenderService {
         return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error instanceof Error ? error.message : 'ComfyUI queue is unavailable' };
       }
     }
+    if (this.render.findTaskById(id)?.status === 'cancelled') {
+      this.comfyQueue.releaseTask(id);
+      return this.view(id);
+    }
     const status = history.status?.status_str?.toLowerCase();
     if (history.status?.completed !== true && status !== 'success' && status !== 'error' && status !== 'failed') {
       this.render.updateComfyJobStatus(job.id, 'running');
@@ -472,12 +1052,16 @@ export class RenderService {
     if (status === 'error' || status === 'failed') {
       this.render.updateComfyJobStatus(job.id, 'failed');
       this.render.updateTaskStatus(id, 'failed');
+      this.refundTaskCreditsIfCharged(id);
+      this.comfyQueue.releaseTask(id);
       return { ...this.view(id), outcome: 'terminal_failure', errorCode: 'terminal_failure', error: 'ComfyUI execution failed' };
     }
     const outputs = outputImages(history);
     if (outputs.length === 0) {
       this.render.updateComfyJobStatus(job.id, 'failed');
       this.render.updateTaskStatus(id, 'failed');
+      this.refundTaskCreditsIfCharged(id);
+      this.comfyQueue.releaseTask(id);
       return { ...this.view(id), retryable: true, outcome: 'temporary', errorCode: 'temporary', error: 'ComfyUI completed without valid output images' };
     }
     if (this.view(id).task.status === 'queued' || this.view(id).task.status === 'pending') this.render.updateTaskStatus(id, 'running');
@@ -499,7 +1083,7 @@ export class RenderService {
     for (const output of outputs) {
       if (this.render.findResultByOutputKey(id, output.key)) continue;
       try {
-        const downloaded = await this.options.comfyClient.getView(output.filename, output.subfolder, output.type);
+        const downloaded = await comfyClient.getView(output.filename, output.subfolder, output.type);
         const stored = await this.options.contentStore.put(downloaded.bytes, output.filename, downloaded.mimeType);
         const existing = this.assets.findBySha256(stored.sha256);
         if (existing && existing.kind !== 'generated') {
@@ -511,10 +1095,64 @@ export class RenderService {
         return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error instanceof Error ? error.message : 'Output download failed' };
       }
     }
+    if (this.render.findTaskById(id)?.status === 'cancelled') {
+      this.comfyQueue.releaseTask(id);
+      return this.view(id);
+    }
     this.render.updateComfyJobStatus(job.id, 'succeeded');
     this.render.updateTaskStatus(id, 'succeeded');
-    return this.view(id);
+    this.comfyQueue.releaseTask(id);
+
+    const view = this.view(id);
+    this.bindResultToOutfitIfConfigured(view, job);
+    return view;
   }
 
-  public get taskRepository(): RenderTasksRepository { return this.render; }
+  private bindResultToOutfitIfConfigured(view: RenderTaskView, job: ComfyJobRecord): void {
+    const taskSnap = isObject(view.task.snapshot) ? view.task.snapshot : undefined;
+    const targetOutfitId = view.task.outfitId ?? (typeof taskSnap?.outfitId === 'string' ? taskSnap.outfitId : null);
+    const shouldBind = targetOutfitId !== null && taskSnap?.bindToOutfit !== false;
+    if (!shouldBind || !targetOutfitId) return;
+
+    const firstResult = view.results[0];
+    if (!firstResult?.assetId) return;
+
+    const persisted = isObject(taskSnap?.persisted) ? taskSnap.persisted : undefined;
+    const portraitId = isObject(persisted?.portrait) && isObject(persisted.portrait.record) && typeof persisted.portrait.record.id === 'string'
+      ? persisted.portrait.record.id
+      : '';
+    const poseId = isObject(persisted?.pose) && isObject(persisted.pose.record) && typeof persisted.pose.record.id === 'string'
+      ? persisted.pose.record.id
+      : '';
+    const node14 = isObject(job.workflow) && isObject(job.workflow['14']) && isObject(job.workflow['14'].inputs)
+      ? job.workflow['14'].inputs
+      : undefined;
+    const seed = node14 && node14.seed !== undefined
+      ? String(node14.seed)
+      : isObject(persisted?.parameters) && persisted.parameters.seed !== undefined
+        ? String(persisted.parameters.seed)
+        : '';
+
+    const meta = {
+      portrait: portraitId,
+      pose: poseId,
+      quality: view.task.quality,
+      seed,
+      generatedAt: utcNow(),
+    };
+    this.options.database
+      .prepare(
+        `UPDATE outfits
+            SET try_on_asset_id = ?,
+                try_on_result_id = ?,
+                try_on_meta_json = ?,
+                updated_at = ?
+          WHERE id = ? AND deleted_at IS NULL`,
+      )
+      .run(firstResult.assetId, firstResult.id, JSON.stringify(meta), utcNow(), targetOutfitId);
+  }
+
+  public get taskRepository(): RenderTasksRepository {
+    return this.render;
+  }
 }
