@@ -5,6 +5,7 @@ import type { SqliteDatabase } from '../db/database.js';
 import { AssetsRepository, type AssetKind } from '../db/repositories/assetsRepository.js';
 import { BuiltinRecordsRepository } from '../db/repositories/builtinRecordsRepository.js';
 import { assetSummary, WardrobeService, WardrobeServiceError } from '../wardrobe/wardrobeService.js';
+import { CategoryRepository, CategoryRepositoryError } from '../wardrobe/categoryRepository.js';
 import { ComfyClient } from '../render/comfyClient.js';
 import { ComfySerialQueue } from '../render/comfyQueue.js';
 import { RenderService, RenderServiceError } from '../render/renderService.js';
@@ -37,6 +38,7 @@ export function createBusinessServer({ database, contentStore, catalog, comfyCli
   const assets = new AssetsRepository(database);
   const builtins = new BuiltinRecordsRepository(database);
   const wardrobe = new WardrobeService(database);
+  const categories = new CategoryRepository(database);
   const outfits = new OutfitService(database);
   const comfyQueue = new ComfySerialQueue();
   const render = comfyClient ? new RenderService({ database, contentStore, comfyClient }) : undefined;
@@ -49,7 +51,7 @@ export function createBusinessServer({ database, contentStore, catalog, comfyCli
 
   return createServer(async (request, response) => {
     try {
-      await route(request, response, assets, builtins, wardrobe, outfits, contentStore, catalog, render, extraRouters);
+      await route(request, response, assets, builtins, wardrobe, categories, outfits, contentStore, catalog, render, extraRouters);
     } catch (error) {
       const mapped = mapError(error);
       sendJson(response, mapped.status, { error: { code: mapped.code, message: mapped.message } });
@@ -63,6 +65,7 @@ async function route(
   assets: AssetsRepository,
   builtins: BuiltinRecordsRepository,
   wardrobe: WardrobeService,
+  categories: CategoryRepository,
   outfits: OutfitService,
   contentStore: ContentAddressedStore,
   catalog: CatalogRepository | undefined,
@@ -117,6 +120,25 @@ async function route(
     const asset = assets.findById(decodePathPart(assetMatch[1]));
     if (!asset) throw httpError(404, 'ASSET_NOT_FOUND', 'Asset was not found');
     sendJson(response, 200, { data: assetSummary(asset) });
+    return;
+  }
+
+  if (method === 'GET' && path === '/api/wardrobe/categories') {
+    sendJson(response, 200, { data: categories.list() });
+    return;
+  }
+  if (method === 'POST' && path === '/api/wardrobe/categories') {
+    const body = await readJsonBody(request);
+    if (!isRecord(body)) throw httpError(422, 'CATEGORY_VALIDATION_ERROR', 'Request body must be an object');
+    const created = categories.create(body.name);
+    sendJson(response, 201, { data: created });
+    return;
+  }
+  const categoryMatch = /^\/api\/wardrobe\/categories\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && categoryMatch) {
+    categories.delete(decodePathPart(categoryMatch[1]));
+    response.writeHead(204);
+    response.end();
     return;
   }
 
@@ -566,6 +588,15 @@ function mapError(error: unknown): HttpError {
   }
   if (error instanceof RenderServiceError) {
     return httpError(error.status, `RENDER_${error.code}`, error.message);
+  }
+  if (error instanceof CategoryRepositoryError) {
+    switch (error.code) {
+      case 'VALIDATION_ERROR': return httpError(422, 'CATEGORY_VALIDATION_ERROR', error.message);
+      case 'CATEGORY_EXISTS': return httpError(409, 'CATEGORY_EXISTS', error.message);
+      case 'CATEGORY_NOT_FOUND': return httpError(404, 'CATEGORY_NOT_FOUND', error.message);
+      case 'BUILTIN_CATEGORY': return httpError(422, 'BUILTIN_CATEGORY', error.message);
+      case 'CATEGORY_IN_USE': return httpError(409, 'CATEGORY_IN_USE', error.message);
+    }
   }
   if (error instanceof WardrobeServiceError) {
     switch (error.code) {
