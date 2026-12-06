@@ -928,7 +928,7 @@ test('seeds builtin wardrobe categories including underwear and other and manage
   const database = createDatabase(':memory:');
   const contentStore = new ContentAddressedStore(root);
   const server = createBusinessServer({ database, contentStore });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;

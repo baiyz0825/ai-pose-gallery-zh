@@ -39,6 +39,7 @@ WORKDIR /app
 COPY --from=business-build /app/server/node_modules ./server/node_modules
 COPY --from=business-build /app/server/dist ./server/dist
 COPY --from=business-build /app/server/catalog ./catalog
+COPY src/workflows ./src/workflows
 COPY --from=frontend-build /app/dist /usr/share/nginx/html
 COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/start.sh /usr/local/bin/start.sh

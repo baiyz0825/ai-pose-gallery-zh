@@ -130,7 +130,7 @@ test('defaults to builtin tryon recipe, injects quality/prompt/seed, resolves ca
   });
 
   const server = createBusinessServer({ database, contentStore, comfyClient });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -303,7 +303,7 @@ test('enforces serial ComfySerialQueue, credit budget 402, cancel + reconcile re
 
   // Start WITHOUT comfyClient
   const server = createBusinessServer({ database, contentStore });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -576,7 +576,7 @@ test('regression: reconcile during background dispatch waits cleanly without 409
   });
 
   const server = createBusinessServer({ database, contentStore, comfyClient });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -630,18 +630,31 @@ test('regression: reconcile during background dispatch waits cleanly without 409
     assert.equal(cancelA.body.data.task.status, 'cancelled');
     assert.equal(interruptCalls, 1);
 
-    // Wait one tick so drainNext() has shifted Task B out of pendingDispatches and into dispatchingTaskIds
-    await new Promise((r) => setTimeout(r, 10));
+    const waitFor = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!(await predicate())) {
+        if (Date.now() > deadline) {
+          throw new Error('Timed out waiting for async test condition');
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    // Wait until Task B dispatch pauses at holdNextUpload (or is dispatching)
+    await waitFor(() => Boolean(releaseSecondDispatch));
     const reconcileMidDispatch = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/reconcile`, {
       method: 'POST',
     });
     assert.equal(reconcileMidDispatch.status, 200);
     assert.equal(reconcileMidDispatch.body.data.waiting, true);
 
-    // Release Task B dispatch and let it submit
+    // Release Task B dispatch and wait for it to finish submitting
     releaseSecondDispatch?.();
-    await new Promise((r) => setTimeout(r, 20));
-    const taskBAfter = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}`);
+    let taskBAfter = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}`);
+    await waitFor(async () => {
+      taskBAfter = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}`);
+      return taskBAfter.body.data.task.status === 'queued';
+    });
     assert.equal(taskBAfter.body.data.task.status, 'queued');
 
     // 4. Bug 2b: Concurrent reconcileTask completing Task B as succeeded while cancelTask awaits getQueue
@@ -660,7 +673,7 @@ test('regression: reconcile during background dispatch waits cleanly without 409
     };
 
     const cancelRacePromise = jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/cancel`, { method: 'POST' });
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => Boolean(releaseQueueCheck));
     const recB = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/reconcile`, { method: 'POST' });
     assert.equal(recB.status, 200);
     assert.equal(recB.body.data.task.status, 'succeeded');
@@ -679,7 +692,7 @@ test('regression: reconcile during background dispatch waits cleanly without 409
     assert.equal(taskC.status, 201);
     holdHistory = true;
     const recCPromise = jsonReq(baseUrl, `/api/render/tasks/${taskC.body.data.task.id}/reconcile`, { method: 'POST' });
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => Boolean(releaseHistory));
     const cancelC = await jsonReq(baseUrl, `/api/render/tasks/${taskC.body.data.task.id}/cancel`, { method: 'POST' });
     assert.equal(cancelC.status, 200);
     assert.equal(cancelC.body.data.task.status, 'cancelled');
