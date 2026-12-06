@@ -29,6 +29,10 @@ export class ComfySerialQueue {
     return this.pendingDispatches.length;
   }
 
+  public isQueuedForDispatch(taskId: string): boolean {
+    return this.pendingDispatches.some((entry) => entry.taskId === taskId);
+  }
+
   public tryAcquireTask(taskId: string): boolean {
     if (this.activeTaskId !== null || this.exclusiveRunning || this.waiters.length > 0 || this.pendingDispatches.length > 0) {
       return false;

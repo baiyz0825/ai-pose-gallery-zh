@@ -41,17 +41,45 @@ export function createBusinessServer({ database, contentStore, catalog, comfyCli
   const categories = new CategoryRepository(database);
   const outfits = new OutfitService(database);
   const comfyQueue = new ComfySerialQueue();
-  const render = comfyClient ? new RenderService({ database, contentStore, comfyClient }) : undefined;
+  let cachedEndpoint: string | undefined;
+  let cachedDynamicClient: ComfyClient | undefined;
+  const getComfyClient = (): ComfyClient | undefined => {
+    try {
+      const row = database
+        .prepare("SELECT value_json FROM app_settings WHERE key = 'comfyEndpoint'")
+        .get() as { value_json: string } | undefined;
+      if (row) {
+        const parsed = JSON.parse(row.value_json);
+        if (typeof parsed === 'string') {
+          const endpoint = parsed.trim();
+          if (endpoint) {
+            if (comfyClient && endpoint.replace(/\/+$/, '') === comfyClient.getBaseUrl()) {
+              return comfyClient;
+            }
+            if (endpoint !== cachedEndpoint || !cachedDynamicClient) {
+              cachedDynamicClient = new ComfyClient({ baseUrl: endpoint });
+              cachedEndpoint = endpoint;
+            }
+            return cachedDynamicClient;
+          }
+        }
+      }
+    } catch {
+      // ignore invalid setting and fall back to startup comfyClient
+    }
+    return comfyClient;
+  };
+  const render = new RenderService({ database, contentStore, getComfyClient, comfyQueue });
   const extraRouters = createAtelierRouters({
     database,
     contentStore,
-    getComfyClient: () => comfyClient,
+    getComfyClient,
     comfyQueue,
   });
 
   return createServer(async (request, response) => {
     try {
-      await route(request, response, assets, builtins, wardrobe, categories, outfits, contentStore, catalog, render, extraRouters);
+      await route(request, response, assets, builtins, wardrobe, categories, outfits, contentStore, catalog, render, getComfyClient, extraRouters);
     } catch (error) {
       const mapped = mapError(error);
       sendJson(response, mapped.status, { error: { code: mapped.code, message: mapped.message } });
@@ -69,7 +97,8 @@ async function route(
   outfits: OutfitService,
   contentStore: ContentAddressedStore,
   catalog: CatalogRepository | undefined,
-  render: RenderService | undefined,
+  render: RenderService,
+  getComfyClient: () => ComfyClient | undefined,
   extraRouters: SubRouter[],
 ): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://localhost');
@@ -261,8 +290,20 @@ async function route(
   }
 
   if (path.startsWith('/api/render/')) {
-    if (!render) throw httpError(503, 'CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
+    if (method === 'GET' && path === '/api/render/queue') {
+      sendJson(response, 200, { data: await render.getQueueStatus() });
+      return;
+    }
+    if (method === 'GET' && path === '/api/render/tasks') {
+      const rawLimit = Number(url.searchParams.get('limit') ?? '20');
+      const rawOffset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 20;
+      const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+      sendJson(response, 200, { data: render.listTasks(limit, offset) });
+      return;
+    }
     if (method === 'POST' && path === '/api/render/recipes') {
+      if (!getComfyClient()) throw httpError(503, 'CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
       const body = await readJsonBody(request);
       validateRecipeBody(body);
       const recipe = render.createRecipe(body as Parameters<RenderService['createRecipe']>[0]);
@@ -270,6 +311,7 @@ async function route(
       return;
     }
     if (method === 'POST' && path === '/api/render/tasks') {
+      if (!getComfyClient()) throw httpError(503, 'CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
       const key = request.headers['idempotency-key'];
       if (typeof key !== 'string' || key.trim() === '') throw httpError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required');
       const body = await readJsonBody(request);
@@ -282,9 +324,15 @@ async function route(
     const taskMatch = /^\/api\/render\/tasks\/([^/]+)$/.exec(path);
     const resultsMatch = /^\/api\/render\/tasks\/([^/]+)\/results$/.exec(path);
     const reconcileMatch = /^\/api\/render\/tasks\/([^/]+)\/reconcile$/.exec(path);
+    const cancelMatch = /^\/api\/render\/tasks\/([^/]+)\/cancel$/.exec(path);
     if (method === 'GET' && resultsMatch) {
       const view = render.view(decodePathPart(resultsMatch[1]));
       sendJson(response, 200, { data: view.results });
+      return;
+    }
+    if (method === 'POST' && cancelMatch) {
+      const view = await render.cancelTask(decodePathPart(cancelMatch[1]));
+      sendJson(response, 200, { data: view });
       return;
     }
     if (method === 'POST' && reconcileMatch) {
@@ -589,23 +637,36 @@ function validateTaskBody(value: unknown): asserts value is Record<string, unkno
   if (!isRecord(value)) throw httpError(422, 'INVALID_TASK_BODY', 'Task body must be an object');
   if (Object.hasOwn(value, 'workflow')) throw httpError(422, 'RENDER_UNTRUSTED_WORKFLOW', 'Client workflow input is not accepted');
   if (Object.hasOwn(value, 'inputs')) throw httpError(422, 'RENDER_UNSUPPORTED_INPUT', 'Task inputs must use persisted business references');
-  const allowed = new Set(['recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId', 'poseVariant', 'prompt', 'seed', 'idempotencyKey']);
+  const allowed = new Set([
+    'recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId',
+    'wardrobeAssetId', 'poseAssetId', 'poseVariant', 'prompt', 'seed', 'idempotencyKey',
+    'quality', 'outfitId', 'bindToOutfit',
+  ]);
   for (const field of Object.keys(value)) if (!allowed.has(field)) throw httpError(422, 'INVALID_TASK_BODY', `Unsupported render task input: ${field}`);
-  if (typeof value.recipeId !== 'string' || value.recipeId.trim() === '') throw httpError(422, 'INVALID_TASK_BODY', 'recipeId is required');
-  if (!Number.isInteger(value.recipeVersion) || (value.recipeVersion as number) <= 0) throw httpError(422, 'INVALID_TASK_BODY', 'recipeVersion must be a positive integer');
-  for (const field of ['assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'poseAssetId'] as const) {
+  if (value.recipeId !== undefined || value.recipeVersion !== undefined) {
+    if (typeof value.recipeId !== 'string' || value.recipeId.trim() === '') throw httpError(422, 'INVALID_TASK_BODY', 'recipeId is required');
+    if (!Number.isInteger(value.recipeVersion) || (value.recipeVersion as number) <= 0) throw httpError(422, 'INVALID_TASK_BODY', 'recipeVersion must be a positive integer');
+  }
+  for (const field of ['assetId', 'wardrobeItemVersionId', 'outfitVersionId', 'wardrobeAssetId', 'poseAssetId', 'outfitId'] as const) {
     if (value[field] !== undefined && (typeof value[field] !== 'string' || (value[field] as string).trim() === '')) throw httpError(422, 'INVALID_TASK_BODY', `${field} must be a non-empty string`);
   }
-  const businessReferences = value.poseAssetId !== undefined || value.wardrobeItemVersionId !== undefined || value.outfitVersionId !== undefined;
+  const businessReferences =
+    value.poseAssetId !== undefined ||
+    value.wardrobeItemVersionId !== undefined ||
+    value.outfitVersionId !== undefined ||
+    value.wardrobeAssetId !== undefined;
   if (businessReferences) {
     if (value.assetId === undefined) throw httpError(422, 'INVALID_TASK_BODY', 'assetId is required for the portrait reference');
     if (value.poseAssetId === undefined) throw httpError(422, 'INVALID_TASK_BODY', 'poseAssetId is required for the pose reference');
-    if ((value.wardrobeItemVersionId === undefined) === (value.outfitVersionId === undefined)) throw httpError(422, 'INVALID_TASK_BODY', 'Exactly one wardrobeItemVersionId or outfitVersionId is required');
+    const targetCount = [value.wardrobeItemVersionId, value.outfitVersionId, value.wardrobeAssetId].filter((v) => v !== undefined).length;
+    if (targetCount !== 1) throw httpError(422, 'INVALID_TASK_BODY', 'Exactly one wardrobeItemVersionId, outfitVersionId, or wardrobeAssetId is required');
   }
   if (value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 32_000)) throw httpError(422, 'INVALID_TASK_BODY', 'prompt must be a string of at most 32000 characters');
   if (value.seed !== undefined && (!Number.isSafeInteger(value.seed) || (value.seed as number) < 0)) throw httpError(422, 'INVALID_TASK_BODY', 'seed must be a non-negative safe integer');
   if (value.poseVariant !== undefined && value.poseVariant !== 'original' && value.poseVariant !== 'depth') throw httpError(422, 'INVALID_TASK_BODY', 'poseVariant must be original or depth');
   if (value.idempotencyKey !== undefined && typeof value.idempotencyKey !== 'string') throw httpError(422, 'INVALID_TASK_BODY', 'idempotencyKey must be a string');
+  if (value.quality !== undefined && value.quality !== 'fast' && value.quality !== 'standard' && value.quality !== 'hd') throw httpError(422, 'INVALID_TASK_BODY', 'quality must be fast, standard, or hd');
+  if (value.bindToOutfit !== undefined && typeof value.bindToOutfit !== 'boolean') throw httpError(422, 'INVALID_TASK_BODY', 'bindToOutfit must be a boolean');
 }
 
 async function readOptionalRecovery(request: IncomingMessage, url: URL): Promise<{ promptId?: string; clientId?: string } | undefined> {
@@ -643,6 +704,9 @@ function mapError(error: unknown): HttpError {
     }
   }
   if (error instanceof RenderServiceError) {
+    if (error.code === 'CONFIGURATION_REQUIRED' || error.code === 'INSUFFICIENT_CREDITS') {
+      return httpError(error.status, error.code, error.message);
+    }
     return httpError(error.status, `RENDER_${error.code}`, error.message);
   }
   if (error instanceof CategoryRepositoryError) {

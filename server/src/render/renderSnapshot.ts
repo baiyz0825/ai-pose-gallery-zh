@@ -13,6 +13,7 @@ export type RenderSnapshotRequest = {
   assetId?: string;
   wardrobeItemVersionId?: string;
   outfitVersionId?: string;
+  wardrobeAssetId?: string;
   poseAssetId?: string;
   poseVariant?: 'original' | 'depth';
   prompt?: string;
@@ -48,12 +49,14 @@ type OutfitRecord = {
   id: string;
   name: string;
   version: number;
+  canonicalAssetId: string | null;
   snapshot: unknown;
   createdAt: string;
 };
 
 type OutfitSnapshot = {
   record: OutfitRecord;
+  canonicalAsset?: AssetSnapshot;
   members: OutfitMemberSnapshot[];
 };
 
@@ -63,6 +66,7 @@ export type RenderSnapshot = {
   asset?: AssetSnapshot;
   pose?: AssetSnapshot;
   wardrobe?: WardrobeSnapshot;
+  wardrobeAsset?: AssetSnapshot;
   outfit?: OutfitSnapshot;
 };
 
@@ -115,6 +119,7 @@ type OutfitRow = {
   id: string;
   name: string;
   version: number;
+  canonical_asset_id: string | null;
   snapshot_json: string;
   created_at: string;
 };
@@ -131,6 +136,7 @@ const INPUT_FIELDS = new Set([
   'assetId',
   'wardrobeItemVersionId',
   'outfitVersionId',
+  'wardrobeAssetId',
   'poseAssetId',
   'poseVariant',
   'prompt',
@@ -191,6 +197,7 @@ function outfitRecord(row: OutfitRow): OutfitRecord {
     id: row.id,
     name: row.name,
     version: row.version,
+    canonicalAssetId: row.canonical_asset_id ?? null,
     snapshot: parseJson(row.snapshot_json, 'OUTFIT_MEMBER_INVALID', 'Stored outfit snapshot is invalid'),
     createdAt: row.created_at,
   };
@@ -216,7 +223,12 @@ export class RenderSnapshotResolver {
       throw new RenderSnapshotError('RECIPE_VERSION_MISMATCH', `Render recipe ${recipeId} is version ${recipe.version}`);
     }
 
-    const hasSource = input.assetId !== undefined || input.wardrobeItemVersionId !== undefined || input.outfitVersionId !== undefined || input.poseAssetId !== undefined;
+    const hasSource =
+      input.assetId !== undefined ||
+      input.wardrobeItemVersionId !== undefined ||
+      input.outfitVersionId !== undefined ||
+      input.wardrobeAssetId !== undefined ||
+      input.poseAssetId !== undefined;
     if (!hasSource) throw new RenderSnapshotError('SOURCE_REFERENCE_REQUIRED', 'At least one persisted render source reference is required');
 
     const snapshot: RenderSnapshot = {
@@ -229,6 +241,7 @@ export class RenderSnapshotResolver {
     if (input.assetId !== undefined) snapshot.asset = this.resolveAsset(input.assetId);
     if (input.poseAssetId !== undefined) snapshot.pose = this.resolveAsset(input.poseAssetId);
     if (input.wardrobeItemVersionId !== undefined) snapshot.wardrobe = this.resolveWardrobe(input.wardrobeItemVersionId);
+    if (input.wardrobeAssetId !== undefined) snapshot.wardrobeAsset = this.resolveAsset(input.wardrobeAssetId);
     if (input.outfitVersionId !== undefined) snapshot.outfit = this.resolveOutfit(input.outfitVersionId);
     return freezeDeep(cloneJson(snapshot));
   }
@@ -237,16 +250,18 @@ export class RenderSnapshotResolver {
     this.validateInput(input);
     if (input.assetId === undefined) throw new RenderSnapshotError('PORTRAIT_REFERENCE_REQUIRED', 'assetId is required for the portrait reference');
     if (input.poseAssetId === undefined) throw new RenderSnapshotError('POSE_REFERENCE_REQUIRED', 'poseAssetId is required for the pose reference');
-    const hasWardrobe = input.wardrobeItemVersionId !== undefined;
-    const hasOutfit = input.outfitVersionId !== undefined;
-    if (hasWardrobe === hasOutfit) throw new RenderSnapshotError('WARDROBE_REFERENCE_REQUIRED', 'Exactly one wardrobeItemVersionId or outfitVersionId is required');
+    const targetCount = [input.wardrobeItemVersionId, input.outfitVersionId, input.wardrobeAssetId].filter((v) => v !== undefined).length;
+    if (targetCount !== 1) {
+      throw new RenderSnapshotError('WARDROBE_REFERENCE_REQUIRED', 'Exactly one wardrobeItemVersionId, outfitVersionId, or wardrobeAssetId is required');
+    }
     const snapshot = this.resolve(input);
-    let wardrobeAsset: AssetSnapshot | undefined = snapshot.wardrobe?.asset;
+    let wardrobeAsset: AssetSnapshot | undefined = snapshot.wardrobe?.asset ?? snapshot.wardrobeAsset;
     if (!wardrobeAsset && snapshot.outfit) {
-      if (snapshot.outfit.members.length === 0) {
+      if (snapshot.outfit.canonicalAsset) {
+        wardrobeAsset = snapshot.outfit.canonicalAsset;
+      } else if (snapshot.outfit.members.length === 0) {
         throw new RenderSnapshotError('OUTFIT_MEMBER_INVALID', 'The persisted outfit has no wardrobe member');
-      }
-      if (snapshot.outfit.members.length === 1) {
+      } else if (snapshot.outfit.members.length === 1) {
         wardrobeAsset = snapshot.outfit.members[0]?.wardrobe.asset;
       } else {
         throw new RenderSnapshotError(
@@ -279,6 +294,7 @@ export class RenderSnapshotResolver {
       [input.assetId, 'assetId'],
       [input.wardrobeItemVersionId, 'wardrobeItemVersionId'],
       [input.outfitVersionId, 'outfitVersionId'],
+      [input.wardrobeAssetId, 'wardrobeAssetId'],
       [input.poseAssetId, 'poseAssetId'],
     ] as const) {
       if (value !== undefined) requiredId(value, field);
@@ -323,12 +339,13 @@ export class RenderSnapshotResolver {
 
   private resolveOutfit(versionId: string): OutfitSnapshot {
     const row = this.database.prepare(`
-      SELECT ov.id, ov.version, ov.snapshot_json, ov.created_at, o.name
+      SELECT ov.id, ov.version, ov.canonical_asset_id, ov.snapshot_json, ov.created_at, o.name
         FROM outfit_versions ov
         JOIN outfits o ON o.id = ov.outfit_id
        WHERE ov.id = ?
     `).get(requiredId(versionId, 'outfitVersionId')) as OutfitRow | undefined;
     if (!row) throw new RenderSnapshotError('OUTFIT_VERSION_NOT_FOUND', `Outfit version ${versionId} was not found`);
+    const canonicalAsset = row.canonical_asset_id ? this.resolveAsset(row.canonical_asset_id) : undefined;
     const members = this.database.prepare(`
       SELECT slot, snapshot_json, wardrobe_item_version_id
         FROM outfit_version_members
@@ -337,6 +354,7 @@ export class RenderSnapshotResolver {
     `).all(versionId) as OutfitMemberRow[];
     return {
       record: outfitRecord(row),
+      ...(canonicalAsset ? { canonicalAsset } : {}),
       members: members.map((member) => ({
         slot: member.slot,
         snapshot: parseJson(member.snapshot_json, 'OUTFIT_MEMBER_INVALID', `Outfit member ${member.slot} is invalid`),
