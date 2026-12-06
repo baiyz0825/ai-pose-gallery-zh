@@ -1,4 +1,3 @@
-import { useNavigate } from '@tanstack/react-router'
 import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
@@ -6,10 +5,10 @@ import { QUALITY_META, useAtelier } from '@/store/atelierStore'
 import type { RenderQualityTier } from '@/types/render'
 
 export function TryOnConfirmSheet() {
-  const navigate = useNavigate()
   const {
     confirmTryOnOpen,
     setConfirmTryOnOpen,
+    tweakTryOnInStudio,
     pendingTryOn,
     activeItems,
     activePortraitRef,
@@ -101,10 +100,7 @@ export function TryOnConfirmSheet() {
             type="button"
             className="btn-ghost"
             disabled={submittingTryOn}
-            onClick={() => {
-              setConfirmTryOnOpen(false)
-              void navigate({ to: '/studio' })
-            }}
+            onClick={tweakTryOnInStudio}
           >
             {t('微调参数')}
           </button>

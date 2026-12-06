@@ -34,7 +34,14 @@ import {
 import { exportAndUploadOutfitComposite } from '@/lib/outfitCanvasExport'
 import { portraitStyle, portraitTitle, poseName } from '@/i18n'
 import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
-import { parseRefKey, resolveReferenceAssetId } from '@/lib/referenceAssets'
+import { resolveReferenceAssetId } from '@/lib/referenceAssets'
+import {
+  buildReferenceChoices,
+  type PendingTryOnContext,
+  type RequestTryOnOptions,
+  type ResolvedReferenceSummary,
+  resolvePendingTryOnContext,
+} from '@/lib/tryOnHelpers'
 import type { AppSettings, CreditsOverview, UserReferenceItem } from '@/types/atelier'
 import type { RenderQualityTier, RenderTaskView } from '@/types/render'
 import type { WardrobeItem } from '@/types/wardrobe'
@@ -48,19 +55,7 @@ export const QUALITY_META: Record<
   hd: { label: '杂志高清', cost: 4, eta: '约 45 秒', desc: '细节精修 · 适合收藏与分享' },
 }
 
-export interface ResolvedReferenceSummary {
-  refKey: string
-  title: string
-  imageUrl: string
-  assetId?: string
-  userReference?: UserReferenceItem
-}
-
-export interface PendingTryOnContext {
-  items: WardrobeItem[]
-  outfitId?: string
-  outfitVersionId?: string
-}
+export type { PendingTryOnContext, ResolvedReferenceSummary }
 
 export interface TryOnStudioRunState {
   status: 'idle' | 'running' | 'done' | 'failed'
@@ -135,13 +130,9 @@ interface AtelierContextValue {
   sourceOutfitVersionId?: string
   confirmTryOnOpen: boolean
   setConfirmTryOnOpen: (open: boolean) => void
+  tweakTryOnInStudio: () => void
   pendingTryOn: PendingTryOnContext | null
-  requestTryOn: (options?: {
-    items?: WardrobeItem[]
-    itemIds?: string[]
-    outfitId?: string
-    outfitVersionId?: string
-  }) => void
+  requestTryOn: (options?: RequestTryOnOptions) => void
   studioRun: TryOnStudioRunState
   setStudioRun: React.Dispatch<React.SetStateAction<TryOnStudioRunState>>
   submittingTryOn: boolean
@@ -316,6 +307,8 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
   // Reference Choices (User uploads + Built-in gallery items)
   const userReferences = referencesQueryRes.data?.items ?? []
   const favoriteRefKeys = referencesQueryRes.data?.favoriteKeys ?? []
+  const [overridePortraitRefKey, setOverridePortraitRefKey] = useState<string | null>(null)
+  const [overridePoseRefKey, setOverridePoseRefKey] = useState<string | null>(null)
 
   const portraitChoices = useMemo<ResolvedReferenceSummary[]>(() => {
     const userItems = userReferences
@@ -327,26 +320,23 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         assetId: r.assetId,
         userReference: r,
       }))
-    const builtins = (builtinPortraitsRes.data ?? []).slice(0, 24).map((p) => ({
-      refKey: `builtin:${p.id}`,
-      title: `${portraitStyle(p)} · ${portraitTitle(p)}`,
-      imageUrl: referenceImageUrl(p.原图 || p.缩略图),
-    }))
-    // Ensure configured defaultPortraitRef is present if in full catalog
-    const defaultKey = settings.defaultPortraitRef
-    if (defaultKey.startsWith('builtin:') && !builtins.some((b) => b.refKey === defaultKey)) {
-      const parsed = parseRefKey(defaultKey)
-      const hit = (builtinPortraitsRes.data ?? []).find((p) => p.id === parsed.id)
-      if (hit) {
-        builtins.unshift({
-          refKey: `builtin:${hit.id}`,
-          title: `${portraitStyle(hit)} · ${portraitTitle(hit)}`,
-          imageUrl: referenceImageUrl(hit.原图 || hit.缩略图),
-        })
-      }
-    }
-    return [...userItems, ...builtins]
-  }, [userReferences, builtinPortraitsRes.data, settings.defaultPortraitRef])
+    return buildReferenceChoices({
+      userChoices: userItems,
+      builtinPool: builtinPortraitsRes.data ?? [],
+      mapBuiltin: (p) => ({
+        refKey: `builtin:${p.id}`,
+        title: `${portraitStyle(p)} · ${portraitTitle(p)}`,
+        imageUrl: referenceImageUrl(p.原图 || p.缩略图),
+      }),
+      defaultRefKey: settings.defaultPortraitRef,
+      overrideRefKey: overridePortraitRefKey,
+    })
+  }, [
+    userReferences,
+    builtinPortraitsRes.data,
+    settings.defaultPortraitRef,
+    overridePortraitRefKey,
+  ])
 
   const poseChoices = useMemo<ResolvedReferenceSummary[]>(() => {
     const userItems = userReferences
@@ -358,29 +348,22 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         assetId: r.assetId,
         userReference: r,
       }))
-    const sfwPoses = (builtinPosesRes.data?.items ?? []).filter((p) => !isNsfwPose(p))
-    const builtins = sfwPoses.slice(0, 24).map((p) => ({
-      refKey: `builtin:${p.id}`,
-      title: `${poseName(p)} · ${p.角度}`,
-      imageUrl: referenceImageUrl(poseImagePath(p, false)),
-    }))
-    const defaultKey = settings.defaultPoseRef
-    if (defaultKey.startsWith('builtin:') && !builtins.some((b) => b.refKey === defaultKey)) {
-      const parsed = parseRefKey(defaultKey)
-      const hit = sfwPoses.find((p) => p.id === parsed.id)
-      if (hit) {
-        builtins.unshift({
-          refKey: `builtin:${hit.id}`,
-          title: `${poseName(hit)} · ${hit.角度}`,
-          imageUrl: referenceImageUrl(poseImagePath(hit, false)),
-        })
-      }
-    }
-    return [...userItems, ...builtins]
-  }, [userReferences, builtinPosesRes.data, settings.defaultPoseRef])
+    const allPoses = builtinPosesRes.data?.items ?? []
+    const sfwPoses = allPoses.filter((p) => !isNsfwPose(p))
+    return buildReferenceChoices({
+      userChoices: userItems,
+      builtinPool: sfwPoses,
+      overridePool: allPoses,
+      mapBuiltin: (p) => ({
+        refKey: `builtin:${p.id}`,
+        title: `${poseName(p)} · ${p.角度}`,
+        imageUrl: referenceImageUrl(poseImagePath(p, false)),
+      }),
+      defaultRefKey: settings.defaultPoseRef,
+      overrideRefKey: overridePoseRefKey,
+    })
+  }, [userReferences, builtinPosesRes.data, settings.defaultPoseRef, overridePoseRefKey])
 
-  const [overridePortraitRefKey, setOverridePortraitRefKey] = useState<string | null>(null)
-  const [overridePoseRefKey, setOverridePoseRefKey] = useState<string | null>(null)
   const [selectedQuality, setSelectedQuality] = useState<RenderQualityTier>(settings.quality)
 
   useEffect(() => {
@@ -524,37 +507,46 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     }
   }, [applyTaskViewToState, beginPollingTask])
 
+  const handleSetConfirmTryOnOpen = useCallback((open: boolean) => {
+    setConfirmTryOnOpen(open)
+    if (!open) {
+      setPendingTryOn(null)
+    }
+  }, [])
+
+  const tweakTryOnInStudio = useCallback(() => {
+    if (pendingTryOn) {
+      applySelection(
+        pendingTryOn.items.map((i) => i.id),
+        {
+          outfitId: pendingTryOn.outfitId,
+          outfitVersionId: pendingTryOn.outfitVersionId,
+          recordHistory: false,
+        },
+      )
+    }
+    setConfirmTryOnOpen(false)
+    setPendingTryOn(null)
+    void navigate({ to: '/studio' })
+  }, [applySelection, navigate, pendingTryOn])
+
   const requestTryOn = useCallback(
-    (options?: {
-      items?: WardrobeItem[]
-      itemIds?: string[]
-      outfitId?: string
-      outfitVersionId?: string
-    }) => {
-      let targetItems = options?.items
-      if (!targetItems && options?.itemIds?.length) {
-        applySelection(options.itemIds, {
-          outfitId: options.outfitId,
-          outfitVersionId: options.outfitVersionId,
-        })
-        targetItems = options.itemIds
-          .map((id) => activeWardrobe.find((w) => w.id === id))
-          .filter((g): g is WardrobeItem => Boolean(g))
-      } else if (!targetItems) {
-        targetItems = activeItems
-      }
-      if (targetItems.length === 0) {
+    (options?: RequestTryOnOptions) => {
+      const resolved = resolvePendingTryOnContext(options, {
+        activeItems,
+        activeWardrobe,
+        sourceOutfitId,
+        sourceOutfitVersionId,
+        outfits: outfitsQueryRes.data ?? [],
+      })
+      if (resolved.items.length === 0) {
         toast.info(t('请先在搭配台选择至少一件衣物'))
         return
       }
-      setPendingTryOn({
-        items: targetItems,
-        outfitId: options?.outfitId ?? sourceOutfitId,
-        outfitVersionId: options?.outfitVersionId ?? sourceOutfitVersionId,
-      })
+      setPendingTryOn(resolved)
       setConfirmTryOnOpen(true)
     },
-    [activeItems, activeWardrobe, applySelection, sourceOutfitId, sourceOutfitVersionId],
+    [activeItems, activeWardrobe, outfitsQueryRes.data, sourceOutfitId, sourceOutfitVersionId],
   )
 
   const startAiTryOn = useCallback(
@@ -572,7 +564,40 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         toast.error(t('本周算力余额不足，可在设置中调整预算'))
         return
       }
-      const items = options?.items ?? pendingTryOn?.items ?? activeItems
+      const pendingSnap = pendingTryOn
+      const resolved =
+        options?.items !== undefined
+          ? resolvePendingTryOnContext(
+              {
+                items: options.items,
+                outfitId: options.outfitId,
+                outfitVersionId: options.outfitVersionId,
+              },
+              {
+                activeItems,
+                activeWardrobe,
+                sourceOutfitId,
+                sourceOutfitVersionId,
+                outfits: outfitsQueryRes.data ?? [],
+              },
+            )
+          : pendingSnap
+            ? pendingSnap
+            : resolvePendingTryOnContext(
+                {
+                  outfitId: options?.outfitId,
+                  outfitVersionId: options?.outfitVersionId,
+                },
+                {
+                  activeItems,
+                  activeWardrobe,
+                  sourceOutfitId,
+                  sourceOutfitVersionId,
+                  outfits: outfitsQueryRes.data ?? [],
+                },
+              )
+
+      const items = resolved.items
       if (items.length === 0) {
         toast.error(t('请先选择要试穿的衣物'))
         return
@@ -582,6 +607,18 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         return
       }
 
+      if (pendingSnap || options?.items !== undefined) {
+        applySelection(
+          items.map((i) => i.id),
+          {
+            outfitId: resolved.outfitId,
+            outfitVersionId: resolved.outfitVersionId,
+            recordHistory: false,
+          },
+        )
+      }
+      setConfirmTryOnOpen(false)
+      setPendingTryOn(null)
       setSubmittingTryOn(true)
       try {
         const [portraitAssetId, poseAssetId] = await Promise.all([
@@ -589,9 +626,8 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
           resolveReferenceAssetId(activePoseRef, { queryClient }),
         ])
 
-        const targetOutfitId = options?.outfitId ?? pendingTryOn?.outfitId ?? sourceOutfitId
-        const targetOutfitVersionId =
-          options?.outfitVersionId ?? pendingTryOn?.outfitVersionId ?? sourceOutfitVersionId
+        const targetOutfitId = resolved.outfitId
+        const targetOutfitVersionId = resolved.outfitVersionId
         const seedNumber =
           options?.seed ??
           (Number.isSafeInteger(Number(studioRun.seed)) && Number(studioRun.seed) > 0
@@ -627,7 +663,6 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         }
 
         const idempotencyKey = `atelier-${crypto.randomUUID()}`
-        setConfirmTryOnOpen(false)
         setStudioRun({
           status: 'running',
           progress: 14,
@@ -665,11 +700,14 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       activeItems,
       activePoseRef,
       activePortraitRef,
+      activeWardrobe,
+      applySelection,
       applyTaskViewToState,
       beginPollingTask,
       boardTransforms,
       composeMode,
       navigate,
+      outfitsQueryRes.data,
       pendingTryOn,
       queryClient,
       remainingCredits,
@@ -744,7 +782,8 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     sourceOutfitId,
     sourceOutfitVersionId,
     confirmTryOnOpen,
-    setConfirmTryOnOpen,
+    setConfirmTryOnOpen: handleSetConfirmTryOnOpen,
+    tweakTryOnInStudio,
     pendingTryOn,
     requestTryOn,
     studioRun,

@@ -1142,15 +1142,19 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                 className="btn-ghost"
                 onClick={async () => {
                   const archived = isItemArchived(detailItem)
-                  if (archived) {
-                    await restoreWardrobeItem(detailItem.id)
-                    toast.success(t('已恢复至在柜衣橱'))
-                  } else {
-                    await archiveWardrobeItem(detailItem.id)
-                    toast.success(t('已换季归档'))
+                  try {
+                    if (archived) {
+                      await restoreWardrobeItem(detailItem.id)
+                      toast.success(t('已恢复至在柜衣橱'))
+                    } else {
+                      await archiveWardrobeItem(detailItem.id)
+                      toast.success(t('已换季归档'))
+                    }
+                    await invalidateWardrobe()
+                    setDetailItem(null)
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : t('更新单品失败'))
                   }
-                  await invalidateWardrobe()
-                  setDetailItem(null)
                 }}
               >
                 <Icon name="archive" size={15} />
@@ -1160,10 +1164,14 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                 type="button"
                 className="btn-ghost"
                 onClick={async () => {
-                  const updated = await wearWardrobeItem(detailItem.id)
-                  setDetailItem(updated)
-                  await invalidateWardrobe()
-                  toast.success(t('已记录穿着 +1'))
+                  try {
+                    const updated = await wearWardrobeItem(detailItem.id)
+                    setDetailItem(updated)
+                    await invalidateWardrobe()
+                    toast.success(t('已记录穿着 +1'))
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : t('更新单品失败'))
+                  }
                 }}
               >
                 {t('穿 +1')}
