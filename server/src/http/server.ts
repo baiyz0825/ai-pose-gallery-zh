@@ -142,13 +142,32 @@ async function route(
     return;
   }
 
+  if (method === 'GET' && path === '/api/wardrobe/health') {
+    sendJson(response, 200, { data: wardrobe.health() });
+    return;
+  }
+
   if (method === 'GET' && path === '/api/wardrobe/items') {
     const includeArchived = url.searchParams.get('includeArchived') === 'true';
-    sendJson(response, 200, { data: wardrobe.list(includeArchived) });
+    const rawStatus = url.searchParams.get('status')?.trim();
+    const status = rawStatus === 'active' || rawStatus === 'idle' || rawStatus === 'archived'
+      ? rawStatus
+      : undefined;
+    if (rawStatus && !status) {
+      throw httpError(422, 'WARDROBE_VALIDATION_ERROR', 'status must be active, idle, or archived');
+    }
+    const category = url.searchParams.get('category') ?? undefined;
+    const season = url.searchParams.get('season') ?? undefined;
+    const q = url.searchParams.get('q') ?? undefined;
+    sendJson(response, 200, {
+      data: wardrobe.list({ includeArchived, status, category, season, q }),
+    });
     return;
   }
 
   const itemVersionMatch = /^\/api\/wardrobe\/items\/([^/]+)\/versions$/.exec(path);
+  const itemRestoreMatch = /^\/api\/wardrobe\/items\/([^/]+)\/restore$/.exec(path);
+  const itemWearMatch = /^\/api\/wardrobe\/items\/([^/]+)\/wear$/.exec(path);
   const itemMatch = /^\/api\/wardrobe\/items\/([^/]+)$/.exec(path);
   if (method === 'POST' && path === '/api/wardrobe/items') {
     const created = wardrobe.create(await readJsonBody(request));
@@ -160,10 +179,25 @@ async function route(
     sendJson(response, 201, { data: updated });
     return;
   }
+  if (method === 'POST' && itemRestoreMatch) {
+    const restored = wardrobe.restore(decodePathPart(itemRestoreMatch[1]));
+    sendJson(response, 200, { data: restored });
+    return;
+  }
+  if (method === 'POST' && itemWearMatch) {
+    const updated = wardrobe.wear(decodePathPart(itemWearMatch[1]));
+    sendJson(response, 200, { data: updated });
+    return;
+  }
   if (method === 'GET' && itemMatch) {
     const item = wardrobe.find(decodePathPart(itemMatch[1]));
     if (!item) throw httpError(404, 'WARDROBE_NOT_FOUND', 'Wardrobe item was not found');
     sendJson(response, 200, { data: item });
+    return;
+  }
+  if (method === 'PATCH' && itemMatch) {
+    const updated = wardrobe.update(decodePathPart(itemMatch[1]), await readJsonBody(request));
+    sendJson(response, 200, { data: updated });
     return;
   }
   if (method === 'DELETE' && itemMatch) {
