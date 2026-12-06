@@ -1,0 +1,59 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "garment_input.png"
+    },
+    "_meta": {
+      "title": "输入服装图 (Garment Input)"
+    }
+  },
+  "2": {
+    "class_type": "Florence2ModelLoader",
+    "inputs": {
+      "model": "Florence-2-large-PromptGen-v2.0",
+      "precision": "fp16",
+      "convert_to_safetensors": false
+    },
+    "_meta": {
+      "title": "加载 Florence-2-large-PromptGen-v2.0 (FP16)"
+    }
+  },
+  "3": {
+    "class_type": "Florence2Run",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "florence2_model": [
+        "2",
+        0
+      ],
+      "text_input": "",
+      "task": "prompt_gen_mixed_caption_plus",
+      "fill_mask": false,
+      "keep_model_loaded": false,
+      "max_new_tokens": 512,
+      "num_beams": 3,
+      "do_sample": false,
+      "output_mask_select": "",
+      "seed": 42
+    },
+    "_meta": {
+      "title": "Florence2 服装描述与结构化标签提取"
+    }
+  },
+  "4": {
+    "class_type": "PreviewAny",
+    "inputs": {
+      "source": [
+        "3",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "输出识别文本 (history.outputs['4'].text[0])"
+    }
+  }
+}
