@@ -1,0 +1,120 @@
+# ATELIER ComfyUI 工作流与节点实测标定报告
+
+> **标定日期**：2026-12-06  
+> **目标节点**：`http://192.168.9.205:8188/`（ComfyUI `0.44.0` / PyTorch `2.9.1+cu126`）  
+> **硬件环境**：`Tesla V100-SXM2-16GB`（VRAM `16.93 GB`，主机 RAM `17.18 GB`）  
+> **调度约束**：所有测试严格**单任务串行**执行，前序任务进入 `/history/{prompt_id}` 终态后才提交下一任务。
+
+---
+
+## 1. 节点环境与显存管理特性
+
+通过 `/system_stats` 与 `/object_info` 实测确认：
+- V100 16GB（Volta SM70）配合 16GB 主机内存运行 `Qwen-Image-Edit-2509-Q4_K_M.gguf` + `Qwen2.5-VL-7B-Instruct-Q4_K_S.gguf` 时，ComfyUI 在 `TextEncodeQwenImageEditPlus` 与 `KSampler`/`VAEDecode` 之间会自动在显存与内存间换入换出模型权重；任务结束后会自动释放显存（实测每次结束后 `vram_free` 恢复至 `16.29–16.49 GB`）。
+- 全流程 `fast` / `standard` / `hd` / `InspyrenetRembg` / `Florence2` 均无 OOM，但单次生图耗时为 `146s–299s`，因此：
+  1. 后端必须保持 `ComfySerialQueue` **进程级严格串行互斥锁**，绝不可并发提交两笔 ComfyUI 任务；
+  2. 渲染提交接口 `POST /api/render/tasks` 立即返回 `201/202` 后由前端轮询 `reconcile`（不得同步阻塞 HTTP 连接）；
+  3. 智能录入 `SmartImportService`（抠图 + Florence2）单图超时控制为 `45s`（实测冷加载合计约 `32s`），超时即触发 Level 3 降级。
+
+---
+
+## 2. 三图 AI 试穿工作流标定（`src/workflows/qwen_image_edit_2509_3img_gguf.api.json`）
+
+### 2.1 已验证节点映射
+
+| Node ID | `class_type` | 用途 | 后端重写/注入字段 |
+| --- | --- | --- | --- |
+| `1` | `LoadImage` | 图1：人像参考 (`Portrait`) | `inputs.image`（上传后文件名） |
+| `2` | `LoadImage` | 图2：服装/无头套装合成图 (`Wardrobe` / `canonicalAssetId`) | `inputs.image`（上传后文件名） |
+| `3` | `LoadImage` | 图3：动作姿势参考 (`Pose`) | `inputs.image`（上传后文件名） |
+| `4` | `UnetLoaderGGUF` | `Qwen-Image-Edit-2509-Q4_K_M.gguf` | 保持不变 |
+| `5` | `LoraLoaderModelOnly` | `Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors` (`strength_model: 1.0`) | 保持不变 |
+| `8` | `CLIPLoaderGGUF` | `Qwen2.5-VL-7B-Instruct-Q4_K_S.gguf` (`type: "qwen_image"`) | 保持不变 |
+| `9` | `VAELoader` | `qwen_image_vae.safetensors` | 保持不变 |
+| `10` | `ImageScaleToTotalPixels` | 按姿势图比例决定输出分辨率 | `inputs.megapixels` |
+| `12` | `TextEncodeQwenImageEditPlus` | 正向提示词（3 图同入编码器） | `inputs.prompt` |
+| `14` | `KSampler` | 采样器 (`cfg: 1.0`, `euler`, `simple`) | `inputs.seed`, `inputs.steps` |
+| `16` | `SaveImage` | 输出结果 (`subfolder: "pose_studio"`) | 从 `/history/{prompt_id}.outputs["16"].images[0]` 取回 |
+
+### 2.2 分档实测耗时与分辨率对比
+
+测试输入：人像 `f71f980dde3` (`1122×1402`) + 多单品无头穿搭 `SPR-0001` (`1366×2048`) + 姿势 `full_single_P015_front` (`900×1200`)，固定 `seed: 20261031`。
+
+| 档位 (`quality`) | Node `10` `megapixels` | Node `14` `steps` | 实测耗时 | 输出分辨率与格式 | VRAM 结束余量 | 结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `fast` | `0.7` | `4` | `146.79s` | `736 × 992` (`RGB` PNG) | `16.29 GB` | 人物脸部与多单品细节还原清晰，推荐 1 点档 |
+| `standard` | `1.0` | `4` | `159.83s` | `880 × 1184` (`RGB` PNG) | `16.29 GB` | **推荐默认档**：画质锐利，仅比 `fast` 多 `13s` |
+| `standard` (对比) | `1.0` | `6` | `217.56s` | `880 × 1184` (`RGB` PNG) | `16.29 GB` | 视觉与 4 步几乎无差异，但多耗 `+58s` (+36%)，**不建议 6 步** |
+| `hd` | `1.35` | `8` | `298.51s` | `1024 × 1376` (`RGB` PNG) | `16.29 GB` | 无 OOM，纹理最细腻；耗时约 5 分钟，须严格异步轮询 |
+
+**标定建议**：
+- `standard` 档位明确固定为 **`megapixels: 1.0, steps: 4`**（与 Lightning 4-steps LoRA 匹配，性价比最高）。
+- `fast` 固定为 **`megapixels: 0.7, steps: 4`**；`hd` 固定为 **`megapixels: 1.35, steps: 8`**。
+
+---
+
+## 3. 智能录入抠图工作流标定（`src/workflows/atelier_rembg_inspyrenet.api.json`）
+
+### 3.1 实测结果
+
+工作流结构（已固化至 `src/workflows/atelier_rembg_inspyrenet.api.json`）：
+- **Node `1`** (`LoadImage`)：输入 `inputs.image`
+- **Node `2`** (`InspyrenetRembg`)：`inputs.image = ["1", 0]`，`inputs.torchscript_jit = "default"`
+- **Node `3`** (`SaveImage`)：`inputs.images = ["2", 0]`，`inputs.filename_prefix = "atelier/rembg"`
+
+实测记录（输入 `1366 × 2048` 服装拼图 `SPR-0001`）：
+- **权重状态**：`192.168.9.205:8188` 已缓存 `InspyrenetRembg` 所需模型权重，无需额外下载即可直接执行。
+- **耗时**：`12.19s – 12.30s`（两次独立串行验证）。
+- **输出**：`/history/{prompt_id}.outputs["3"].images[0]` 返回 `subfolder: "atelier"`, `type: "output"`；下载 PNG 后经 Pillow 验证为 **`1366 × 2048` `RGBA` 真透明通道图像**（Alpha 极值 `(0, 255)`，帽檐/风衣/鞋袜边缘干净）。
+- **显存**：执行后 `vram_free` 保持 `16.49 GB`。
+
+### 3.2 备选节点与降级策略（`/object_info` 实查）
+
+1. **核心内置节点 `RemoveBackground`（不可直接用作无配置兜底）**：
+   - `LoadBackgroundRemovalModel` 的 `bg_removal_name.options` 为空列表 `[]`（该 ComfyUI 节点未放置 `models/bg_removal` 权重），且 `RemoveBackground` 仅输出 `MASK`，还需串接 `JoinImageWithAlpha`。
+2. **已安装的自定义备选抠图节点**：
+   - `easy imageRemBg`（`custom_nodes.ComfyUI-Easy-Use`，支持 `rem_mode`: `"RMBG-2.0" | "RMBG-1.4" | "Inspyrenet" | "BEN2"`）；
+   - `LayerMask: RmBgUltra V2`（`custom_nodes.ComfyUI_LayerStyle`，支持 `VITMatte` / `GuidedFilter` 精细边缘）。
+   - 若未来某运行环境缺少 `InspyrenetRembg` 节点（`/object_info/InspyrenetRembg` 返回空），`SmartImportService` 可优先降级尝试上述节点或直接使用原图 `assetId`（Level 3）。
+
+---
+
+## 4. Florence2 视觉识别工作流标定（`src/workflows/atelier_florence2_caption.api.json`）
+
+### 4.1 实测发现的关键节点细节
+
+通过 `/object_info/Florence2ModelLoader` 与 `/object_info/Florence2Run` 实测确认两项关键契约修正：
+1. **`Florence2ModelLoader.inputs.model` 精确枚举值**：
+   - 节点仅接收模型目录名 **`"Florence-2-large-PromptGen-v2.0"`**（而非 `"llm/Florence-2-large-PromptGen-v2.0/model.safetensors"`）。
+   - V100 建议 `precision: "fp16"`、`convert_to_safetensors: false`。
+2. **`Florence2Run` 非输出节点（`output_node: false`）**：
+   - 直接提交仅含 `LoadImage -> Florence2ModelLoader -> Florence2Run` 的图不会在 `/history/{prompt_id}.outputs` 产生文本。
+   - 必须将输出槽 `2`（`caption`, `STRING`）接入 ComfyUI 内置核心输出节点 **`PreviewAny`**（`comfy_extras.nodes_preview_any`, `output_node: true`），历史记录才会在 `outputs["4"].text[0]` 中稳定返回识别文本。
+   - 设置 `keep_model_loaded: false`，确保推理完成后立即释放显存（实测 `vram_free` 保持 `16.49 GB`），避免挤占后续 Qwen 试穿显存。
+
+### 4.2 工作流节点与实测输出结构
+
+已固化至 `src/workflows/atelier_florence2_caption.api.json`：
+- **Node `1`** (`LoadImage`)：`inputs.image`
+- **Node `2`** (`Florence2ModelLoader`)：`model: "Florence-2-large-PromptGen-v2.0"`, `precision: "fp16"`, `convert_to_safetensors: false`
+- **Node `3`** (`Florence2Run`)：`task: "prompt_gen_mixed_caption_plus"`, `fill_mask: false`, `keep_model_loaded: false`, `max_new_tokens: 512`, `num_beams: 3`, `do_sample: false`, `seed: 42`
+- **Node `4`** (`PreviewAny`)：`source: ["3", 2]`
+
+实测耗时：
+- **冷加载**：`18.25s – 19.72s`（含加载模型与推理后卸载）
+- **热缓存对比测试**：`6.10s`
+
+实测 `/history/{prompt_id}` 返回结构（`task: "prompt_gen_mixed_caption_plus"`）：
+```json
+{
+  "4": {
+    "text": [
+      "A photo-realistic shoot ... white off-the-shoulder sweater, a light pink corduroy skirt, and white knee-high socks paired with white sneakers... wide-brimmed straw hat ... woven straw handbag...\n\n1girl, ..., jacket, white thighhighs, shoes, mini skirt, off shoulder, handbag, white shoes, beige jacket, straw hat, white socks, pink skirt, off-the-shoulder sweater, straw bag\n\ncamera_angle: front, ..., clothing: white off-the-shoulder sweater, ..., pants: pink corduroy skirt, accessory: straw hat with ribbon, woven basket, shoes: white sneakers, ..."
+    ]
+  }
+}
+```
+该返回文本天然包含**三段结构**（空行 `\n\n` 分隔）：
+1. **自然语言描述**（可用于季节/风格/细节提取）；
+2. **逗号分隔关键词标签**（`jacket, mini skirt, handbag, straw hat, white sneakers...`，适合多单品拆件）；
+3. **结构化键值对**（`clothing: ...`, `pants: ...`, `accessory: ...`, `shoes: ...`），供 `SmartImportService`（Level 2）直接映射中文品类、颜色、材质与季节标签。

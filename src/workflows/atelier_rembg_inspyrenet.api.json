@@ -1,0 +1,37 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "garment_input.png"
+    },
+    "_meta": {
+      "title": "输入服装图 (Garment Input)"
+    }
+  },
+  "2": {
+    "class_type": "InspyrenetRembg",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "torchscript_jit": "default"
+    },
+    "_meta": {
+      "title": "Inspyrenet 前景抠图 (输出 RGBA 透明底)"
+    }
+  },
+  "3": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "2",
+        0
+      ],
+      "filename_prefix": "atelier/rembg"
+    },
+    "_meta": {
+      "title": "保存透明底抠图 PNG"
+    }
+  }
+}
