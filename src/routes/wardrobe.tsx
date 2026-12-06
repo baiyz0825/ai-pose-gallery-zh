@@ -1,50 +1,33 @@
-import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
-import { ArchiveIcon, CheckIcon, Edit3Icon, PlusIcon, SearchIcon, Trash2Icon } from 'lucide-react'
-import { useMemo, useState, type FormEvent } from 'react'
-import { wardrobeAssetsQuery, wardrobeItemQuery, wardrobeItemsQuery, archiveWardrobeItem, createWardrobeItem, createWardrobeVersion } from '@/api/wardrobe'
-import { EmptyState } from '@/components/common/EmptyState'
-import { PageHeader } from '@/components/common/PageHeader'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Textarea } from '@/components/ui/textarea'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useEffect, useMemo, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import type { CreateWardrobeVersionPayload, WardrobeAssetSummary, WardrobeCategory, WardrobeItem, WardrobeStatus } from '@/types/wardrobe'
+import { upsertCalendarEntry } from '@/api/atelier'
+import { deleteOutfit, outfitsQuery, patchOutfit, type Outfit } from '@/api/outfits'
+import {
+  archiveWardrobeItem,
+  createWardrobeCategory,
+  patchWardrobeItem,
+  restoreWardrobeItem,
+  wardrobeHealthQuery,
+  wardrobeItemsQuery,
+  wearWardrobeItem,
+} from '@/api/wardrobe'
+import { Icon } from '@/components/atelier/Icons'
+import { OutfitCollage } from '@/components/atelier/OutfitCollage'
+import { OutfitEditorSheet } from '@/components/atelier/OutfitEditorSheet'
+import { SmartImportSheet } from '@/components/atelier/SmartImportSheet'
+import { t } from '@/i18n'
+import {
+  getWardrobeItemCategory,
+  getWardrobeItemImage,
+  isItemArchived,
+  isItemIdle,
+} from '@/lib/composeRules'
+import { useAtelier } from '@/store/atelierStore'
+import type { CreateWardrobeVersionPayload, WardrobeCategory, WardrobeItem, WardrobeSeason, WardrobeStatus, WardrobeWearStatus } from '@/types/wardrobe'
 
-const CATEGORY_OPTIONS: Array<{ value: WardrobeCategory; label: string }> = [
-  { value: 'upper', label: '上装' },
-  { value: 'lower', label: '下装' },
-  { value: 'onepiece', label: '连体' },
-  { value: 'outerwear', label: '外套' },
-  { value: 'underwear', label: '内衣' },
-  { value: 'socks', label: '袜子' },
-  { value: 'shoes', label: '鞋子' },
-  { value: 'accessory', label: '配饰' },
-  { value: 'other', label: '其他' },
-]
-
-const STATUS_LABELS: Record<WardrobeStatus, string> = {
-  draft: '草稿',
-  confirmed: '已确认',
-  archived: '已归档',
-}
-
-type WardrobeFilterStatus = 'active' | 'archived'
+type WardrobeFilterStatus = 'active' | 'idle' | 'archived'
 
 export type WardrobeFilters = {
   query: string
@@ -57,8 +40,20 @@ export function filterWardrobeItems(items: WardrobeItem[], filters: WardrobeFilt
   return items.filter((item) => {
     const version = item.currentVersion
     const isArchived = item.status === 'archived' || version.status === 'archived'
-    if (filters.status === 'archived' ? !isArchived : isArchived) return false
-    if (filters.category !== 'all' && version.category !== filters.category) return false
+    if (filters.status === 'archived') {
+      if (!isArchived) return false
+    } else if (filters.status === 'idle') {
+      if (isArchived || !isItemIdle(item)) return false
+    } else {
+      if (isArchived) return false
+    }
+    if (
+      filters.category !== 'all' &&
+      version.category !== filters.category &&
+      getWardrobeItemCategory(item) !== filters.category
+    ) {
+      return false
+    }
     if (!query) return true
 
     const searchable = [
@@ -66,55 +61,20 @@ export function filterWardrobeItems(items: WardrobeItem[], filters: WardrobeFilt
       item.slug,
       version.name,
       version.category,
+      getWardrobeItemCategory(item),
+      item.colorName ?? '',
+      item.material ?? '',
       ...version.tags,
       typeof version.attributes === 'string' ? version.attributes : JSON.stringify(version.attributes ?? ''),
-    ].join(' ').toLowerCase()
+    ]
+      .join(' ')
+      .toLowerCase()
     return searchable.includes(query)
   })
 }
 
-function formatAttributes(attributes: unknown): string {
-  if (attributes === undefined) return ''
-  return JSON.stringify(attributes, null, 2) ?? ''
-}
-
 function valuesEqual(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
-}
-
-function categoryLabel(category: WardrobeCategory): string {
-  return CATEGORY_OPTIONS.find((option) => option.value === category)?.label ?? category
-}
-
-function statusVariant(status: WardrobeStatus): 'default' | 'secondary' | 'destructive' | 'outline' {
-  if (status === 'confirmed') return 'default'
-  if (status === 'archived') return 'destructive'
-  return 'secondary'
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : '请求失败，请稍后重试'
-}
-
-export const Route = createFileRoute('/wardrobe')({
-  staticData: { title: '衣橱' },
-  loader: ({ context }) => Promise.all([
-    context.queryClient.ensureQueryData(wardrobeItemsQuery(false)),
-    context.queryClient.ensureQueryData(wardrobeAssetsQuery),
-  ]),
-  pendingComponent: () => <Skeleton className="h-[540px] rounded-[22px]" />,
-  errorComponent: () => <EmptyState title="衣橱加载失败" description="无法读取衣橱数据，请检查业务服务后重试。" />,
-  component: WardrobePage,
-})
-
-type EditorForm = {
-  slug: string
-  name: string
-  category: WardrobeCategory
-  status: WardrobeStatus
-  tags: string
-  attributes: string
-  assetId: string
 }
 
 export function buildWardrobeVersionPayload(
@@ -133,351 +93,1111 @@ export function buildWardrobeVersionPayload(
   if (form.category !== current.category) payload.category = form.category
   if (form.status !== current.status) payload.status = form.status
   if (!valuesEqual(form.tags, current.tags)) payload.tags = form.tags
-  if (!valuesEqual(form.attributes, current.attributes)) payload.attributes = form.attributes === undefined ? null : form.attributes
+  if (!valuesEqual(form.attributes, current.attributes)) {
+    payload.attributes = form.attributes === undefined ? null : form.attributes
+  }
   if (form.assetId !== current.assetId) payload.assetId = form.assetId
   return Object.keys(payload).length === 0 ? null : payload
 }
 
-function emptyEditorForm(assets: WardrobeAssetSummary[]): EditorForm {
-  return {
-    slug: '',
-    name: '',
-    category: 'upper',
-    status: 'draft',
-    tags: '',
-    attributes: '',
-    assetId: assets[0]?.id ?? '',
-  }
+function todayIsoDate(): string {
+  const d = new Date()
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
 }
 
-function editorFormForItem(item: WardrobeItem): EditorForm {
-  const version = item.currentVersion
-  return {
-    slug: item.slug,
-    name: version.name,
-    category: version.category,
-    status: version.status,
-    tags: version.tags.join(', '),
-    attributes: formatAttributes(version.attributes),
-    assetId: version.assetId,
-  }
+export const Route = createFileRoute('/wardrobe')({
+  staticData: { title: '衣橱' },
+  validateSearch: (search: Record<string, unknown>): { rail?: string } => ({
+    rail: typeof search.rail === 'string' ? search.rail : undefined,
+  }),
+  component: WardrobePageRoute,
+})
+
+function WardrobePageRoute() {
+  const search = Route.useSearch()
+  return <WardrobeAssetPage initialRail={search.rail || '全部'} />
 }
 
-function WardrobePage() {
+export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: string }) {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [filters, setFilters] = useState<WardrobeFilters>({ query: '', category: 'all', status: 'active' })
-  const includeArchived = filters.status === 'archived'
-  const { data: items } = useSuspenseQuery(wardrobeItemsQuery(includeArchived))
-  const { data: assets } = useSuspenseQuery(wardrobeAssetsQuery)
-  const wardrobeAssets = useMemo(() => assets.filter((asset) => asset.kind === 'wardrobe'), [assets])
-  const [editorOpen, setEditorOpen] = useState(false)
-  const [editingItem, setEditingItem] = useState<WardrobeItem | null>(null)
-  const [form, setForm] = useState<EditorForm>(() => emptyEditorForm(wardrobeAssets))
-  const [formError, setFormError] = useState('')
-  const [attributesError, setAttributesError] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [archiveTarget, setArchiveTarget] = useState<WardrobeItem | null>(null)
-  const [archiving, setArchiving] = useState(false)
+  const {
+    categories,
+    selectedIds,
+    toggleItemInOutfit,
+    applySelection,
+    requestTryOn,
+  } = useAtelier()
 
-  const filteredItems = useMemo(() => filterWardrobeItems(items, filters), [items, filters])
-  const categories = useMemo(
-    () => [...new Set(items.map((item) => item.currentVersion.category))].sort(),
-    [items],
-  )
+  const [activeRail, setActiveRail] = useState<string>(initialRail)
+  const [statusFilter, setStatusFilter] = useState<WardrobeFilterStatus>('active')
+  const [outfitSceneFilter, setOutfitSceneFilter] = useState<string>('全部')
+  const [seasonFilter, setSeasonFilter] = useState<'全部' | WardrobeSeason>('全部')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [detailItem, setDetailItem] = useState<WardrobeItem | null>(null)
+  const [detailNameDraft, setDetailNameDraft] = useState('')
+  const [detailOutfit, setDetailOutfit] = useState<Outfit | null>(null)
+  const [confirmDeleteOutfitId, setConfirmDeleteOutfitId] = useState<string | null>(null)
+  const [outfitViewMode, setOutfitViewMode] = useState<'mannequin' | 'tryon'>('mannequin')
+  const [editorTarget, setEditorTarget] = useState<{
+    isNew: boolean
+    id?: string
+    name: string
+    scene: string
+    itemIds: string[]
+  } | null>(null)
+  const [healthOpen, setHealthOpen] = useState(false)
+  const [newCatOpen, setNewCatOpen] = useState(false)
+  const [newCatName, setNewCatName] = useState('')
+  const [importOpen, setImportOpen] = useState(false)
 
-  const openCreate = () => {
-    setEditingItem(null)
-    setForm(emptyEditorForm(wardrobeAssets))
-    setFormError('')
-    setAttributesError('')
-    setEditorOpen(true)
-  }
+  useEffect(() => {
+    setActiveRail(initialRail)
+  }, [initialRail])
 
-  const openEdit = (item: WardrobeItem) => {
-    setEditingItem(item)
-    setForm(editorFormForItem(item))
-    setFormError('')
-    setAttributesError('')
-    setEditorOpen(true)
-  }
+  useEffect(() => {
+    if (detailItem) {
+      setDetailNameDraft(detailItem.currentVersion.name)
+    }
+  }, [detailItem])
 
-  const closeEditor = () => {
-    if (submitting) return
-    setEditorOpen(false)
-    setFormError('')
-    setAttributesError('')
-  }
+  const includeArchived = statusFilter === 'archived'
+  const itemsQueryRes = useQuery({ ...wardrobeItemsQuery(includeArchived), retry: false })
+  const activeOnlyQueryRes = useQuery({ ...wardrobeItemsQuery(false), retry: false })
+  const outfitsQueryRes = useQuery({ ...outfitsQuery, retry: false })
+  const healthQueryRes = useQuery({ ...wardrobeHealthQuery, enabled: healthOpen, retry: false })
 
-  const invalidateWardrobeQueries = async (itemId?: string) => {
-    const invalidations = [queryClient.invalidateQueries({ queryKey: ['wardrobe', 'items'] })]
-    if (itemId) invalidations.push(queryClient.invalidateQueries({ queryKey: wardrobeItemQuery(itemId).queryKey }))
-    await Promise.all(invalidations)
-  }
+  const items = useMemo(() => itemsQueryRes.data ?? [], [itemsQueryRes.data])
+  const allActiveItems = useMemo(() => activeOnlyQueryRes.data ?? [], [activeOnlyQueryRes.data])
+  const outfits = useMemo(() => outfitsQueryRes.data ?? [], [outfitsQueryRes.data])
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setFormError('')
-    setAttributesError('')
+  const idleItems = useMemo(() => allActiveItems.filter((g) => isItemIdle(g)), [allActiveItems])
 
-    let attributes: unknown | undefined
-    if (form.attributes.trim()) {
-      try {
-        attributes = JSON.parse(form.attributes) as unknown
-      } catch {
-        setAttributesError('属性必须是有效的 JSON')
-        return
+  const filteredItems = useMemo(() => {
+    const byStatusAndRail = filterWardrobeItems(items, {
+      query,
+      category: activeRail === '全部' || activeRail === '套装' ? 'all' : activeRail,
+      status: statusFilter,
+    })
+    return byStatusAndRail.filter((item) => {
+      if (seasonFilter !== '全部') {
+        const s = item.season || '四季'
+        if (s !== seasonFilter && s !== '四季') return false
       }
-    }
+      return true
+    })
+  }, [items, query, activeRail, statusFilter, seasonFilter])
 
-    const name = form.name.trim()
-    const slug = form.slug.trim()
-    if (!name || (!editingItem && !slug) || !form.category || !form.assetId) {
-      setFormError(editingItem ? '请填写名称、分类并选择资产' : '请填写 slug、名称、分类并选择资产')
-      return
-    }
-
-    setSubmitting(true)
-    try {
-      if (editingItem) {
-        const current = editingItem.currentVersion
-        const tags = form.tags.split(',').map((tag) => tag.trim()).filter(Boolean)
-        const payload = buildWardrobeVersionPayload({
-          name,
-          category: form.category,
-          status: form.status,
-          tags,
-          attributes,
-          assetId: form.assetId,
-        }, current)
-
-        if (!payload) {
-          setFormError('请至少修改一项内容')
-          return
-        }
-
-        await createWardrobeVersion(editingItem.id, payload)
-        await invalidateWardrobeQueries(editingItem.id)
-        setEditorOpen(false)
-        toast.success('衣橱单品已更新')
+  const resolveOutfitItems = (outfit: Outfit): WardrobeItem[] => {
+    const byId = new Map(allActiveItems.map((i) => [i.id, i]))
+    const resolved: WardrobeItem[] = []
+    for (const m of outfit.currentVersion?.members ?? []) {
+      const found = m.wardrobeItemId ? byId.get(m.wardrobeItemId) : undefined
+      if (found) {
+        resolved.push(found)
       } else {
-        const tags = form.tags.split(',').map((tag) => tag.trim()).filter(Boolean)
-        await createWardrobeItem({
-          slug,
-          name,
-          category: form.category,
-          status: form.status === 'archived' ? 'draft' : form.status,
-          tags,
-          attributes,
-          assetId: form.assetId,
+        const snap = (m.snapshot ?? {}) as Record<string, unknown>
+        resolved.push({
+          id: m.wardrobeItemId || m.wardrobeItemVersionId,
+          slug: m.slot,
+          status: 'confirmed',
+          createdAt: m.createdAt,
+          currentVersion: {
+            id: m.wardrobeItemVersionId,
+            version: 1,
+            assetId: String(snap.assetId ?? ''),
+            assetContentUrl: m.assetContentUrl || (snap.assetId ? `/api/assets/${String(snap.assetId)}/content` : ''),
+            name: String(snap.name ?? m.slot),
+            category: String(snap.category ?? m.slot),
+            status: 'confirmed',
+            tags: Array.isArray(snap.tags) ? (snap.tags as string[]) : [],
+            createdAt: m.createdAt,
+          },
         })
-        await invalidateWardrobeQueries()
-        setEditorOpen(false)
-        toast.success('衣橱单品已创建')
       }
+    }
+    return resolved
+  }
+
+  const filteredOutfits = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return outfits.filter((o) => {
+      const hasTryOn = Boolean(o.tryOnImageUrl)
+      if (outfitSceneFilter === '已试穿' && !hasTryOn) return false
+      if (outfitSceneFilter === '仅原图' && hasTryOn) return false
+      if (
+        outfitSceneFilter !== '全部' &&
+        outfitSceneFilter !== '已试穿' &&
+        outfitSceneFilter !== '仅原图' &&
+        !(o.scene || '').includes(outfitSceneFilter)
+      ) {
+        return false
+      }
+      if (q) {
+        const contained = resolveOutfitItems(o)
+        const hay = [
+          o.name,
+          o.scene || '',
+          o.season || '',
+          o.tempRange || '',
+          o.notes || '',
+          ...(o.styleTags || []),
+          ...contained.flatMap((g) => [
+            g.currentVersion.name,
+            g.colorName || '',
+            getWardrobeItemCategory(g),
+            ...g.currentVersion.tags,
+          ]),
+        ]
+          .join(' ')
+          .toLowerCase()
+        return hay.includes(q)
+      }
+      return true
+    })
+  }, [outfits, outfitSceneFilter, query, allActiveItems])
+
+  const invalidateWardrobe = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['wardrobe', 'items'] }),
+      queryClient.invalidateQueries({ queryKey: ['wardrobe', 'categories'] }),
+      queryClient.invalidateQueries({ queryKey: ['wardrobe', 'health'] }),
+    ])
+  }
+
+  const handlePatchDetail = async (item: WardrobeItem, patch: Parameters<typeof patchWardrobeItem>[1]) => {
+    try {
+      const updated = await patchWardrobeItem(item.id, patch)
+      setDetailItem(updated)
+      await invalidateWardrobe()
+      return updated
     } catch (error) {
-      setFormError(getErrorMessage(error))
-    } finally {
-      setSubmitting(false)
+      toast.error(error instanceof Error ? error.message : t('更新单品失败'))
+      return null
     }
   }
 
-  const handleArchive = async () => {
-    if (!archiveTarget) return
-    setArchiving(true)
+  const handleSaveNameBlur = async () => {
+    if (!detailItem) return
+    const nextName = detailNameDraft.trim()
+    if (!nextName || nextName === detailItem.currentVersion.name) return
+    const updated = await handlePatchDetail(detailItem, { name: nextName })
+    if (updated) toast.success(t('已保存名称修改'))
+  }
+
+  const handleAddCategory = async () => {
+    const trimmed = newCatName.trim()
+    if (!trimmed) return
     try {
-      await archiveWardrobeItem(archiveTarget.id)
-      await invalidateWardrobeQueries(archiveTarget.id)
-      if (editingItem?.id === archiveTarget.id) setEditorOpen(false)
-      setArchiveTarget(null)
-      toast.success('衣橱单品已归档')
+      await createWardrobeCategory(trimmed)
+      await queryClient.invalidateQueries({ queryKey: ['wardrobe', 'categories'] })
+      setActiveRail(trimmed)
+      setNewCatOpen(false)
+      toast.success(t('已新增衣橱分类「{name}」', { name: trimmed }))
     } catch (error) {
-      toast.error(getErrorMessage(error))
-    } finally {
-      setArchiving(false)
+      toast.error(error instanceof Error ? error.message : t('创建分类失败'))
     }
+  }
+
+  const handleDeleteOutfit = async (id: string) => {
+    try {
+      await deleteOutfit(id)
+      await queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] })
+      setConfirmDeleteOutfitId(null)
+      setDetailOutfit(null)
+      toast.success(t('已删除衣橱套装'))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('删除套装失败'))
+    }
+  }
+
+  const handleLogOutfitToday = async (outfit: Outfit) => {
+    const outfitItems = resolveOutfitItems(outfit)
+    try {
+      await upsertCalendarEntry(todayIsoDate(), {
+        name: outfit.name,
+        itemIds: outfitItems.map((i) => i.id),
+        outfitId: outfit.id,
+        tryOnAssetId: outfit.tryOnAssetId ?? undefined,
+        weather: outfit.tempRange || '18°C 多云',
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['atelier', 'calendar'] }),
+        queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] }),
+        invalidateWardrobe(),
+      ])
+      toast.success(t('已记录至今日穿搭日历'))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('日历打卡失败'))
+    }
+  }
+
+  const healthSummary = healthQueryRes.data ?? {
+    score: Math.min(
+      100,
+      Math.round(
+        60 +
+          Math.min(20, new Set(allActiveItems.map(getWardrobeItemCategory)).size * 4) +
+          (allActiveItems.length > 0 ? (1 - idleItems.length / allActiveItems.length) * 15 : 15) +
+          Math.min(5, outfits.length),
+      ),
+    ),
+    activeCount: allActiveItems.length,
+    outfitCount: outfits.length,
+    idleCount: idleItems.length,
+    idleItems,
+    categoryDistribution: {},
+    statusDistribution: {},
   }
 
   return (
-    <>
-      <PageHeader
-        title="衣橱"
-        description="管理业务服务中的服装资产与版本。"
-        actions={
-          <Button size="sm" onClick={openCreate} disabled={wardrobeAssets.length === 0}>
-            <PlusIcon className="size-4" />
-            新建单品
-          </Button>
-        }
-      />
-
-      <div className="grid gap-3 rounded-[22px] bg-muted p-4 @xl/main:grid-cols-[minmax(0,1fr)_200px_160px_auto]">
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={filters.query}
-            onChange={(event) => setFilters((current) => ({ ...current, query: event.target.value }))}
-            placeholder="搜索名称、slug、标签或分类…"
-            className="bg-background pl-9"
-          />
+    <section className="page-shell is-wardrobe">
+      <header className="app-topbar">
+        <div className="topbar-left">
+          <button
+            type="button"
+            className={`topbar-icon-btn ${searchOpen ? 'is-active' : ''}`}
+            onClick={() => setSearchOpen((v) => !v)}
+            aria-label={t('智能搜索衣橱与套装')}
+          >
+            <Icon name="search" size={19} />
+          </button>
         </div>
-        <Select value={filters.category} onValueChange={(category) => setFilters((current) => ({ ...current, category }))}>
-          <SelectTrigger className="w-full bg-background">
-            <SelectValue placeholder="全部分类" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部分类</SelectItem>
-            {categories.map((category) => <SelectItem key={category} value={category}>{categoryLabel(category as WardrobeCategory)}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Select value={filters.status} onValueChange={(status: WardrobeFilterStatus) => setFilters((current) => ({ ...current, status }))}>
-          <SelectTrigger className="w-full bg-background"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="active">当前单品</SelectItem>
-            <SelectItem value="archived">已归档</SelectItem>
-          </SelectContent>
-        </Select>
-        <Button variant="ghost" size="sm" className="h-9" onClick={() => setFilters({ query: '', category: 'all', status: 'active' })}>
-          重置
-        </Button>
-      </div>
 
-      {wardrobeAssets.length === 0 && (
-        <div className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground" role="status">
-          暂无可用的衣橱资产，请先在业务资产服务中准备 kind 为 wardrobe 的图片。
+        <div className="topbar-center">
+          <h1 className="topbar-title">
+            {activeRail === '套装' ? t('衣橱套装') : t('我的衣橱')}{' '}
+            <span>{activeRail === '套装' ? outfits.length : allActiveItems.length}</span>
+          </h1>
+        </div>
+
+        <div className="topbar-right">
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            onClick={() => setHealthOpen(true)}
+            title={t('衣橱健康度与统计')}
+            aria-label={t('更多')}
+          >
+            <Icon name="more" size={19} />
+          </button>
+          {activeRail === '套装' ? (
+            <button
+              type="button"
+              className="topbar-pill-btn"
+              onClick={() =>
+                setEditorTarget({
+                  isNew: true,
+                  name: t('新建套装 {n}', { n: outfits.length + 1 }),
+                  scene: '日常通勤',
+                  itemIds: selectedIds,
+                })
+              }
+            >
+              <Icon name="plus" size={14} />
+              {t('新建')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="topbar-pill-btn"
+              onClick={() => setImportOpen(true)}
+            >
+              <Icon name="plus" size={14} />
+              {t('录入')}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {searchOpen && (
+        <div className="wardrobe-search-bar">
+          <Icon name="search" size={15} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={
+              activeRail === '套装'
+                ? t('智能搜索套装：如 通勤、18°C、法式、风衣、橄榄绿…')
+                : t('智能搜索单品：名称、颜色、面料、场景标签…')
+            }
+            autoFocus
+          />
+          {query && (
+            <button type="button" onClick={() => setQuery('')}>
+              <Icon name="x" size={14} />
+            </button>
+          )}
         </div>
       )}
 
-      {filteredItems.length === 0 ? (
-        <EmptyState
-          title={filters.status === 'archived' ? '暂无已归档单品' : '没有找到匹配的衣橱单品'}
-          description={filters.status === 'archived' ? '归档的单品会显示在这里。' : '试试更换搜索词或切换筛选条件。'}
-        />
-      ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {filteredItems.map((item) => {
-            const version = item.currentVersion
-            const status = item.status
+      <div className="wardrobe-split">
+        <nav className="wardrobe-rail-nav" aria-label={t('衣橱资产分类')}>
+          <button
+            type="button"
+            className={activeRail === '全部' ? 'is-active' : ''}
+            onClick={() => setActiveRail('全部')}
+          >
+            <span>{t('全部')}</span>
+            <em>{allActiveItems.length}</em>
+          </button>
+
+          <button
+            type="button"
+            className={`rail-outfits-item ${activeRail === '套装' ? 'is-active' : ''}`}
+            onClick={() => setActiveRail('套装')}
+          >
+            <span>{t('套装')}</span>
+            <em>{outfits.length}</em>
+          </button>
+
+          <div className="rail-divider" />
+
+          {categories.map((cat) => {
+            const count = allActiveItems.filter((g) => getWardrobeItemCategory(g) === cat).length
             return (
-              <Card key={item.id} className="overflow-hidden">
-                <div className="aspect-4/3 overflow-hidden bg-muted">
-                  <img src={version.assetContentUrl} alt={version.name} loading="lazy" className="h-full w-full object-cover transition duration-300 group-hover/card:scale-105" />
-                </div>
-                <CardHeader className="gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <Badge variant={statusVariant(status)}>{STATUS_LABELS[status]}</Badge>
-                    <span className="text-xs text-muted-foreground">v{version.version}</span>
-                  </div>
-                  <CardTitle className="truncate" title={version.name}>{version.name}</CardTitle>
-                  <p className="text-xs text-muted-foreground">{categoryLabel(version.category)} · {item.slug}</p>
-                </CardHeader>
-                <CardContent className="min-h-14">
-                  {version.tags.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {version.tags.map((tag) => <Badge key={tag} variant="outline" className="text-xs">{tag}</Badge>)}
-                    </div>
-                  ) : <span className="text-xs text-muted-foreground">暂无标签</span>}
-                </CardContent>
-                <CardFooter className="gap-2 border-t">
-                  <Button variant="outline" size="sm" className="flex-1" onClick={() => openEdit(item)}>
-                    <Edit3Icon className="size-3.5" />
-                    编辑
-                  </Button>
-                  {status !== 'archived' && (
-                    <Button variant="ghost" size="sm" onClick={() => setArchiveTarget(item)} aria-label={`归档 ${version.name}`}>
-                      <ArchiveIcon className="size-3.5" />
-                    </Button>
-                  )}
-                </CardFooter>
-              </Card>
+              <button
+                key={cat}
+                type="button"
+                className={activeRail === cat ? 'is-active' : ''}
+                onClick={() => setActiveRail(cat)}
+              >
+                <span>{cat}</span>
+                <em>{count}</em>
+              </button>
             )
           })}
+
+          <button
+            type="button"
+            className="rail-add-cat"
+            onClick={() => {
+              setNewCatName('')
+              setNewCatOpen(true)
+            }}
+          >
+            <Icon name="plus" size={12} />
+            <span>{t('分类')}</span>
+          </button>
+        </nav>
+
+        <div className="wardrobe-catalog-pane">
+          {activeRail === '套装' ? (
+            <>
+              <div className="catalog-filter-row">
+                {['全部', '已试穿', '仅原图', '通勤', '约会', '周末', '正式'].map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`chip-btn sm ${outfitSceneFilter === f ? 'is-active' : ''}`}
+                    onClick={() => setOutfitSceneFilter(f)}
+                  >
+                    {t(f)}
+                  </button>
+                ))}
+              </div>
+
+              {filteredOutfits.length === 0 ? (
+                <div className="empty-catalog">
+                  <Icon name="layers" size={26} />
+                  <strong>{t('未找到匹配的套装')}</strong>
+                  <p>{t('试试清空搜索词，或在搭配台组合后一键保存')}</p>
+                </div>
+              ) : (
+                <div className="catalog-grid">
+                  {filteredOutfits.map((outfit) => {
+                    const outfitItems = resolveOutfitItems(outfit)
+                    return (
+                      <article
+                        key={outfit.id}
+                        className="catalog-card"
+                        onClick={() => {
+                          setOutfitViewMode('mannequin')
+                          setDetailOutfit(outfit)
+                        }}
+                      >
+                        <div className="catalog-card-stage is-mannequin-bg is-tight">
+                          {outfitItems.length > 0 ? (
+                            <OutfitCollage items={outfitItems} mode="mannequin" compact />
+                          ) : outfit.canonicalImageUrl ? (
+                            <img src={outfit.canonicalImageUrl} alt={outfit.name} />
+                          ) : null}
+                          <span
+                            className={`catalog-status-tag ${
+                              outfit.tryOnImageUrl ? 'is-tried' : ''
+                            }`}
+                          >
+                            {outfit.tryOnImageUrl ? t('有试穿图') : t('无头原图')}
+                          </span>
+                          <button
+                            type="button"
+                            className={`catalog-heart ${outfit.favorite ? 'is-fav' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void patchOutfit(outfit.id, { favorite: !outfit.favorite }).then(() =>
+                                queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] }),
+                              )
+                            }}
+                          >
+                            <Icon name="heart" size={14} filled={Boolean(outfit.favorite)} />
+                          </button>
+                        </div>
+                        <div className="catalog-card-foot">
+                          <strong>{outfit.name}</strong>
+                          <span>
+                            {outfit.tempRange || '18°C – 24°C'} ·{' '}
+                            {t('穿 {n} 次', { n: outfit.wearCount ?? 0 })}
+                          </span>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="catalog-filter-row">
+                <button
+                  type="button"
+                  className={`chip-btn sm ${statusFilter === 'active' ? 'is-active' : ''}`}
+                  onClick={() => setStatusFilter('active')}
+                >
+                  {t('在柜')}
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn sm ${statusFilter === 'idle' ? 'is-active' : ''}`}
+                  onClick={() => setStatusFilter('idle')}
+                >
+                  {t('闲置 ({n})', { n: idleItems.length })}
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn sm ${statusFilter === 'archived' ? 'is-active' : ''}`}
+                  onClick={() => setStatusFilter('archived')}
+                >
+                  {t('归档')}
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn sm ${seasonFilter !== '全部' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    const order: ('全部' | WardrobeSeason)[] = ['全部', '春秋', '夏季', '冬季', '四季']
+                    setSeasonFilter(order[(order.indexOf(seasonFilter) + 1) % order.length])
+                  }}
+                >
+                  {seasonFilter === '全部' ? t('全部季节') : seasonFilter}
+                </button>
+              </div>
+
+              {filteredItems.length === 0 ? (
+                <div className="empty-catalog">
+                  <Icon name="hanger" size={28} />
+                  <strong>{t('「{rail}」下暂无单品', { rail: activeRail })}</strong>
+                  <p>{t('点击右上角「录入」拍照上传，自动透明抠图归类')}</p>
+                  <button
+                    type="button"
+                    className="btn-obsidian sm"
+                    onClick={() => setImportOpen(true)}
+                  >
+                    <Icon name="plus" size={14} />
+                    {t('录入新单品')}
+                  </button>
+                </div>
+              ) : (
+                <div className="catalog-grid">
+                  {filteredItems.map((item) => {
+                    const inOutfit = selectedIds.includes(item.id)
+                    const wearStatus = item.wearStatus || '可穿'
+                    const idleDays = item.lastWornDays
+                    return (
+                      <article
+                        key={item.id}
+                        className="catalog-card"
+                        onClick={() => setDetailItem(item)}
+                      >
+                        <div className="catalog-card-stage">
+                          <img src={getWardrobeItemImage(item)} alt={item.currentVersion.name} />
+                          <button
+                            type="button"
+                            className={`catalog-heart ${item.favorite ? 'is-fav' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void patchWardrobeItem(item.id, { favorite: !item.favorite }).then(() =>
+                                invalidateWardrobe(),
+                              )
+                            }}
+                            aria-label={t('收藏')}
+                          >
+                            <Icon name="heart" size={14} filled={Boolean(item.favorite)} />
+                          </button>
+                          {wearStatus !== '可穿' && (
+                            <span className="catalog-status-tag">{wearStatus}</span>
+                          )}
+                          {wearStatus === '可穿' && typeof idleDays === 'number' && idleDays >= 90 && (
+                            <span className="catalog-status-tag is-idle">
+                              {t('{n}天未穿', { n: idleDays })}
+                            </span>
+                          )}
+                          {!isItemArchived(item) && (
+                            <button
+                              type="button"
+                              className={`catalog-quick-add ${inOutfit ? 'is-in' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                toggleItemInOutfit(item)
+                              }}
+                              title={inOutfit ? t('已在搭配台') : t('加入搭配台')}
+                            >
+                              <Icon name={inOutfit ? 'check' : 'plus'} size={13} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="catalog-card-foot">
+                          <strong>{item.currentVersion.name}</strong>
+                          <span>
+                            <i style={{ background: item.colorHex || '#DDD5C7' }} />
+                            {t('穿 {n} 次', { n: item.wearCount ?? 0 })}
+                          </span>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Rich Outfit Detail Sheet */}
+      {detailOutfit && (
+        <div className="sheet-backdrop" onClick={() => setDetailOutfit(null)}>
+          <div className="sheet-card is-tall" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-grabber" />
+            <div className="sheet-head">
+              <div>
+                <h3>{detailOutfit.name}</h3>
+                <p>
+                  {detailOutfit.scene || '日常通勤'} · {detailOutfit.tempRange || '18°C – 24°C'} ·{' '}
+                  {t('已穿 {n} 次', { n: detailOutfit.wearCount ?? 0 })}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="icon-circle-btn"
+                  style={{ color: 'var(--danger)' }}
+                  title={t('删除套装')}
+                  onClick={() => setConfirmDeleteOutfitId(detailOutfit.id)}
+                >
+                  <Icon name="trash" size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-circle-btn"
+                  onClick={() => setDetailOutfit(null)}
+                >
+                  <Icon name="x" size={16} />
+                </button>
+              </div>
+            </div>
+
+            {confirmDeleteOutfitId === detailOutfit.id && (
+              <div className="confirm-preview-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="text-xs font-medium">{t('确认删除此衣橱套装？操作不可撤销')}</span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="chip-btn sm"
+                    onClick={() => setConfirmDeleteOutfitId(null)}
+                  >
+                    {t('取消')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-danger-ghost"
+                    onClick={() => void handleDeleteOutfit(detailOutfit.id)}
+                  >
+                    {t('确认删除')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="dual-visual-switch">
+              <button
+                type="button"
+                className={outfitViewMode === 'mannequin' ? 'is-active' : ''}
+                onClick={() => setOutfitViewMode('mannequin')}
+              >
+                {t('无头套装原图')}
+              </button>
+              <button
+                type="button"
+                className={outfitViewMode === 'tryon' ? 'is-active' : ''}
+                onClick={() => setOutfitViewMode('tryon')}
+              >
+                {t('真人试穿成片')}{' '}
+                {detailOutfit.tryOnImageUrl ? t('· 已生成') : t('· 未生成')}
+              </button>
+            </div>
+
+            <div className="outfit-detail-stage is-mannequin-bg">
+              {outfitViewMode === 'tryon' ? (
+                detailOutfit.tryOnImageUrl ? (
+                  <img
+                    src={detailOutfit.tryOnImageUrl}
+                    alt={detailOutfit.name}
+                    className="editorial-photo"
+                  />
+                ) : (
+                  <div className="untryon-placeholder">
+                    <Icon name="spark" size={24} />
+                    <strong>{t('尚未生成真人试穿图')}</strong>
+                    <p>{t('套装原图为本地无头组合；确认算力后即可生成你的真人试穿成片')}</p>
+                    <button
+                      type="button"
+                      className="btn-obsidian sm"
+                      onClick={() => {
+                        const target = detailOutfit
+                        const itemsResolved = resolveOutfitItems(target)
+                        setDetailOutfit(null)
+                        requestTryOn({
+                          items: itemsResolved,
+                          outfitId: target.id,
+                          outfitVersionId: target.currentVersion.id,
+                        })
+                      }}
+                    >
+                      {t('立即 AI 试穿')}
+                    </button>
+                  </div>
+                )
+              ) : (
+                <OutfitCollage items={resolveOutfitItems(detailOutfit)} mode="mannequin" />
+              )}
+            </div>
+
+            <div className="meta-grid-4">
+              <div>
+                <small>{t('适穿温区')}</small>
+                <strong>{detailOutfit.tempRange || '18°C – 24°C'}</strong>
+              </div>
+              <div>
+                <small>{t('适用季节')}</small>
+                <strong>{detailOutfit.season || '春秋'}</strong>
+              </div>
+              <div>
+                <small>{t('穿着统计')}</small>
+                <strong>{t('{n} 次', { n: detailOutfit.wearCount ?? 0 })}</strong>
+              </div>
+              <div>
+                <small>{t('最近穿着')}</small>
+                <strong>{detailOutfit.lastWornDate || t('尚未穿着')}</strong>
+              </div>
+            </div>
+
+            <div className="sheet-section">
+              <label className="sheet-label">{t('风格元数据与搭配笔记')}</label>
+              <div className="chip-row-inline">
+                {(detailOutfit.styleTags || []).map((tag) => (
+                  <span key={tag} className="meta-tag-pill">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+              {detailOutfit.notes && <p className="meta-note-text">{detailOutfit.notes}</p>}
+              {detailOutfit.tryOnMeta && (
+                <p className="meta-note-text is-sub">
+                  {t('试穿参数：{portrait} · {pose} · {quality} · Seed {seed}', {
+                    portrait: detailOutfit.tryOnMeta.portrait,
+                    pose: detailOutfit.tryOnMeta.pose,
+                    quality: detailOutfit.tryOnMeta.quality,
+                    seed: detailOutfit.tryOnMeta.seed,
+                  })}
+                </p>
+              )}
+            </div>
+
+            <div className="sheet-section">
+              <label className="sheet-label">
+                {t('包含单品（{n} 件，点击查看档案）', {
+                  n: detailOutfit.currentVersion?.members?.length ?? 0,
+                })}
+              </label>
+              <div className="mini-slot-chips">
+                {resolveOutfitItems(detailOutfit).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className="slot-chip"
+                    onClick={() => {
+                      setDetailOutfit(null)
+                      setDetailItem(g)
+                    }}
+                  >
+                    <img src={getWardrobeItemImage(g)} alt={g.currentVersion.name} />
+                    <span>{g.currentVersion.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="sheet-actions is-three">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  const target = detailOutfit
+                  setEditorTarget({
+                    isNew: false,
+                    id: target.id,
+                    name: target.name,
+                    scene: target.scene || '日常通勤',
+                    itemIds: resolveOutfitItems(target).map((i) => i.id),
+                  })
+                  setDetailOutfit(null)
+                }}
+              >
+                {t('编辑槽位')}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  const target = detailOutfit
+                  setDetailOutfit(null)
+                  void handleLogOutfitToday(target)
+                }}
+              >
+                {t('今日打卡')}
+              </button>
+              <button
+                type="button"
+                className="btn-obsidian"
+                onClick={() => {
+                  const target = detailOutfit
+                  const ids = resolveOutfitItems(target).map((i) => i.id)
+                  setDetailOutfit(null)
+                  applySelection(ids, {
+                    outfitId: target.id,
+                    outfitVersionId: target.currentVersion.id,
+                  })
+                  void navigate({ to: '/compose' })
+                  toast.success(t('已载入「{name}」至搭配台', { name: target.name }))
+                }}
+              >
+                {t('去搭配台微调')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
-      <Dialog open={editorOpen} onOpenChange={(open) => { if (!open) closeEditor() }}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>{editingItem ? `编辑：${editingItem.currentVersion.name}` : '新建衣橱单品'}</DialogTitle>
-          </DialogHeader>
-          <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
-            {!editingItem && (
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium">Slug</span>
-                <Input value={form.slug} onChange={(event) => setForm((current) => ({ ...current, slug: event.target.value }))} placeholder="linen-shirt" required />
-              </label>
-            )}
-            {editingItem && <div className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">Slug：<span className="font-mono text-foreground">{editingItem.slug}</span></div>}
-            <label className="block space-y-1.5">
-              <span className="text-sm font-medium">名称</span>
-              <Input value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="亚麻衬衫" required />
-            </label>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium">分类</span>
-                <Select value={form.category} onValueChange={(category: WardrobeCategory) => setForm((current) => ({ ...current, category }))}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>{CATEGORY_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
-                </Select>
-              </label>
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium">状态</span>
-                <Select value={form.status} onValueChange={(status: WardrobeStatus) => setForm((current) => ({ ...current, status }))}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="draft">草稿</SelectItem>
-                    <SelectItem value="confirmed">已确认</SelectItem>
-                    {editingItem && <SelectItem value="archived">已归档</SelectItem>}
-                  </SelectContent>
-                </Select>
-              </label>
+      {/* Add Custom Category Modal */}
+      {newCatOpen && (
+        <div className="sheet-backdrop" onClick={() => setNewCatOpen(false)}>
+          <div className="sheet-card" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-grabber" />
+            <div className="sheet-head">
+              <div>
+                <h3>{t('新增衣橱分类')}</h3>
+                <p>{t('新增后将同步出现在衣橱侧轨与搭配台槽位托盘')}</p>
+              </div>
+              <button
+                type="button"
+                className="icon-circle-btn"
+                onClick={() => setNewCatOpen(false)}
+              >
+                <Icon name="x" size={16} />
+              </button>
             </div>
-            <label className="block space-y-1.5">
-              <span className="text-sm font-medium">衣橱资产</span>
-              <Select value={form.assetId || undefined} onValueChange={(assetId) => setForm((current) => ({ ...current, assetId }))}>
-                <SelectTrigger className="w-full"><SelectValue placeholder="选择已有资产" /></SelectTrigger>
-                <SelectContent>
-                  {wardrobeAssets.map((asset) => <SelectItem key={asset.id} value={asset.id}>{asset.id} · {asset.mime}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              {wardrobeAssets.length === 0 && <p className="text-xs text-destructive">没有可选的 wardrobe 资产。</p>}
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-sm font-medium">标签</span>
-              <Input value={form.tags} onChange={(event) => setForm((current) => ({ ...current, tags: event.target.value }))} placeholder="linen, summer, casual" />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-sm font-medium">属性 JSON（可选）</span>
-              <Textarea value={form.attributes} onChange={(event) => { setAttributesError(''); setForm((current) => ({ ...current, attributes: event.target.value })) }} placeholder='{"color":"white"}' rows={5} className="font-mono text-xs" aria-invalid={Boolean(attributesError)} />
-              {attributesError && <p className="text-xs text-destructive" role="alert">{attributesError}</p>}
-            </label>
-            {formError && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{formError}</p>}
-            <DialogFooter>
-              {editingItem && editingItem.status !== 'archived' && <Button type="button" variant="ghost" className="text-destructive hover:text-destructive sm:mr-auto" onClick={() => setArchiveTarget(editingItem)} disabled={submitting}><Trash2Icon className="size-3.5" />归档</Button>}
-              <Button type="button" variant="outline" onClick={closeEditor} disabled={submitting}>取消</Button>
-              <Button type="submit" disabled={submitting || wardrobeAssets.length === 0}>
-                {submitting ? '保存中…' : <><CheckIcon className="size-4" />保存</>}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+            <div className="detail-form">
+              <input
+                className="field-input"
+                value={newCatName}
+                onChange={(e) => setNewCatName(e.target.value)}
+                placeholder={t('输入分类名，如：围巾、内衣、家居、运动')}
+                autoFocus
+              />
+              <div className="chip-row-inline">
+                {['围巾', '腰带', '眼镜', '运动', '家居服'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="chip-btn sm"
+                    onClick={() => setNewCatName(preset)}
+                  >
+                    + {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="sheet-actions">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setNewCatOpen(false)}
+              >
+                {t('取消')}
+              </button>
+              <button
+                type="button"
+                className="btn-obsidian"
+                onClick={() => void handleAddCategory()}
+              >
+                {t('确认添加')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-      <AlertDialog open={Boolean(archiveTarget)} onOpenChange={(open) => { if (!open && !archiving) setArchiveTarget(null) }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>归档衣橱单品？</AlertDialogTitle>
-            <AlertDialogDescription>
-              {archiveTarget ? `“${archiveTarget.currentVersion.name}”将从当前单品列表中隐藏，你仍可在“已归档”筛选中查看。` : ''}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={archiving}>取消</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={archiving} onClick={(event) => { event.preventDefault(); void handleArchive() }}>
-              {archiving ? '归档中…' : '确认归档'}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+      {/* Outfit Multi-Slot Editor */}
+      {editorTarget && (
+        <OutfitEditorSheet
+          categories={categories}
+          outfit={editorTarget}
+          isNew={editorTarget.isNew}
+          wardrobe={allActiveItems}
+          onClose={() => setEditorTarget(null)}
+          onSaved={() => {
+            setEditorTarget(null)
+            void queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] })
+          }}
+        />
+      )}
+
+      {/* Wardrobe Health Sheet */}
+      {healthOpen && (
+        <div className="sheet-backdrop" onClick={() => setHealthOpen(false)}>
+          <div className="sheet-card" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-grabber" />
+            <div className="sheet-head">
+              <div>
+                <h3>{t('衣橱健康度分析')}</h3>
+                <p>{t('综合在柜单品覆盖度、穿着复用率与闲置占比')}</p>
+              </div>
+              <button
+                type="button"
+                className="icon-circle-btn"
+                onClick={() => setHealthOpen(false)}
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <div className="health-summary-card">
+              <div className="health-score-big">{healthSummary.score}</div>
+              <div>
+                <strong>
+                  {healthSummary.score >= 80
+                    ? t('结构均衡 · 高复用率')
+                    : t('建议补充基础单品或激活闲置')}
+                </strong>
+                <p>
+                  {t('单品 {items} 件 · 套装 {outfits} 套 · 超 90 天未穿 {idle} 件', {
+                    items: healthSummary.activeCount,
+                    outfits: healthSummary.outfitCount,
+                    idle: healthSummary.idleCount,
+                  })}
+                </p>
+              </div>
+            </div>
+            <div className="action-list-sheet">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveRail('全部')
+                  setStatusFilter('idle')
+                  setHealthOpen(false)
+                }}
+              >
+                <Icon name="clock" size={17} />
+                <span>{t('筛选 {n} 件闲置单品', { n: healthSummary.idleCount })}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveRail('套装')
+                  setHealthOpen(false)
+                }}
+              >
+                <Icon name="layers" size={17} />
+                <span>{t('浏览衣橱套装资产 ({n})', { n: healthSummary.outfitCount })}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Garment Detail Sheet */}
+      {detailItem && (
+        <div className="sheet-backdrop" onClick={() => setDetailItem(null)}>
+          <div className="sheet-card is-tall" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-grabber" />
+            <div className="sheet-head">
+              <div>
+                <h3>{t('单品档案')}</h3>
+                <p>
+                  {detailItem.material || t('天然面料')} ·{' '}
+                  {t('已穿 {n} 次', { n: detailItem.wearCount ?? 0 })}
+                  {typeof detailItem.lastWornDays === 'number'
+                    ? ` · ${t('上次 {n} 天前', { n: detailItem.lastWornDays })}`
+                    : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-circle-btn"
+                onClick={() => setDetailItem(null)}
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <div className="detail-hero-box">
+              <img src={getWardrobeItemImage(detailItem)} alt={detailItem.currentVersion.name} />
+            </div>
+            <div className="detail-form">
+              <div className="form-row">
+                <label>{t('名称')}</label>
+                <div className="flex gap-2">
+                  <input
+                    className="field-input"
+                    value={detailNameDraft}
+                    onChange={(e) => setDetailNameDraft(e.target.value)}
+                    onBlur={() => void handleSaveNameBlur()}
+                  />
+                  {detailNameDraft.trim() !== detailItem.currentVersion.name && (
+                    <button
+                      type="button"
+                      className="btn-obsidian sm"
+                      onClick={() => void handleSaveNameBlur()}
+                    >
+                      {t('保存')}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="form-grid-2">
+                <div className="form-row">
+                  <label>{t('类目')}</label>
+                  <select
+                    className="field-select"
+                    value={getWardrobeItemCategory(detailItem)}
+                    onChange={(e) => void handlePatchDetail(detailItem, { category: e.target.value })}
+                  >
+                    {Array.from(new Set([...categories, getWardrobeItemCategory(detailItem)])).map(
+                      (c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </div>
+                <div className="form-row">
+                  <label>{t('适用季节')}</label>
+                  <select
+                    className="field-select"
+                    value={detailItem.season || '四季'}
+                    onChange={(e) =>
+                      void handlePatchDetail(detailItem, {
+                        season: e.target.value as WardrobeSeason,
+                      })
+                    }
+                  >
+                    {(['春秋', '夏季', '冬季', '四季'] as WardrobeSeason[]).map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="form-row">
+                <label>{t('洗护状态')}</label>
+                <div className="chip-row-inline">
+                  {(['可穿', '在洗', '待熨'] as WardrobeWearStatus[]).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      className={`chip-btn sm ${(detailItem.wearStatus || '可穿') === st ? 'is-active' : ''}`}
+                      onClick={() => void handlePatchDetail(detailItem, { wearStatus: st })}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="sheet-actions is-three">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={async () => {
+                  const archived = isItemArchived(detailItem)
+                  try {
+                    if (archived) {
+                      await restoreWardrobeItem(detailItem.id)
+                      toast.success(t('已恢复至在柜衣橱'))
+                    } else {
+                      await archiveWardrobeItem(detailItem.id)
+                      toast.success(t('已换季归档'))
+                    }
+                    await invalidateWardrobe()
+                    setDetailItem(null)
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : t('更新单品失败'))
+                  }
+                }}
+              >
+                <Icon name="archive" size={15} />
+                {isItemArchived(detailItem) ? t('恢复') : t('归档')}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={async () => {
+                  try {
+                    const updated = await wearWardrobeItem(detailItem.id)
+                    setDetailItem(updated)
+                    await invalidateWardrobe()
+                    toast.success(t('已记录穿着 +1'))
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : t('更新单品失败'))
+                  }
+                }}
+              >
+                {t('穿 +1')}
+              </button>
+              <button
+                type="button"
+                className="btn-obsidian"
+                onClick={() => {
+                  toggleItemInOutfit(detailItem)
+                  setDetailItem(null)
+                }}
+              >
+                {selectedIds.includes(detailItem.id) ? t('移出搭配台') : t('加入搭配台')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Smart Import Sheet */}
+      <SmartImportSheet
+        open={importOpen}
+        categories={categories}
+        defaultCategory={activeRail}
+        onClose={() => setImportOpen(false)}
+      />
+    </section>
   )
 }

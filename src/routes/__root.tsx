@@ -1,12 +1,12 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { createRootRouteWithContext, Outlet } from '@tanstack/react-router'
-import { AppHeader } from '@/components/layout/AppHeader'
-import { AppSidebar } from '@/components/layout/AppSidebar'
-import { RecipeDock } from '@/components/layout/RecipeDock'
-import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { DesktopSidebar } from '@/components/atelier/DesktopSidebar'
+import { MobileFloatingNav } from '@/components/atelier/MobileFloatingNav'
+import { TryOnConfirmSheet } from '@/components/atelier/TryOnConfirmSheet'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useLang } from '@/i18n'
+import { AtelierProvider } from '@/store/atelierStore'
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: RootLayout,
@@ -17,19 +17,17 @@ function RootLayout() {
   const lang = useLang()
   return (
     <TooltipProvider key={lang}>
-      <SidebarProvider>
-        <AppSidebar />
-        <SidebarInset>
-          <AppHeader />
-          <main className="@container/main flex min-w-0 flex-1 flex-col px-4 pt-4 pb-10 sm:px-6 md:px-8">
-            <div className="mx-auto flex min-w-0 w-full max-w-7xl flex-1 flex-col gap-4 md:gap-6">
-              <Outlet />
-            </div>
-            <RecipeDock />
+      <AtelierProvider>
+        <div className="atelier-shell">
+          <DesktopSidebar />
+          <main className="atelier-main">
+            <Outlet />
           </main>
-        </SidebarInset>
-      </SidebarProvider>
-      <Toaster />
+          <MobileFloatingNav />
+          <TryOnConfirmSheet />
+        </div>
+        <Toaster />
+      </AtelierProvider>
     </TooltipProvider>
   )
 }

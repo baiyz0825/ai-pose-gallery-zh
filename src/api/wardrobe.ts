@@ -1,8 +1,16 @@
 import { queryOptions } from '@tanstack/react-query'
 import type {
   AssetsResponse,
+  CommitWardrobeImportPayload,
   CreateWardrobeItemPayload,
   CreateWardrobeVersionPayload,
+  PatchWardrobeItemPayload,
+  SmartImportAnalyzeResponse,
+  WardrobeAssetKind,
+  WardrobeAssetResponse,
+  WardrobeAssetSummary,
+  WardrobeCategoryRecord,
+  WardrobeHealthSummary,
   WardrobeItem,
   WardrobeItemResponse,
   WardrobeItemsResponse,
@@ -60,6 +68,73 @@ export const wardrobeAssetsQuery = queryOptions({
   queryFn: async () => (await requestJson<AssetsResponse>('/api/assets')).data,
 })
 
+export const wardrobeCategoriesQuery = queryOptions({
+  queryKey: ['wardrobe', 'categories'] as const,
+  queryFn: async () => (await requestJson<{ data: WardrobeCategoryRecord[] }>('/api/wardrobe/categories')).data,
+  staleTime: 30_000,
+})
+
+export const wardrobeHealthQuery = queryOptions({
+  queryKey: ['wardrobe', 'health'] as const,
+  queryFn: async () => (await requestJson<{ data: WardrobeHealthSummary }>('/api/wardrobe/health')).data,
+  staleTime: 15_000,
+})
+
+export async function uploadAsset(
+  file: Blob | File,
+  options?: {
+    kind?: WardrobeAssetKind
+    source?: 'upload' | 'outfit_composite' | 'import' | 'builtin_gallery'
+    filename?: string
+  },
+): Promise<WardrobeAssetSummary> {
+  const params = new URLSearchParams()
+  if (options?.kind) params.set('kind', options.kind)
+  if (options?.source) params.set('source', options.source)
+  const qs = params.toString() ? `?${params.toString()}` : ''
+  const form = new FormData()
+  const fname = options?.filename || (file instanceof File ? file.name : 'image.png')
+  form.append('file', file, fname)
+  const response = await requestJson<WardrobeAssetResponse>(`/api/assets${qs}`, {
+    method: 'POST',
+    body: form,
+  })
+  return response.data
+}
+
+export async function listWardrobeCategories(): Promise<WardrobeCategoryRecord[]> {
+  return (await requestJson<{ data: WardrobeCategoryRecord[] }>('/api/wardrobe/categories')).data
+}
+
+export async function createWardrobeCategory(name: string): Promise<WardrobeCategoryRecord> {
+  return (await requestJson<{ data: WardrobeCategoryRecord }>('/api/wardrobe/categories', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ name }),
+  })).data
+}
+
+export function deleteWardrobeCategory(id: string): Promise<void> {
+  return requestNoContent(`/api/wardrobe/categories/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export async function listWardrobeItemsFiltered(params?: {
+  includeArchived?: boolean
+  status?: 'active' | 'idle' | 'archived'
+  category?: string
+  season?: string
+  q?: string
+}): Promise<WardrobeItem[]> {
+  const sp = new URLSearchParams()
+  if (params?.includeArchived) sp.set('includeArchived', 'true')
+  if (params?.status) sp.set('status', params.status)
+  if (params?.category) sp.set('category', params.category)
+  if (params?.season) sp.set('season', params.season)
+  if (params?.q) sp.set('q', params.q)
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  return (await requestJson<WardrobeItemsResponse>(`/api/wardrobe/items${qs}`)).data
+}
+
 export async function createWardrobeItem(payload: CreateWardrobeItemPayload): Promise<WardrobeItem> {
   const response = await requestJson<WardrobeItemResponse>('/api/wardrobe/items', {
     method: 'POST',
@@ -78,6 +153,49 @@ export async function createWardrobeVersion(id: string, payload: CreateWardrobeV
   return response.data
 }
 
+export async function patchWardrobeItem(id: string, payload: PatchWardrobeItemPayload): Promise<WardrobeItem> {
+  const response = await requestJson<WardrobeItemResponse>(`/api/wardrobe/items/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  })
+  return response.data
+}
+
+export async function restoreWardrobeItem(id: string): Promise<WardrobeItem> {
+  const response = await requestJson<WardrobeItemResponse>(`/api/wardrobe/items/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+  })
+  return response.data
+}
+
+export async function wearWardrobeItem(id: string): Promise<WardrobeItem> {
+  const response = await requestJson<WardrobeItemResponse>(`/api/wardrobe/items/${encodeURIComponent(id)}/wear`, {
+    method: 'POST',
+  })
+  return response.data
+}
+
 export function archiveWardrobeItem(id: string): Promise<void> {
   return requestNoContent(`/api/wardrobe/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export async function getWardrobeHealth(): Promise<WardrobeHealthSummary> {
+  return (await requestJson<{ data: WardrobeHealthSummary }>('/api/wardrobe/health')).data
+}
+
+export async function analyzeWardrobeImport(assetIds: string[]): Promise<SmartImportAnalyzeResponse> {
+  return (await requestJson<{ data: SmartImportAnalyzeResponse }>('/api/wardrobe/import/analyze', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ assetIds }),
+  })).data
+}
+
+export async function commitWardrobeImport(payload: CommitWardrobeImportPayload): Promise<WardrobeItem[]> {
+  return (await requestJson<{ data: { items: WardrobeItem[] } }>('/api/wardrobe/import/commit', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  })).data.items
 }

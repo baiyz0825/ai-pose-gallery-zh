@@ -5,11 +5,14 @@ import type {
   RenderDataResponse,
   RenderErrorBody,
   RenderJsonValue,
+  RenderQueueResponse,
+  RenderQueueStatus,
   RenderRecipe,
   RenderRecipeResponse,
   RenderRecoveryRequest,
   RenderResult,
   RenderResultsResponse,
+  RenderTaskListResponse,
   RenderTaskResponse,
   RenderTaskView,
 } from '@/types/render'
@@ -86,6 +89,11 @@ export async function createRenderTask(payload: CreateRenderTaskRequest, idempot
   }))
 }
 
+export async function listRenderTasks(limit = 20, offset = 0): Promise<RenderTaskView[]> {
+  const sp = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+  return dataOf(await requestJson<RenderTaskListResponse>(`/api/render/tasks?${sp.toString()}`)) ?? []
+}
+
 export async function getRenderTask(taskId: string): Promise<RenderTaskView | undefined> {
   return dataOf(await requestJson<RenderTaskResponse>(renderTaskPath(taskId)))
 }
@@ -102,6 +110,21 @@ export async function reconcileRenderTask(taskId: string, recovery?: RenderRecov
   }))
 }
 
+export async function cancelRenderTask(taskId: string): Promise<RenderTaskView | undefined> {
+  return dataOf(await requestJson<RenderTaskResponse>(`${renderTaskPath(taskId)}/cancel`, {
+    method: 'POST',
+  }))
+}
+
+export async function getRenderQueue(): Promise<RenderQueueStatus> {
+  return dataOf(await requestJson<RenderQueueResponse>('/api/render/queue')) ?? {
+    online: false,
+    runningCount: 0,
+    pendingCount: 0,
+    comfyUrl: null,
+  }
+}
+
 export function attachRenderPrompt(taskId: string, promptId: string, clientId?: string): Promise<RenderTaskView | undefined> {
   return reconcileRenderTask(taskId, { promptId, ...(clientId === undefined ? {} : { clientId }) })
 }
@@ -111,6 +134,8 @@ export const recoverUnknownRenderTask = attachRenderPrompt
 export const renderQueryKeys = {
   task: (taskId: string) => ['render', 'task', taskId] as const,
   results: (taskId: string) => ['render', 'task', taskId, 'results'] as const,
+  tasks: ['render', 'tasks'] as const,
+  queue: ['render', 'queue'] as const,
 }
 
 export const renderTaskQuery = (taskId: string) => queryOptions({
@@ -121,4 +146,10 @@ export const renderTaskQuery = (taskId: string) => queryOptions({
 export const renderResultsQuery = (taskId: string) => queryOptions({
   queryKey: renderQueryKeys.results(taskId),
   queryFn: () => getRenderResults(taskId),
+})
+
+export const renderQueueQuery = queryOptions({
+  queryKey: renderQueryKeys.queue,
+  queryFn: getRenderQueue,
+  staleTime: 10_000,
 })

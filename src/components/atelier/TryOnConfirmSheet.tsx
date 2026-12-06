@@ -1,0 +1,122 @@
+import { Icon } from '@/components/atelier/Icons'
+import { OutfitCollage } from '@/components/atelier/OutfitCollage'
+import { t } from '@/i18n'
+import { QUALITY_META, useAtelier } from '@/store/atelierStore'
+import type { RenderQualityTier } from '@/types/render'
+
+export function TryOnConfirmSheet() {
+  const {
+    confirmTryOnOpen,
+    setConfirmTryOnOpen,
+    tweakTryOnInStudio,
+    pendingTryOn,
+    activeItems,
+    activePortraitRef,
+    activePoseRef,
+    selectedQuality,
+    setSelectedQuality,
+    remainingCredits,
+    weeklyBudget,
+    submittingTryOn,
+    startAiTryOn,
+  } = useAtelier()
+
+  if (!confirmTryOnOpen) return null
+
+  const items = pendingTryOn?.items ?? activeItems
+
+  return (
+    <div className="sheet-backdrop" onClick={() => !submittingTryOn && setConfirmTryOnOpen(false)}>
+      <div className="sheet-card" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-grabber" />
+        <div className="sheet-head">
+          <div>
+            <h3>{t('生成真人 AI 试穿成片')}</h3>
+            <p>{t('当前为无头套装模拟组合；确认算力后才调用模型生成真人试穿图')}</p>
+          </div>
+          <button
+            type="button"
+            className="icon-circle-btn"
+            disabled={submittingTryOn}
+            onClick={() => setConfirmTryOnOpen(false)}
+            aria-label={t('关闭')}
+          >
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+
+        <div className="confirm-preview-row">
+          <div className="confirm-mini-stage is-mannequin-bg">
+            <OutfitCollage items={items} mode="mannequin" compact />
+          </div>
+          <div className="confirm-meta">
+            <strong>{t('当前 {n} 件单品', { n: items.length })}</strong>
+            <span>
+              {items
+                .map((i) => i.currentVersion.name)
+                .slice(0, 4)
+                .join(' · ')}
+            </span>
+            <div className="confirm-chips">
+              <span>
+                {t('底图：{name}', { name: activePortraitRef?.title || t('未选择') })}
+              </span>
+              <span>
+                {t('姿势：{name}', { name: activePoseRef?.title || t('未选择') })}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="tier-picker">
+          {(['fast', 'standard', 'hd'] as RenderQualityTier[]).map((tier) => {
+            const meta = QUALITY_META[tier]
+            return (
+              <button
+                key={tier}
+                type="button"
+                className={`tier-option ${selectedQuality === tier ? 'is-active' : ''}`}
+                onClick={() => setSelectedQuality(tier)}
+              >
+                <div className="tier-top">
+                  <strong>{t(meta.label)}</strong>
+                  <span>{t('{n} 点', { n: meta.cost })}</span>
+                </div>
+                <small>{t(meta.eta)}</small>
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="confirm-quota-line">
+          <span>{t('本周剩余算力')}</span>
+          <strong>
+            {t('{rem} / {total} 点', { rem: remainingCredits, total: weeklyBudget })}
+          </strong>
+        </div>
+
+        <div className="sheet-actions">
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={submittingTryOn}
+            onClick={tweakTryOnInStudio}
+          >
+            {t('微调参数')}
+          </button>
+          <button
+            type="button"
+            className="btn-obsidian"
+            disabled={submittingTryOn}
+            onClick={() => void startAiTryOn({ quality: selectedQuality })}
+          >
+            <Icon name="spark" size={15} />
+            {submittingTryOn
+              ? t('正在提交…')
+              : t('消耗 {n} 点生成', { n: QUALITY_META[selectedQuality].cost })}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
