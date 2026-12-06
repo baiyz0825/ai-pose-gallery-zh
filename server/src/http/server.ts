@@ -2,15 +2,29 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { readFile } from 'node:fs/promises';
 import { ContentAddressedStore, ContentAddressedStoreError } from '../assets/contentAddressedStore.js';
 import type { SqliteDatabase } from '../db/database.js';
-import { AssetsRepository } from '../db/repositories/assetsRepository.js';
+import { AssetsRepository, type AssetKind } from '../db/repositories/assetsRepository.js';
 import { BuiltinRecordsRepository } from '../db/repositories/builtinRecordsRepository.js';
 import { assetSummary, WardrobeService, WardrobeServiceError } from '../wardrobe/wardrobeService.js';
 import { ComfyClient } from '../render/comfyClient.js';
+import { ComfySerialQueue } from '../render/comfyQueue.js';
 import { RenderService, RenderServiceError } from '../render/renderService.js';
 import { OutfitService, OutfitServiceError } from '../outfit/outfitService.js';
 import { CatalogRepository, CatalogStoreError } from '../catalog/catalogStore.js';
+import { createAtelierRouters } from './atelierRoutes.js';
+import {
+  decodePathPart,
+  httpError,
+  isHttpError,
+  isRecord,
+  readJsonBody,
+  sendJson,
+  type HttpError,
+  type SubRouter,
+} from './httpUtils.js';
 
-const MAX_JSON_BYTES = 1024 * 1024;
+const MAX_DECODED_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_MULTIPART_BYTES = MAX_DECODED_IMAGE_BYTES + 128 * 1024;
+const VALID_ASSET_KINDS = new Set<AssetKind>(['wardrobe', 'reference', 'generated']);
 
 type BusinessServerOptions = {
   database: SqliteDatabase;
@@ -19,22 +33,23 @@ type BusinessServerOptions = {
   comfyClient?: ComfyClient;
 };
 
-type HttpError = {
-  status: number;
-  code: string;
-  message: string;
-};
-
 export function createBusinessServer({ database, contentStore, catalog, comfyClient }: BusinessServerOptions): Server {
   const assets = new AssetsRepository(database);
   const builtins = new BuiltinRecordsRepository(database);
   const wardrobe = new WardrobeService(database);
   const outfits = new OutfitService(database);
+  const comfyQueue = new ComfySerialQueue();
   const render = comfyClient ? new RenderService({ database, contentStore, comfyClient }) : undefined;
+  const extraRouters = createAtelierRouters({
+    database,
+    contentStore,
+    getComfyClient: () => comfyClient,
+    comfyQueue,
+  });
 
   return createServer(async (request, response) => {
     try {
-      await route(request, response, assets, builtins, wardrobe, outfits, contentStore, catalog, render);
+      await route(request, response, assets, builtins, wardrobe, outfits, contentStore, catalog, render, extraRouters);
     } catch (error) {
       const mapped = mapError(error);
       sendJson(response, mapped.status, { error: { code: mapped.code, message: mapped.message } });
@@ -52,6 +67,7 @@ async function route(
   contentStore: ContentAddressedStore,
   catalog: CatalogRepository | undefined,
   render: RenderService | undefined,
+  extraRouters: SubRouter[],
 ): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://localhost');
   const path = url.pathname;
@@ -64,6 +80,11 @@ async function route(
 
   if (method === 'GET' && path === '/api/assets') {
     sendJson(response, 200, { data: assets.list().map((asset) => assetSummary(asset)) });
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/assets') {
+    await handleAssetUpload(request, response, url, assets, contentStore);
     return;
   }
 
@@ -207,7 +228,251 @@ async function route(
     }
   }
 
+  for (const handle of extraRouters) {
+    if (await handle(request, response, url, path, method)) return;
+  }
+
   throw httpError(404, 'NOT_FOUND', 'Route was not found');
+}
+
+async function handleAssetUpload(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  assets: AssetsRepository,
+  contentStore: ContentAddressedStore,
+): Promise<void> {
+  const rawKind = (url.searchParams.get('kind') ?? 'wardrobe').trim();
+  if (!VALID_ASSET_KINDS.has(rawKind as AssetKind)) {
+    request.resume();
+    throw httpError(422, 'INVALID_ASSET_KIND', 'kind must be wardrobe, reference, or generated');
+  }
+  const kind = rawKind as AssetKind;
+  const source = url.searchParams.get('source')?.trim() || 'upload';
+
+  const contentType = request.headers['content-type'] ?? '';
+  const isMultipart = /^multipart\/form-data\b/i.test(contentType);
+
+  let fileBytes: Buffer;
+  let filename = 'upload';
+  let declaredMime: string | undefined;
+
+  if (isMultipart) {
+    const boundary = extractMultipartBoundary(contentType);
+    if (!boundary) {
+      request.resume();
+      throw httpError(400, 'EMPTY_INPUT', 'Multipart boundary is missing');
+    }
+    const rawBody = await readBinaryBody(request, MAX_MULTIPART_BYTES);
+    const parsed = parseMultipartFilePart(rawBody, boundary);
+    if (!parsed || parsed.bytes.byteLength === 0) {
+      throw httpError(400, 'EMPTY_INPUT', 'Uploaded file is empty');
+    }
+    if (parsed.bytes.byteLength > MAX_DECODED_IMAGE_BYTES) {
+      throw httpError(413, 'MAX_SIZE_EXCEEDED', 'Decoded image exceeds the 12 MiB limit');
+    }
+    fileBytes = parsed.bytes;
+    filename = parsed.filename;
+    declaredMime = parsed.declaredMime;
+  } else {
+    fileBytes = await readBinaryBody(request, MAX_DECODED_IMAGE_BYTES);
+    if (fileBytes.byteLength === 0) {
+      throw httpError(400, 'EMPTY_INPUT', 'Uploaded file is empty');
+    }
+    const normalizedMime = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    declaredMime = normalizedMime && normalizedMime !== 'application/octet-stream' ? normalizedMime : undefined;
+    const rawFilenameHeader = request.headers['x-filename'];
+    const rawFilename = Array.isArray(rawFilenameHeader) ? rawFilenameHeader[0] : rawFilenameHeader;
+    if (typeof rawFilename === 'string' && rawFilename.trim() !== '') {
+      try {
+        filename = decodeURIComponent(rawFilename.trim());
+      } catch {
+        filename = rawFilename.trim();
+      }
+    }
+  }
+
+  let stored;
+  try {
+    stored = await contentStore.put(fileBytes, filename, declaredMime);
+  } catch (error) {
+    if (error instanceof ContentAddressedStoreError) {
+      switch (error.code) {
+        case 'EMPTY_INPUT':
+          throw httpError(400, 'EMPTY_INPUT', error.message);
+        case 'MAX_SIZE_EXCEEDED':
+          throw httpError(413, 'MAX_SIZE_EXCEEDED', error.message);
+        case 'UNSUPPORTED_FORMAT':
+          throw httpError(415, 'UNSUPPORTED_FORMAT', error.message);
+        case 'MIME_MISMATCH':
+          throw httpError(415, 'MIME_MISMATCH', error.message);
+        default:
+          throw httpError(503, 'ASSET_STORAGE_UNAVAILABLE', error.message);
+      }
+    }
+    throw error;
+  }
+
+  const existing = assets.findBySha256(stored.sha256);
+  if (existing) {
+    sendJson(response, 201, { data: assetSummary(existing) });
+    return;
+  }
+
+  try {
+    const created = assets.create({
+      kind,
+      source,
+      sha256: stored.sha256,
+      mime: stored.mime,
+      extension: stored.extension,
+      byteSize: stored.byteSize,
+      width: stored.width,
+      height: stored.height,
+      storageKey: stored.storageKey,
+      metadataStatus: 'confirmed',
+    });
+    sendJson(response, 201, { data: assetSummary(created) });
+  } catch (error) {
+    if (error instanceof Error && /UNIQUE constraint failed: asset_objects\.sha256/i.test(error.message)) {
+      const raced = assets.findBySha256(stored.sha256);
+      if (raced) {
+        sendJson(response, 201, { data: assetSummary(raced) });
+        return;
+      }
+    }
+    throw error;
+  }
+}
+
+async function readBinaryBody(request: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const declaredLength = Number(request.headers['content-length']);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    request.resume();
+    throw httpError(413, 'MAX_SIZE_EXCEEDED', 'Upload exceeds maximum allowed size');
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.byteLength;
+    if (size > maxBytes) {
+      request.resume();
+      throw httpError(413, 'MAX_SIZE_EXCEEDED', 'Upload exceeds maximum allowed size');
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+function extractMultipartBoundary(contentType: string): string | undefined {
+  const match = /;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+  const boundary = (match?.[1] ?? match?.[2])?.trim();
+  return boundary || undefined;
+}
+
+function parseMultipartFilePart(
+  body: Buffer,
+  boundary: string,
+): { bytes: Buffer; filename: string; declaredMime?: string } | undefined {
+  const delimiter = Buffer.from(`--${boundary}`, 'latin1');
+  let pos = body.indexOf(delimiter);
+  if (pos === -1) return undefined;
+  pos += delimiter.length;
+
+  while (pos < body.byteLength) {
+    if (body[pos] === 0x2d && body[pos + 1] === 0x2d) {
+      break;
+    }
+    if (body[pos] === 0x0d && body[pos + 1] === 0x0a) {
+      pos += 2;
+    } else if (body[pos] === 0x0a) {
+      pos += 1;
+    } else {
+      break;
+    }
+
+    const crlfSep = body.indexOf('\r\n\r\n', pos);
+    const lfSep = body.indexOf('\n\n', pos);
+    let sepIndex = -1;
+    let sepLength = 0;
+    if (crlfSep !== -1 && (lfSep === -1 || crlfSep < lfSep)) {
+      sepIndex = crlfSep;
+      sepLength = 4;
+    } else if (lfSep !== -1) {
+      sepIndex = lfSep;
+      sepLength = 2;
+    }
+    if (sepIndex === -1) break;
+
+    const headerText = body.subarray(pos, sepIndex).toString('utf8');
+    const dataStart = sepIndex + sepLength;
+    const nextDelim = body.indexOf(delimiter, dataStart);
+    if (nextDelim === -1) break;
+
+    let dataEnd = nextDelim;
+    if (dataEnd >= dataStart + 2 && body[dataEnd - 2] === 0x0d && body[dataEnd - 1] === 0x0a) {
+      dataEnd -= 2;
+    } else if (dataEnd >= dataStart + 1 && body[dataEnd - 1] === 0x0a) {
+      dataEnd -= 1;
+    }
+
+    const headers = parseMultipartHeaders(headerText);
+    const disposition = headers['content-disposition'] ?? '';
+    const fieldName = extractDispositionParam(disposition, 'name');
+    if (fieldName === 'file') {
+      let filename = extractDispositionParam(disposition, 'filename');
+      if (!filename) {
+        const extFilename = extractDispositionExtendedParam(disposition, 'filename*');
+        if (extFilename) filename = extFilename;
+      }
+      const rawCt = headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+      const declaredMime = rawCt && rawCt !== 'application/octet-stream' ? rawCt : undefined;
+      return {
+        bytes: body.subarray(dataStart, dataEnd),
+        filename: filename || 'upload',
+        declaredMime,
+      };
+    }
+
+    pos = nextDelim + delimiter.length;
+  }
+
+  return undefined;
+}
+
+function parseMultipartHeaders(raw: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    headers[name] = value;
+  }
+  return headers;
+}
+
+function extractDispositionParam(disposition: string, param: string): string | undefined {
+  const regex = new RegExp(`(?:^|;)\\s*${param}=(?:"([^"]*)"|([^;\\s]*))`, 'i');
+  const match = regex.exec(disposition);
+  const value = match?.[1] ?? match?.[2];
+  return value !== undefined ? value.trim() : undefined;
+}
+
+function extractDispositionExtendedParam(disposition: string, param: string): string | undefined {
+  const escaped = param.replace('*', '\\*');
+  const regex = new RegExp(`(?:^|;)\\s*${escaped}=([^;]+)`, 'i');
+  const match = regex.exec(disposition);
+  const raw = match?.[1]?.trim();
+  if (!raw) return undefined;
+  const parts = raw.split("''");
+  const encoded = parts.length >= 2 ? parts.slice(1).join("''") : raw;
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return encoded;
+  }
 }
 
 async function serveAssetContent(
@@ -235,10 +500,6 @@ async function serveAssetContent(
   }
   response.writeHead(200, { 'Content-Type': asset.mime, 'Content-Length': bytes.byteLength });
   response.end(bytes);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function validateRecipeBody(value: unknown): asserts value is Record<string, unknown> {
@@ -283,42 +544,6 @@ async function readOptionalRecovery(request: IncomingMessage, url: URL): Promise
   return { ...(typeof recovery.promptId === 'string' ? { promptId: recovery.promptId } : {}), ...(typeof recovery.clientId === 'string' ? { clientId: recovery.clientId } : {}) };
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const declaredLength = Number(request.headers['content-length']);
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_JSON_BYTES) {
-    request.resume();
-    throw httpError(413, 'BODY_TOO_LARGE', 'Request body exceeds the 1 MiB limit');
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.byteLength;
-    if (size > MAX_JSON_BYTES) {
-      throw httpError(413, 'BODY_TOO_LARGE', 'Request body exceeds the 1 MiB limit');
-    }
-    chunks.push(buffer);
-  }
-  if (size === 0) throw httpError(400, 'INVALID_JSON', 'Request body must contain JSON');
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw httpError(400, 'INVALID_JSON', 'Request body contains malformed JSON');
-  }
-}
-
-function decodePathPart(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    throw httpError(400, 'INVALID_PATH', 'Path contains an invalid identifier');
-  }
-}
-
-function httpError(status: number, code: string, message: string): HttpError {
-  return { status, code, message };
-}
-
 function mapError(error: unknown): HttpError {
   if (isHttpError(error)) return error;
   if (error instanceof OutfitServiceError) {
@@ -353,14 +578,4 @@ function mapError(error: unknown): HttpError {
     }
   }
   return httpError(500, 'INTERNAL_ERROR', 'Internal server error');
-}
-
-function isHttpError(value: unknown): value is HttpError {
-  return typeof value === 'object' && value !== null && 'status' in value && 'code' in value && 'message' in value;
-}
-
-function sendJson(response: ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body);
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(payload) });
-  response.end(payload);
 }
