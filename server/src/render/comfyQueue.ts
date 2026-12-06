@@ -8,6 +8,7 @@ export class ComfySerialQueue {
   private exclusiveRunning = false;
   private readonly waiters: Array<() => void> = [];
   private readonly pendingDispatches: PendingDispatch[] = [];
+  private readonly dispatchingTaskIds = new Set<string>();
   private activeTimer: ReturnType<typeof setTimeout> | undefined;
 
   public constructor(private readonly activeTimeoutMs = 10 * 60_000) {}
@@ -17,6 +18,7 @@ export class ComfySerialQueue {
       this.activeTaskId === null &&
       !this.exclusiveRunning &&
       this.pendingDispatches.length === 0 &&
+      this.dispatchingTaskIds.size === 0 &&
       this.waiters.length === 0
     );
   }
@@ -31,6 +33,14 @@ export class ComfySerialQueue {
 
   public isQueuedForDispatch(taskId: string): boolean {
     return this.pendingDispatches.some((entry) => entry.taskId === taskId);
+  }
+
+  public isDispatching(taskId: string): boolean {
+    return this.dispatchingTaskIds.has(taskId);
+  }
+
+  public markDispatchFinished(taskId: string): void {
+    this.dispatchingTaskIds.delete(taskId);
   }
 
   public tryAcquireTask(taskId: string): boolean {
@@ -57,6 +67,7 @@ export class ComfySerialQueue {
 
   public releaseTask(taskId: string): void {
     this.removePendingTask(taskId);
+    this.dispatchingTaskIds.delete(taskId);
     if (this.activeTaskId === taskId) {
       this.clearActiveTimer();
       this.activeTaskId = null;
@@ -111,6 +122,7 @@ export class ComfySerialQueue {
     const nextTask = this.pendingDispatches.shift();
     if (nextTask) {
       this.setActiveTask(nextTask.taskId);
+      this.dispatchingTaskIds.add(nextTask.taskId);
       void nextTask.dispatch().catch(() => {
         this.releaseTask(nextTask.taskId);
       });

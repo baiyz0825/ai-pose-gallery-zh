@@ -32,7 +32,14 @@ export function httpError(status: number, code: string, message: string): HttpEr
 }
 
 export function isHttpError(value: unknown): value is HttpError {
-  return typeof value === 'object' && value !== null && 'status' in value && 'code' in value && 'message' in value;
+  return (
+    !(value instanceof Error) &&
+    typeof value === 'object' &&
+    value !== null &&
+    'status' in value &&
+    'code' in value &&
+    'message' in value
+  );
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

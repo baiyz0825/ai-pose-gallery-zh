@@ -477,3 +477,219 @@ test('ComfySerialQueue runExclusive serializes with active tasks', async () => {
   assert.deepEqual(events, ['render-1-start', 'smart-import']);
   assert.equal(queue.isIdle(), true);
 });
+
+test('regression: reconcile during background dispatch waits cleanly without 409, cancel interrupts queue_running tasks & handles reconcile race, and budget/upload errors do not leak 500', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'render-enhanced-reg-'));
+  const database = createDatabase(':memory:');
+  const contentStore = new ContentAddressedStore(root);
+  const assets = new AssetsRepository(database);
+  const stored = await contentStore.put(PNG, 'reg.png');
+  const asset = assets.create({
+    kind: 'reference',
+    source: 'test',
+    sha256: stored.sha256,
+    mime: stored.mime,
+    extension: stored.extension,
+    byteSize: stored.byteSize,
+    width: 1,
+    height: 1,
+    storageKey: stored.storageKey,
+    metadataStatus: 'confirmed',
+  });
+
+  let releaseSecondDispatch: (() => void) | undefined;
+  let holdNextUpload = false;
+  let failUploadWithNetworkError = false;
+  let uploadCalls = 0;
+  let interruptCalls = 0;
+  let promptCalls = 0;
+  let runningPromptId: string | null = null;
+  let releaseHistory: (() => void) | undefined;
+  let holdHistory = false;
+
+  const comfyClient = new ComfyClient({
+    baseUrl: 'http://comfy-reg.test',
+    fetch: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/upload/image')) {
+        uploadCalls += 1;
+        if (failUploadWithNetworkError) {
+          throw new Error('ECONNREFUSED');
+        }
+        if (holdNextUpload) {
+          holdNextUpload = false;
+          await new Promise<void>((resolve) => {
+            releaseSecondDispatch = resolve;
+          });
+        }
+        return new Response(JSON.stringify({ name: `up-${uploadCalls}.png`, subfolder: '', type: 'input' }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/prompt')) {
+        promptCalls += 1;
+        const pid = `reg-prompt-${promptCalls}`;
+        runningPromptId = pid;
+        return new Response(JSON.stringify({ prompt_id: pid }), { headers: { 'content-type': 'application/json' } });
+      }
+      if (url.endsWith('/queue') && (init?.method ?? 'GET') === 'GET') {
+        return new Response(
+          JSON.stringify({
+            queue_running: runningPromptId ? [[0, runningPromptId, {}]] : [],
+            queue_pending: [],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/queue') && init?.method === 'POST') {
+        return new Response('{}', { headers: { 'content-type': 'application/json' } });
+      }
+      if (url.endsWith('/interrupt')) {
+        interruptCalls += 1;
+        return new Response('{}', { headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/history/')) {
+        const pid = url.split('/').at(-1)!;
+        if (holdHistory) {
+          holdHistory = false;
+          await new Promise<void>((resolve) => {
+            releaseHistory = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            [pid]: {
+              status: { status_str: 'success', completed: true },
+              outputs: { '1': { images: [{ filename: `${pid}.png`, subfolder: '', type: 'output' }] } },
+            },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/view?')) {
+        const outBytes = Buffer.from(OUT_PNG);
+        outBytes[outBytes.length - 1] ^= 31;
+        return new Response(outBytes, { headers: { 'content-type': 'image/png' } });
+      }
+      return new Response('{}', { headers: { 'content-type': 'application/json' } });
+    },
+  });
+
+  const server = createBusinessServer({ database, contentStore, comfyClient });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. Bug 3a: Upload failure during prepareBusinessWorkflowOnce maps to 503 RENDER_COMFY_UNAVAILABLE (not 500)
+    failUploadWithNetworkError = true;
+    const uploadErrRes = await jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'reg-upload-err' },
+      body: JSON.stringify({ assetId: asset.id, poseAssetId: asset.id, wardrobeAssetId: asset.id, quality: 'fast' }),
+    });
+    assert.equal(uploadErrRes.status, 503);
+    assert.equal(uploadErrRes.body.error.code, 'RENDER_COMFY_UNAVAILABLE');
+    failUploadWithNetworkError = false;
+
+    // 2. Bug 3b: Insufficient credits checked BEFORE uploadImage
+    database.prepare("INSERT INTO app_settings (key, value_json) VALUES ('weeklyBudget', ?)").run(JSON.stringify(3));
+    const uploadsBeforeBudgetCheck = uploadCalls;
+    const overBudget = await jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'reg-over-budget' },
+      body: JSON.stringify({ assetId: asset.id, poseAssetId: asset.id, wardrobeAssetId: asset.id, quality: 'hd' }),
+    });
+    assert.equal(overBudget.status, 402);
+    assert.equal(overBudget.body.error.code, 'INSUFFICIENT_CREDITS');
+    assert.equal(uploadCalls, uploadsBeforeBudgetCheck);
+
+    // 3. Bug 1 & Bug 2a: Task A starts (DB status = 'queued', ComfyUI queue_running has it),
+    // Task B queued behind Task A; cancel Task A interrupts GPU, triggers Task B dispatch;
+    // polling Task B reconcile mid-dispatch returns 200 waiting:true (never 409 RENDER_UNKNOWN_SUBMISSION)
+    const taskA = await jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'reg-a' },
+      body: JSON.stringify({ assetId: asset.id, poseAssetId: asset.id, wardrobeAssetId: asset.id, quality: 'fast' }),
+    });
+    assert.equal(taskA.status, 201);
+    assert.equal(taskA.body.data.task.status, 'queued');
+
+    const taskB = await jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'reg-b' },
+      body: JSON.stringify({ assetId: asset.id, poseAssetId: asset.id, wardrobeAssetId: asset.id, quality: 'fast' }),
+    });
+    assert.equal(taskB.status, 201);
+    assert.equal(taskB.body.data.task.status, 'pending');
+
+    holdNextUpload = true;
+    const cancelA = await jsonReq(baseUrl, `/api/render/tasks/${taskA.body.data.task.id}/cancel`, { method: 'POST' });
+    assert.equal(cancelA.status, 200);
+    assert.equal(cancelA.body.data.task.status, 'cancelled');
+    assert.equal(interruptCalls, 1);
+
+    // Wait one tick so drainNext() has shifted Task B out of pendingDispatches and into dispatchingTaskIds
+    await new Promise((r) => setTimeout(r, 10));
+    const reconcileMidDispatch = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/reconcile`, {
+      method: 'POST',
+    });
+    assert.equal(reconcileMidDispatch.status, 200);
+    assert.equal(reconcileMidDispatch.body.data.waiting, true);
+
+    // Release Task B dispatch and let it submit
+    releaseSecondDispatch?.();
+    await new Promise((r) => setTimeout(r, 20));
+    const taskBAfter = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}`);
+    assert.equal(taskBAfter.body.data.task.status, 'queued');
+
+    // 4. Bug 2b: Concurrent reconcileTask completing Task B as succeeded while cancelTask awaits getQueue
+    holdHistory = false;
+    let holdQueueCheck = true;
+    let releaseQueueCheck: (() => void) | undefined;
+    const origFetch = (comfyClient as any).fetchImpl;
+    (comfyClient as any).fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/queue') && (init?.method ?? 'GET') === 'GET' && holdQueueCheck) {
+        holdQueueCheck = false;
+        await new Promise<void>((resolve) => {
+          releaseQueueCheck = resolve;
+        });
+      }
+      return origFetch(input, init);
+    };
+
+    const cancelRacePromise = jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/cancel`, { method: 'POST' });
+    await new Promise((r) => setTimeout(r, 10));
+    const recB = await jsonReq(baseUrl, `/api/render/tasks/${taskB.body.data.task.id}/reconcile`, { method: 'POST' });
+    assert.equal(recB.status, 200);
+    assert.equal(recB.body.data.task.status, 'succeeded');
+
+    releaseQueueCheck?.();
+    const cancelRaceRes = await cancelRacePromise;
+    assert.equal(cancelRaceRes.status, 409);
+    assert.equal(cancelRaceRes.body.error.code, 'RENDER_TASK_ALREADY_TERMINAL');
+
+    // 5. Bug 2c: Concurrent cancelTask while reconcileTask is awaiting getHistory must not 500
+    const taskC = await jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'reg-c' },
+      body: JSON.stringify({ assetId: asset.id, poseAssetId: asset.id, wardrobeAssetId: asset.id, quality: 'fast' }),
+    });
+    assert.equal(taskC.status, 201);
+    holdHistory = true;
+    const recCPromise = jsonReq(baseUrl, `/api/render/tasks/${taskC.body.data.task.id}/reconcile`, { method: 'POST' });
+    await new Promise((r) => setTimeout(r, 10));
+    const cancelC = await jsonReq(baseUrl, `/api/render/tasks/${taskC.body.data.task.id}/cancel`, { method: 'POST' });
+    assert.equal(cancelC.status, 200);
+    assert.equal(cancelC.body.data.task.status, 'cancelled');
+    releaseHistory?.();
+    const recC = await recCPromise;
+    assert.equal(recC.status, 200);
+    assert.equal(recC.body.data.task.status, 'cancelled');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

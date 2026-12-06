@@ -682,6 +682,12 @@ async function readOptionalRecovery(request: IncomingMessage, url: URL): Promise
 }
 
 function mapError(error: unknown): HttpError {
+  if (error instanceof RenderServiceError) {
+    if (error.code === 'CONFIGURATION_REQUIRED' || error.code === 'INSUFFICIENT_CREDITS') {
+      return httpError(error.status, error.code, error.message);
+    }
+    return httpError(error.status, `RENDER_${error.code}`, error.message);
+  }
   if (isHttpError(error)) return error;
   if (error instanceof OutfitServiceError) {
     switch (error.code) {
@@ -702,12 +708,6 @@ function mapError(error: unknown): HttpError {
       case 'INVALID_MANIFEST':
       case 'STORAGE_IO_ERROR': return httpError(503, 'CATALOG_UNAVAILABLE', error.message);
     }
-  }
-  if (error instanceof RenderServiceError) {
-    if (error.code === 'CONFIGURATION_REQUIRED' || error.code === 'INSUFFICIENT_CREDITS') {
-      return httpError(error.status, error.code, error.message);
-    }
-    return httpError(error.status, `RENDER_${error.code}`, error.message);
   }
   if (error instanceof CategoryRepositoryError) {
     switch (error.code) {

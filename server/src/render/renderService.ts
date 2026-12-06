@@ -667,17 +667,38 @@ export class RenderService {
       rewriteLoadImageNodes(bizSnapshot.recipe.recipe, validationFilenames, bizSnapshot.poseVariant);
     }
 
+    const weekKey = getIsoWeekKey();
+    const remainingBefore = this.getRemainingCredits(weekKey);
+    if (remainingBefore < creditCost) {
+      throw new RenderServiceError(
+        'INSUFFICIENT_CREDITS',
+        `Insufficient weekly credits: need ${creditCost}, remaining ${remainingBefore}`,
+        402,
+      );
+    }
+
     const shouldSubmitSync = this.comfyQueue.isIdle() || this.businessPreparations.has(requestKey);
     let workflow: Record<string, unknown>;
     if (shouldSubmitSync) {
       if (business) {
-        workflow = await this.prepareBusinessWorkflowOnce(
-          requestKey,
-          comfyClient,
-          persisted as BusinessRenderSnapshot,
-          fingerprint,
-          { prompt: input.prompt, seed: input.seed, quality },
-        );
+        try {
+          workflow = await this.prepareBusinessWorkflowOnce(
+            requestKey,
+            comfyClient,
+            persisted as BusinessRenderSnapshot,
+            fingerprint,
+            { prompt: input.prompt, seed: input.seed, quality },
+          );
+        } catch (error) {
+          if (error instanceof RenderServiceError) throw error;
+          if (error instanceof ComfySubmissionRejectedError || (error instanceof ComfyClientError && error.code === 'rejected')) {
+            throw new RenderServiceError('COMFY_REJECTED', error.message, 422);
+          }
+          if (error instanceof ComfyClientError) {
+            throw new RenderServiceError('COMFY_UNAVAILABLE', error.message, 503);
+          }
+          throw error;
+        }
       } else {
         workflow = rewriteWorkflowParameters(cloneJson(recipeGraph), {
           prompt: input.prompt,
@@ -693,7 +714,6 @@ export class RenderService {
       }).workflow;
     }
 
-    const weekKey = getIsoWeekKey();
     let created: ReturnType<RenderTasksRepository['createTaskWithComfyJob']>;
     try {
       created = this.options.database.transaction(() => {
@@ -791,26 +811,31 @@ export class RenderService {
     params: { prompt?: string; seed?: number; quality: RenderQuality },
     business: boolean,
   ): Promise<void> {
-    const currentTask = this.render.findTaskById(taskId);
-    if (!currentTask || currentTask.status !== 'pending') {
-      this.comfyQueue.releaseTask(taskId);
-      return;
-    }
-    const comfyClient = this.resolveComfyClient();
-    if (!comfyClient) {
-      this.render.updateComfyJobStatus(jobId, 'failed');
-      this.render.updateTaskStatus(taskId, 'failed');
-      this.refundTaskCreditsIfCharged(taskId);
-      this.comfyQueue.releaseTask(taskId);
-      return;
-    }
-
     try {
+      const currentTask = this.render.findTaskById(taskId);
+      if (!currentTask || currentTask.status !== 'pending') {
+        this.comfyQueue.releaseTask(taskId);
+        return;
+      }
+      const comfyClient = this.resolveComfyClient();
+      if (!comfyClient) {
+        this.render.updateComfyJobStatus(jobId, 'failed');
+        this.render.updateTaskStatus(taskId, 'failed');
+        this.refundTaskCreditsIfCharged(taskId);
+        this.comfyQueue.releaseTask(taskId);
+        return;
+      }
+
       let workflow: Record<string, unknown>;
       if (business) {
         workflow = (await this.prepareBusinessWorkflow(comfyClient, persisted as BusinessRenderSnapshot, fingerprint, params)).workflow;
       } else {
         workflow = rewriteWorkflowParameters(cloneJson(persisted.recipe.recipe as Record<string, unknown>), params).workflow;
+      }
+      const beforeSubmit = this.render.findTaskById(taskId);
+      if (!beforeSubmit || beforeSubmit.status !== 'pending') {
+        this.comfyQueue.releaseTask(taskId);
+        return;
       }
       this.render.updateComfyJobWorkflow(jobId, workflow);
       const submitted = await comfyClient.submitPrompt(workflow);
@@ -824,6 +849,11 @@ export class RenderService {
       this.render.updateComfyJobStatus(jobId, 'queued');
       this.render.updateTaskStatus(taskId, 'queued');
     } catch (error) {
+      const afterError = this.render.findTaskById(taskId);
+      if (afterError?.status === 'cancelled') {
+        this.comfyQueue.releaseTask(taskId);
+        return;
+      }
       if (error instanceof ComfySubmissionUnknownError || (error instanceof ComfyClientError && error.code === 'unknown_submission')) {
         return;
       }
@@ -831,6 +861,8 @@ export class RenderService {
       this.render.updateTaskStatus(taskId, 'failed');
       this.refundTaskCreditsIfCharged(taskId);
       this.comfyQueue.releaseTask(taskId);
+    } finally {
+      this.comfyQueue.markDispatchFinished(taskId);
     }
   }
 
@@ -868,25 +900,50 @@ export class RenderService {
       throw new RenderServiceError('TASK_ALREADY_TERMINAL', 'Completed or failed tasks cannot be cancelled', 409);
     }
 
+    const wasDispatching = this.comfyQueue.isDispatching(id);
     this.comfyQueue.removePendingTask(id);
     const client = this.resolveComfyClient();
-    if (client && current.job?.externalJobId) {
-      await client.deleteQueueItems([current.job.externalJobId]).catch(() => undefined);
-      if (current.task.status === 'running') {
+    const externalJobId = current.job?.externalJobId;
+    if (client && externalJobId) {
+      await client.deleteQueueItems([externalJobId]).catch(() => undefined);
+      let shouldInterrupt = current.task.status === 'running';
+      if (!shouldInterrupt) {
+        const queue = await client.getQueue({ timeoutMs: 5000 }).catch(() => undefined);
+        if (
+          queue &&
+          Array.isArray(queue.queue_running) &&
+          queue.queue_running.some((item) => queueItemPromptId(item) === externalJobId)
+        ) {
+          shouldInterrupt = true;
+        }
+      }
+      if (shouldInterrupt) {
         await client.interrupt().catch(() => undefined);
       }
     }
 
     this.options.database.transaction(() => {
-      if (current.job && current.job.status !== 'cancelled') {
-        this.render.updateComfyJobStatus(current.job.id, 'cancelled');
+      const freshTask = this.render.findTaskById(id);
+      if (!freshTask) {
+        throw new RenderServiceError('TASK_NOT_FOUND', 'Task was not found', 404);
       }
-      if (current.task.status !== 'cancelled') {
-        this.render.updateTaskStatus(id, 'cancelled');
+      if (freshTask.status === 'cancelled') {
+        return;
       }
+      if (freshTask.status === 'succeeded' || freshTask.status === 'failed') {
+        throw new RenderServiceError('TASK_ALREADY_TERMINAL', 'Completed or failed tasks cannot be cancelled', 409);
+      }
+      const freshJob = this.render.listComfyJobs(id)[0] ?? null;
+      if (freshJob && freshJob.status !== 'cancelled' && freshJob.status !== 'succeeded' && freshJob.status !== 'failed') {
+        this.render.updateComfyJobStatus(freshJob.id, 'cancelled');
+      }
+      this.render.updateTaskStatus(id, 'cancelled');
       this.refundTaskCreditsIfCharged(id);
     })();
-    this.comfyQueue.releaseTask(id);
+
+    if (!wasDispatching) {
+      this.comfyQueue.releaseTask(id);
+    }
     return this.view(id);
   }
 
@@ -929,7 +986,7 @@ export class RenderService {
       this.comfyQueue.releaseTask(id);
       return current;
     }
-    if (!job?.externalJobId && recovery?.promptId === undefined && this.comfyQueue.isQueuedForDispatch(id)) {
+    if (!job?.externalJobId && recovery?.promptId === undefined && (this.comfyQueue.isQueuedForDispatch(id) || this.comfyQueue.isDispatching(id))) {
       return { ...current, waiting: true, retryable: false };
     }
 
@@ -965,6 +1022,10 @@ export class RenderService {
     if (!history) {
       try {
         const queue = await comfyClient.getQueue();
+        if (this.render.findTaskById(id)?.status === 'cancelled') {
+          this.comfyQueue.releaseTask(id);
+          return this.view(id);
+        }
         const running = queue.queue_running.some((item) => queueItemPromptId(item) === job?.externalJobId);
         const pending = queue.queue_pending.some((item) => queueItemPromptId(item) === job?.externalJobId);
         if (!running && !pending) {
@@ -977,6 +1038,10 @@ export class RenderService {
       } catch (error) {
         return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error instanceof Error ? error.message : 'ComfyUI queue is unavailable' };
       }
+    }
+    if (this.render.findTaskById(id)?.status === 'cancelled') {
+      this.comfyQueue.releaseTask(id);
+      return this.view(id);
     }
     const status = history.status?.status_str?.toLowerCase();
     if (history.status?.completed !== true && status !== 'success' && status !== 'error' && status !== 'failed') {
@@ -1029,6 +1094,10 @@ export class RenderService {
       } catch (error) {
         return { ...this.view(id), waiting: true, retryable: true, outcome: 'temporary', errorCode: 'temporary', error: error instanceof Error ? error.message : 'Output download failed' };
       }
+    }
+    if (this.render.findTaskById(id)?.status === 'cancelled') {
+      this.comfyQueue.releaseTask(id);
+      return this.view(id);
     }
     this.render.updateComfyJobStatus(job.id, 'succeeded');
     this.render.updateTaskStatus(id, 'succeeded');
