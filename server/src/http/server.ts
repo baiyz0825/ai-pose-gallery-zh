@@ -216,7 +216,16 @@ async function route(
   const outfitVersionMatch = /^\/api\/outfits\/([^/]+)\/versions$/.exec(path);
   const outfitMatch = /^\/api\/outfits\/([^/]+)$/.exec(path);
   if (method === 'GET' && path === '/api/outfits') {
-    sendJson(response, 200, { data: outfits.list() });
+    const scene = url.searchParams.get('scene') ?? undefined;
+    const rawTryOnStatus = url.searchParams.get('tryOnStatus')?.trim();
+    const tryOnStatus = rawTryOnStatus === 'all' || rawTryOnStatus === 'tried' || rawTryOnStatus === 'untried'
+      ? rawTryOnStatus
+      : undefined;
+    if (rawTryOnStatus && !tryOnStatus) {
+      throw httpError(422, 'OUTFIT_VALIDATION_ERROR', 'tryOnStatus must be all, tried, or untried');
+    }
+    const q = url.searchParams.get('q') ?? undefined;
+    sendJson(response, 200, { data: outfits.list({ scene, tryOnStatus, q }) });
     return;
   }
   if (method === 'POST' && path === '/api/outfits') {
@@ -237,6 +246,17 @@ async function route(
     const outfit = outfits.find(decodePathPart(outfitMatch[1]));
     if (!outfit) throw httpError(404, 'OUTFIT_NOT_FOUND', 'Outfit was not found');
     sendJson(response, 200, { data: outfit });
+    return;
+  }
+  if (method === 'PATCH' && outfitMatch) {
+    const updated = outfits.update(decodePathPart(outfitMatch[1]), await readJsonBody(request));
+    sendJson(response, 200, { data: updated });
+    return;
+  }
+  if (method === 'DELETE' && outfitMatch) {
+    outfits.remove(decodePathPart(outfitMatch[1]));
+    response.writeHead(204);
+    response.end();
     return;
   }
 
@@ -608,6 +628,8 @@ function mapError(error: unknown): HttpError {
       case 'WARDROBE_VERSION_NOT_FOUND': return httpError(422, 'OUTFIT_WARDROBE_VERSION_NOT_FOUND', error.message);
       case 'WARDROBE_ARCHIVED': return httpError(422, 'OUTFIT_WARDROBE_ARCHIVED', error.message);
       case 'OUTFIT_CONFLICT': return httpError(409, 'OUTFIT_CONFLICT', error.message);
+      case 'OUTFIT_SLOT_CONFLICT': return httpError(422, 'OUTFIT_SLOT_CONFLICT', error.message);
+      case 'ASSET_NOT_FOUND': return httpError(422, 'ASSET_NOT_FOUND', error.message);
       case 'VALIDATION_ERROR': return httpError(422, 'OUTFIT_VALIDATION_ERROR', error.message);
     }
   }
