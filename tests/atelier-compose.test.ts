@@ -9,6 +9,7 @@ import {
   computeSmartShuffle,
   deriveOutfitMetadata,
   getVisibleComposeCategories,
+  getWardrobeItemImage,
   normalizeCategoryToZh,
 } from '../src/lib/composeRules'
 import {
@@ -145,4 +146,29 @@ test('derives outfit metadata and computes 1024x1280 canvas export placements so
   assert.equal(coatPlace.xPx, (manLayout.coat.x / 100) * OUTFIT_EXPORT_WIDTH)
   assert.equal(coatPlace.yPx, (manLayout.coat.y / 100) * OUTFIT_EXPORT_HEIGHT)
   assert.equal(coatPlace.widthPx, (manLayout.coat.scale / 100) * OUTFIT_EXPORT_WIDTH)
+})
+
+test('getWardrobeItemImage prefers cutout, then standardized white-bg, then original asset', () => {
+  const base = makeItem('g1', '风衣', '外套')
+  assert.equal(getWardrobeItemImage(base), '/api/assets/g1-asset/content')
+
+  const withWhite = makeItem('g2', '风衣', '外套', {
+    currentVersion: {
+      ...base.currentVersion,
+      standardizedAssetId: 'std-2',
+      standardizedContentUrl: '/api/assets/std-2/content',
+    },
+  })
+  assert.equal(getWardrobeItemImage(withWhite), '/api/assets/std-2/content')
+
+  const withCutout = makeItem('g3', '风衣', '外套', {
+    currentVersion: {
+      ...base.currentVersion,
+      cutoutAssetId: 'cut-3',
+      cutoutContentUrl: '/api/assets/cut-3/content',
+      standardizedAssetId: 'std-3',
+      standardizedContentUrl: '/api/assets/std-3/content',
+    },
+  })
+  assert.equal(getWardrobeItemImage(withCutout), '/api/assets/cut-3/content')
 })

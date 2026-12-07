@@ -711,8 +711,22 @@ test('T4.1 async session & item standardization produce white-bg + normalized cu
     );
 
     const analyzed = await noComfyService.analyze({ assetIds: [asset.id] });
-    const started = service.startSessionStandardize(analyzed.sessionId);
+    const draftId = analyzed.drafts[0]!.id;
+    const started = service.startSessionStandardize(analyzed.sessionId, {
+      draftIds: [draftId],
+      draftOverrides: [
+        {
+          id: draftId,
+          name: '燕麦色羊绒大衣',
+          category: '外套',
+          colorName: '燕麦色',
+          material: '羊绒',
+        },
+      ],
+    });
     assert.equal(started.progress.total, 1);
+    assert.equal(started.drafts[0]!.name, '燕麦色羊绒大衣');
+    assert.equal(started.drafts[0]!.category, '外套');
 
     let finalSession = started;
     for (let i = 0; i < 40; i += 1) {
@@ -728,6 +742,7 @@ test('T4.1 async session & item standardization produce white-bg + normalized cu
     assert.ok(stdDraft.standardizedAssetId);
     assert.ok(stdDraft.cutoutAssetId);
     assert.ok(submittedPrompts[0]?.includes('纯白底'));
+    assert.ok(submittedPrompts[0]?.includes('燕麦色羊绒大衣'));
     assert.equal(maxConcurrentComfyCalls, 1);
 
     const committed = service.commit({

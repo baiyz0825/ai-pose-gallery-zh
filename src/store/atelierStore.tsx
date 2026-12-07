@@ -408,7 +408,31 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       const result = view.results.find((r) => r.assetId)
       const resultUrl = result?.assetId ? `/api/assets/${encodeURIComponent(result.assetId)}/content` : ''
       const snapshot = (view.task.snapshot ?? {}) as Record<string, unknown>
-      const seedVal = snapshot.seed !== undefined ? String(snapshot.seed) : undefined
+      const persisted =
+        snapshot.persisted && typeof snapshot.persisted === 'object'
+          ? (snapshot.persisted as Record<string, unknown>)
+          : undefined
+      const persistedParams =
+        persisted?.parameters && typeof persisted.parameters === 'object'
+          ? (persisted.parameters as Record<string, unknown>)
+          : undefined
+      const jobWorkflow =
+        view.job?.workflow && typeof view.job.workflow === 'object'
+          ? (view.job.workflow as Record<string, unknown>)
+          : undefined
+      const node14 =
+        jobWorkflow?.['14'] && typeof jobWorkflow['14'] === 'object'
+          ? (jobWorkflow['14'] as Record<string, unknown>)
+          : undefined
+      const node14Inputs =
+        node14?.inputs && typeof node14.inputs === 'object'
+          ? (node14.inputs as Record<string, unknown>)
+          : undefined
+      const rawSeed = snapshot.seed ?? persistedParams?.seed ?? node14Inputs?.seed
+      const seedVal =
+        typeof rawSeed === 'number' || (typeof rawSeed === 'string' && rawSeed.trim() !== '')
+          ? String(rawSeed)
+          : undefined
 
       if (status === 'succeeded' || status === 'completed') {
         stopPolling()

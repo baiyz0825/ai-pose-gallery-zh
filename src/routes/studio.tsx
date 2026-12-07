@@ -168,7 +168,32 @@ function StudioPage() {
             </div>
           ) : (
             <div className="studio-flatlay-wrap">
-              <OutfitCollage items={activeItems} mode="mannequin" />
+              {activeItems.length === 0 ? (
+                <div className="empty-catalog" style={{ height: '100%', alignContent: 'center' }}>
+                  <Icon name="hanger" size={30} />
+                  <strong>{t('尚未选择试穿衣物')}</strong>
+                  <p>{t('请先在搭配台挑选单品，或前往衣橱录入衣物后再发起真人试穿')}</p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      className="btn-obsidian sm"
+                      onClick={() => void navigate({ to: '/compose' })}
+                    >
+                      {t('前往搭配台')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost sm"
+                      onClick={() => void navigate({ to: '/wardrobe', search: { rail: '全部' } })}
+                    >
+                      <Icon name="plus" size={14} />
+                      {t('前往衣橱录入')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <OutfitCollage items={activeItems} mode="mannequin" />
+              )}
               {studioRun.status === 'done' && studioRun.resultImageUrl && (
                 <button
                   type="button"

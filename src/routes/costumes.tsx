@@ -108,7 +108,7 @@ function CostumeThumbnail({
         )}
       >
         {picked ? <CheckIcon className="size-3" /> : <PlusIcon className="size-3" />}
-        {picked ? t('已选') : t('加入配方')}
+        {picked ? t('已选参考') : t('设为参考')}
       </button>
       {failed && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background/90 p-2 text-center">

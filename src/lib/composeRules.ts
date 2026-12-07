@@ -59,7 +59,11 @@ export function getWardrobeItemCategory(item: WardrobeItem): string {
 }
 
 export function getWardrobeItemImage(item: WardrobeItem): string {
-  return item.currentVersion.cutoutContentUrl || item.currentVersion.assetContentUrl
+  return (
+    item.currentVersion.cutoutContentUrl ||
+    item.currentVersion.standardizedContentUrl ||
+    item.currentVersion.assetContentUrl
+  )
 }
 
 export function isItemArchived(item: WardrobeItem): boolean {

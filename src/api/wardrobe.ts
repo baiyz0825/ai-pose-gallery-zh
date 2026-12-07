@@ -208,16 +208,32 @@ export async function getWardrobeImportSession(sessionId: string): Promise<Smart
   )).data
 }
 
+export interface ImportDraftOverride {
+  id: string
+  name?: string
+  category?: string
+  colorName?: string
+  material?: string
+}
+
 export async function startImportStandardize(
   sessionId: string,
   draftIds?: string[],
+  draftOverrides?: ImportDraftOverride[],
 ): Promise<SmartImportSessionView> {
+  const payload: {
+    draftIds?: string[]
+    draftOverrides?: ImportDraftOverride[]
+  } = {}
+  if (draftIds?.length) payload.draftIds = draftIds
+  if (draftOverrides?.length) payload.draftOverrides = draftOverrides
+
   return (await requestJson<{ data: SmartImportSessionView }>(
     `/api/wardrobe/import/sessions/${encodeURIComponent(sessionId)}/standardize`,
     {
       method: 'POST',
       headers: JSON_HEADERS,
-      body: JSON.stringify(draftIds?.length ? { draftIds } : {}),
+      body: JSON.stringify(payload),
     },
   )).data
 }

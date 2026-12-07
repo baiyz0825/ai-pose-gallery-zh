@@ -141,6 +141,7 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [detailItem, setDetailItem] = useState<WardrobeItem | null>(null)
+  const detailItemIdRef = useRef<string | null>(null)
   const [detailNameDraft, setDetailNameDraft] = useState('')
   const [detailViewMode, setDetailViewMode] = useState<'cutout' | 'white' | 'original'>('cutout')
   const [standardizingItemId, setStandardizingItemId] = useState<string | null>(null)
@@ -165,6 +166,7 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
   }, [initialRail])
 
   useEffect(() => {
+    detailItemIdRef.current = detailItem?.id ?? null
     if (detailItem) {
       setDetailNameDraft(detailItem.currentVersion.name)
       setDetailViewMode(
@@ -1147,7 +1149,7 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                             stdTimerRef.current = null
                           }
                           setStandardizingItemId(null)
-                          if (latest.item) {
+                          if (latest.item && detailItemIdRef.current === targetId) {
                             setDetailItem(latest.item)
                             setDetailViewMode('white')
                           }

@@ -1062,13 +1062,60 @@ export class SmartImportService {
       draftIdsFilter = new Set(input.draftIds.map((id) => id.trim()));
     }
 
+    type DraftOverride = {
+      id: string;
+      name?: string;
+      category?: string;
+      colorName?: string;
+      material?: string;
+    };
+    const overridesById = new Map<string, DraftOverride>();
+    if (isRecord(input) && input.draftOverrides !== undefined) {
+      if (!Array.isArray(input.draftOverrides)) {
+        fail('draftOverrides must be an array');
+      }
+      for (const entry of input.draftOverrides) {
+        if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim()) {
+          fail('each draftOverride must have a non-empty string id');
+        }
+        const readOptional = (val: unknown, field: string): string | undefined => {
+          if (val === undefined || val === null) return undefined;
+          if (typeof val !== 'string') fail(`draftOverrides.${field} must be a string`);
+          const trimmed = val.trim();
+          if (trimmed.length > 120) fail(`draftOverrides.${field} must be <= 120 characters`);
+          return trimmed || undefined;
+        };
+        const cleanId = entry.id.trim();
+        overridesById.set(cleanId, {
+          id: cleanId,
+          name: readOptional(entry.name, 'name'),
+          category: readOptional(entry.category, 'category'),
+          colorName: readOptional(entry.colorName, 'colorName'),
+          material: readOptional(entry.material, 'material'),
+        });
+      }
+    }
+
+    const acceptedCategories = this.categories.listAcceptedValues();
     const current = this.getSession(sessionId);
     const updatedDrafts = current.drafts.map((draft) => {
-      const targeted = draftIdsFilter ? draftIdsFilter.has(draft.id) : draft.standardizeStatus !== 'done';
-      if (!targeted) return draft;
-      if (draft.standardizeStatus === 'processing') return draft;
+      const ov = overridesById.get(draft.id);
+      const patchedDraft: SmartImportDraft = ov
+        ? {
+            ...draft,
+            ...(ov.name !== undefined ? { name: ov.name } : {}),
+            ...(ov.category !== undefined
+              ? { category: normalizeCategoryName(ov.category, acceptedCategories) }
+              : {}),
+            ...(ov.colorName !== undefined ? { colorName: ov.colorName } : {}),
+            ...(ov.material !== undefined ? { material: ov.material } : {}),
+          }
+        : draft;
+      const targeted = draftIdsFilter ? draftIdsFilter.has(patchedDraft.id) : patchedDraft.standardizeStatus !== 'done';
+      if (!targeted) return patchedDraft;
+      if (patchedDraft.standardizeStatus === 'processing') return patchedDraft;
       return {
-        ...draft,
+        ...patchedDraft,
         standardizeStatus: 'queued' as const,
         standardizeError: null,
       };

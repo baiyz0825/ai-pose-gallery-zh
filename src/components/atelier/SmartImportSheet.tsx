@@ -138,7 +138,17 @@ export function SmartImportSheet({
       return
     }
     try {
-      const session = await startImportStandardize(sessionId, targetDraftIds)
+      const targetSet = targetDraftIds?.length ? new Set(targetDraftIds) : null
+      const draftOverrides = drafts
+        .filter((d) => !targetSet || targetSet.has(d.id))
+        .map((d) => ({
+          id: d.id,
+          ...(d.name.trim() ? { name: d.name.trim() } : {}),
+          ...(d.category ? { category: d.category } : {}),
+          ...(d.colorName ? { colorName: d.colorName } : {}),
+          ...(d.material ? { material: d.material } : {}),
+        }))
+      const session = await startImportStandardize(sessionId, targetDraftIds, draftOverrides)
       setDrafts((prev) => mergeRemoteDrafts(prev, session.drafts))
       setStdProgress(session.progress)
       if (session.progress.running > 0) {

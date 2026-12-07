@@ -990,6 +990,14 @@ const dict: Record<string, string> = {
   "启动 AI 拆件优化失败": "Failed to start AI extraction",
   "AI 白底拆件优化失败，请检查 ComfyUI 连接后重试": "AI white-bg extraction failed; check ComfyUI connection",
   "当前为离线兜底草稿，无法调用 AI 拆件优化": "Offline fallback draft cannot invoke AI standardization",
+  "尚未选择试穿衣物": "No Garments Selected Yet",
+  "请先在搭配台挑选单品，或前往衣橱录入衣物后再发起真人试穿": "Pick garments in Compose or import items in Wardrobe before starting AI try-on",
+  "前往搭配台": "Go to Compose",
+  "已选参考": "Selected",
+  "设为参考": "Use Ref",
+  "搭配台与衣橱套装默认采用零算力的无头人台模拟组合图，并自动记录温区、风格与色板元数据；仅在你主动确认消耗算力后，才会生成与你底图匹配的真人试穿成片，并同步归档至灵感画册与对应套装。": "Compose & Saved Outfits default to zero-credit headless mannequin collages with automatic temperature, style, and color metadata. AI try-on photos matched to your portrait are only generated after you confirm credit usage, and are synced to the Inspiration Gallery and corresponding outfit.",
+  "灵感推荐严格检索你衣橱内实际在柜的单品，结合气温、场合与穿着频次生成搭配依据，并优先唤醒超过 90 天未穿的闲置衣物。": "Inspiration recommendations strictly search active items currently in your wardrobe, scoring combinations by temperature, scene, and wear frequency while prioritizing idle pieces unworn for 90+ days.",
+  "个人底图与衣橱照片仅用于你的私密穿搭管理与试穿生成，支持随时删除或归档；试穿成片用于色彩与版型参考，实际穿着效果可能受尺码与材质弹性影响。": "Your personal portraits and wardrobe photos are used solely for private outfit management and try-on rendering, and can be deleted or archived anytime. Generated try-on photos are for color and silhouette reference; actual fit may vary by sizing and fabric stretch.",
 }
 
 export default dict
