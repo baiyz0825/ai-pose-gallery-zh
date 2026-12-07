@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { createRootRouteWithContext, Outlet } from '@tanstack/react-router'
 import { DesktopSidebar } from '@/components/atelier/DesktopSidebar'
 import { MobileFloatingNav } from '@/components/atelier/MobileFloatingNav'
+import { RenderTaskDrawer } from '@/components/atelier/RenderTaskDrawer'
 import { TryOnConfirmSheet } from '@/components/atelier/TryOnConfirmSheet'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -25,6 +26,7 @@ function RootLayout() {
           </main>
           <MobileFloatingNav />
           <TryOnConfirmSheet />
+          <RenderTaskDrawer />
         </div>
         <Toaster />
       </AtelierProvider>

@@ -68,10 +68,13 @@ export interface ReferencesOverviewResponse {
   }
 }
 
+export type RenderDispatchMode = 'foreground' | 'background'
+
 export interface AppSettings {
   defaultPortraitRef: string
   defaultPoseRef: string
   quality: RenderQualityTier
+  renderDispatchMode?: RenderDispatchMode
   weeklyBudget: number
   vlmEndpoint: string
   vlmModel?: string
@@ -88,6 +91,7 @@ export interface UpdateAppSettingsPayload {
   defaultPortraitRef?: string
   defaultPoseRef?: string
   quality?: RenderQualityTier
+  renderDispatchMode?: RenderDispatchMode
   weeklyBudget?: number
   vlmEndpoint?: string
   vlmModel?: string

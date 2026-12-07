@@ -1,8 +1,10 @@
+import { useEffect, useState } from 'react'
 import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
 import { TRYON_SCENE_PRESETS } from '@/lib/garmentMeta'
 import { QUALITY_META, useAtelier } from '@/store/atelierStore'
+import type { RenderDispatchMode } from '@/types/atelier'
 import type { RenderQualityTier } from '@/types/render'
 
 export function TryOnConfirmSheet() {
@@ -12,6 +14,7 @@ export function TryOnConfirmSheet() {
     tweakTryOnInStudio,
     pendingTryOn,
     activeItems,
+    settings,
     portraitChoices,
     poseChoices,
     activePortraitRef,
@@ -27,6 +30,15 @@ export function TryOnConfirmSheet() {
     submittingTryOn,
     startAiTryOn,
   } = useAtelier()
+
+  const defaultDispatch: RenderDispatchMode = settings.renderDispatchMode ?? 'background'
+  const [dispatchMode, setDispatchMode] = useState<RenderDispatchMode>(defaultDispatch)
+
+  useEffect(() => {
+    if (confirmTryOnOpen) {
+      setDispatchMode(settings.renderDispatchMode ?? 'background')
+    }
+  }, [confirmTryOnOpen, settings.renderDispatchMode])
 
   if (!confirmTryOnOpen) return null
 
@@ -138,6 +150,27 @@ export function TryOnConfirmSheet() {
         </div>
 
         <div className="confirm-quota-line">
+          <span>{t('运行方式')}</span>
+          <div className="flex items-center gap-1.5">
+            {(
+              [
+                { mode: 'background', label: t('后台排队') },
+                { mode: 'foreground', label: t('前台查看') },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.mode}
+                type="button"
+                className={`chip-btn sm ${dispatchMode === opt.mode ? 'is-active' : ''}`}
+                onClick={() => setDispatchMode(opt.mode)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="confirm-quota-line">
           <span>{t('本周剩余算力')}</span>
           <strong>
             {t('{rem} / {total} 点', { rem: remainingCredits, total: weeklyBudget })}
@@ -157,12 +190,14 @@ export function TryOnConfirmSheet() {
             type="button"
             className="btn-obsidian"
             disabled={submittingTryOn}
-            onClick={() => void startAiTryOn({ quality: selectedQuality })}
+            onClick={() => void startAiTryOn({ quality: selectedQuality, dispatchMode })}
           >
             <Icon name="spark" size={15} />
             {submittingTryOn
               ? t('正在提交…')
-              : t('消耗 {n} 点生成', { n: QUALITY_META[selectedQuality].cost })}
+              : dispatchMode === 'background'
+                ? t('后台排队 · {n} 点', { n: QUALITY_META[selectedQuality].cost })
+                : t('消耗 {n} 点生成', { n: QUALITY_META[selectedQuality].cost })}
           </button>
         </div>
       </div>

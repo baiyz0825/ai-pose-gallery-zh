@@ -1,5 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
 import type { GarmentAttributes } from '@/lib/garmentMeta'
+import { normalizeImageForUpload } from '@/lib/imageUpload'
 import type {
   AssetsResponse,
   CommitWardrobeImportPayload,
@@ -95,9 +96,9 @@ export async function uploadAsset(
   if (options?.kind) params.set('kind', options.kind)
   if (options?.source) params.set('source', options.source)
   const qs = params.toString() ? `?${params.toString()}` : ''
+  const normalized = await normalizeImageForUpload(file, { filename: options?.filename })
   const form = new FormData()
-  const fname = options?.filename || (file instanceof File ? file.name : 'image.png')
-  form.append('file', file, fname)
+  form.append('file', normalized.blob, normalized.filename)
   const response = await requestJson<WardrobeAssetResponse>(`/api/assets${qs}`, {
     method: 'POST',
     body: form,

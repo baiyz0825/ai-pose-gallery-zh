@@ -5,14 +5,17 @@ import type { UserProfile } from '../wardrobe/garmentMeta.js';
 export const DEFAULT_PORTRAIT_REF = 'builtin:f71f980dde3';
 export const DEFAULT_POSE_REF = 'builtin:full_single_P015_front';
 export const DEFAULT_RENDER_QUALITY = 'standard' as const;
+export const DEFAULT_RENDER_DISPATCH_MODE = 'background' as const;
 export const DEFAULT_WEEKLY_BUDGET = 30;
 
 export type RenderQualitySetting = 'fast' | 'standard' | 'hd';
+export type RenderDispatchMode = 'foreground' | 'background';
 
 export type AppSettingsView = {
   defaultPortraitRef: string;
   defaultPoseRef: string;
   quality: RenderQualitySetting;
+  renderDispatchMode: RenderDispatchMode;
   weeklyBudget: number;
   vlmEndpoint: string;
   vlmModel: string;
@@ -39,6 +42,7 @@ const ALLOWED_UPDATE_FIELDS = new Set([
   'defaultPortraitRef',
   'defaultPoseRef',
   'quality',
+  'renderDispatchMode',
   'weeklyBudget',
   'vlmEndpoint',
   'vlmApiKey',
@@ -127,6 +131,7 @@ function normalizeUserProfile(raw: unknown): UserProfile {
 }
 
 const VALID_QUALITIES = new Set<RenderQualitySetting>(['fast', 'standard', 'hd']);
+const VALID_DISPATCH_MODES = new Set<RenderDispatchMode>(['foreground', 'background']);
 
 export class SettingsServiceError extends Error {
   public constructor(
@@ -220,6 +225,11 @@ export class SettingsService {
         typeof stored.quality === 'string' && VALID_QUALITIES.has(stored.quality as RenderQualitySetting)
           ? (stored.quality as RenderQualitySetting)
           : DEFAULT_RENDER_QUALITY,
+      renderDispatchMode:
+        typeof stored.renderDispatchMode === 'string' &&
+        VALID_DISPATCH_MODES.has(stored.renderDispatchMode as RenderDispatchMode)
+          ? (stored.renderDispatchMode as RenderDispatchMode)
+          : DEFAULT_RENDER_DISPATCH_MODE,
       weeklyBudget:
         typeof stored.weeklyBudget === 'number' && Number.isFinite(stored.weeklyBudget) && stored.weeklyBudget >= 0
           ? stored.weeklyBudget
@@ -337,6 +347,16 @@ export class SettingsService {
         fail('quality must be fast, standard, or hd');
       }
       writes.push({ key: 'quality', valueJson: JSON.stringify(input.quality) });
+    }
+
+    if ('renderDispatchMode' in input && input.renderDispatchMode !== undefined) {
+      if (
+        typeof input.renderDispatchMode !== 'string' ||
+        !VALID_DISPATCH_MODES.has(input.renderDispatchMode as RenderDispatchMode)
+      ) {
+        fail('renderDispatchMode must be foreground or background');
+      }
+      writes.push({ key: 'renderDispatchMode', valueJson: JSON.stringify(input.renderDispatchMode) });
     }
 
     if ('weeklyBudget' in input && input.weeklyBudget !== undefined) {

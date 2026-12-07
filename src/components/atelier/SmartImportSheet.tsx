@@ -11,10 +11,12 @@ import {
 import { Icon } from '@/components/atelier/Icons'
 import { t } from '@/i18n'
 import { normalizeCategoryToZh } from '@/lib/composeRules'
+import { canUseLiveCamera } from '@/lib/imageUpload'
+import { CameraCaptureModal } from '@/components/atelier/CameraCaptureModal'
 import type { GarmentAttributes, GarmentFit, GarmentLength, GarmentThickness } from '@/lib/garmentMeta'
 import type { SmartImportDraft, StandardizeStatus, WardrobeSeason } from '@/types/wardrobe'
 
-const MAX_UPLOAD_BYTES = 12 * 1024 * 1024
+const MAX_RAW_SELECT_BYTES = 40 * 1024 * 1024
 
 interface DraftRow {
   id: string
@@ -83,7 +85,9 @@ export function SmartImportSheet({
 }) {
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const cameraInputRef = useRef<HTMLInputElement | null>(null)
   const pollTimerRef = useRef<number | null>(null)
+  const [cameraModalOpen, setCameraModalOpen] = useState(false)
   const [stage, setStage] = useState<'pick' | 'analyzing' | 'review'>('pick')
   const [sessionId, setSessionId] = useState<string | undefined>(undefined)
   const [analyzeMode, setAnalyzeMode] = useState<string>('fallback')
@@ -167,12 +171,12 @@ export function SmartImportSheet({
     }
   }
 
-  const handleFilesSelected = async (files: FileList | null) => {
+  const handleFilesSelected = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return
     const selectedFiles = Array.from(files).slice(0, 20)
-    const oversized = selectedFiles.find((f) => f.size > MAX_UPLOAD_BYTES)
+    const oversized = selectedFiles.find((f) => f.size > MAX_RAW_SELECT_BYTES)
     if (oversized) {
-      toast.error(t('图片「{name}」超过 12MB 限制', { name: oversized.name }))
+      toast.error(t('图片「{name}」体积过大（超过 40MB）', { name: oversized.name }))
       return
     }
 
@@ -331,9 +335,22 @@ export function SmartImportSheet({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp"
+          accept="image/*"
           multiple
-          hidden
+          className="sr-only"
+          onChange={(e) => {
+            const files = e.target.files
+            if (files?.[0]) setQuickFile(files[0])
+            void handleFilesSelected(files)
+            e.target.value = ''
+          }}
+        />
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="sr-only"
           onChange={(e) => {
             const files = e.target.files
             if (files?.[0]) setQuickFile(files[0])
@@ -344,20 +361,56 @@ export function SmartImportSheet({
 
         {stage === 'pick' && (
           <div className="import-pick-grid">
-            <button
-              type="button"
-              className="import-drop-btn"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <Icon name="upload" size={24} />
-              <strong>{t('从相册批量上传（单张 ≤ 12MB）')}</strong>
-              <span>{t('支持 PNG / JPEG / WebP，自动透明抠图、分类打标与重复检测')}</span>
-            </button>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                className="import-drop-btn"
+                onClick={() => {
+                  if (canUseLiveCamera()) {
+                    setCameraModalOpen(true)
+                  } else {
+                    cameraInputRef.current?.click()
+                  }
+                }}
+              >
+                <Icon name="camera" size={24} />
+                <strong>{t('拍照录入')}</strong>
+                <span>{t('调用手机相机现场拍摄单品或全身穿搭')}</span>
+              </button>
+              <button
+                type="button"
+                className="import-drop-btn"
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  if (e.dataTransfer.files?.length) {
+                    setQuickFile(e.dataTransfer.files[0]!)
+                    void handleFilesSelected(e.dataTransfer.files)
+                  }
+                }}
+              >
+                <Icon name="upload" size={24} />
+                <strong>{t('相册批量上传（自动压缩）')}</strong>
+                <span>{t('支持手机图库 HEIC / PNG / JPG / WebP 与拖拽选图')}</span>
+              </button>
+            </div>
             {quickFile && (
               <p className="text-center text-xs text-muted-foreground">{quickFile.name}</p>
             )}
           </div>
         )}
+
+        <CameraCaptureModal
+          open={cameraModalOpen}
+          facingMode="environment"
+          title={t('拍摄衣物照片')}
+          onClose={() => setCameraModalOpen(false)}
+          onCapture={(file) => {
+            setQuickFile(file)
+            void handleFilesSelected([file])
+          }}
+        />
 
         {stage === 'analyzing' && (
           <div className="analyzing-box">
@@ -370,8 +423,8 @@ export function SmartImportSheet({
         {stage === 'review' && (
           <>
             {sessionId && (
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-stone-50/70 px-3 py-2 text-xs">
-                <div className="min-w-0 flex-1 text-stone-600">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-stone)]/60 px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1 text-[var(--ink-2)]">
                   {standardizing && stdProgress ? (
                     <span>
                       {t('正在串行拆件并优化白底图 ({done}/{total})…', {

@@ -13,6 +13,9 @@ import type { RenderQualityTier } from '@/types/render'
 
 export const Route = createFileRoute('/studio')({
   staticData: { title: 'AI 试穿室' },
+  validateSearch: (search: Record<string, unknown>): { taskId?: string } => ({
+    taskId: typeof search.taskId === 'string' && search.taskId.trim() ? search.taskId.trim() : undefined,
+  }),
   component: StudioPage,
 })
 
@@ -26,6 +29,7 @@ function todayIsoDate(): string {
 
 function StudioPage() {
   const navigate = useNavigate()
+  const { taskId: searchTaskId } = Route.useSearch()
   const queryClient = useQueryClient()
   const {
     activeItems,
@@ -51,6 +55,10 @@ function StudioPage() {
     startAiTryOn,
     cancelActiveRender,
     resumeLatestRenderTask,
+    loadTaskById,
+    setTaskDrawerOpen,
+    clearUnreadCompleted,
+    activeRenderCount,
   } = useAtelier()
 
   const matchedOutfit = useMemo(
@@ -90,8 +98,12 @@ function StudioPage() {
   }, [defaultPrompt, promptEdited])
 
   useEffect(() => {
-    void resumeLatestRenderTask()
-  }, [resumeLatestRenderTask])
+    if (searchTaskId) {
+      void loadTaskById(searchTaskId)
+    } else if (studioRun.status === 'idle') {
+      void resumeLatestRenderTask()
+    }
+  }, [loadTaskById, resumeLatestRenderTask, searchTaskId, studioRun.status])
 
   const handleSaveToInspiration = async () => {
     if (!studioRun.resultAssetId) {
@@ -166,6 +178,19 @@ function StudioPage() {
           <h1 className="topbar-title">{t('AI 试穿室')}</h1>
         </div>
         <div className="topbar-right">
+          <button
+            type="button"
+            className="chip-btn sm"
+            onClick={() => {
+              clearUnreadCompleted()
+              setTaskDrawerOpen(true)
+            }}
+          >
+            <Icon name="clock" size={13} />
+            {activeRenderCount > 0
+              ? t('任务队列 ({n})', { n: activeRenderCount })
+              : t('任务列表')}
+          </button>
           <span className="quota-chip">{t('余 {n} 点', { n: remainingCredits })}</span>
         </div>
       </header>
@@ -287,6 +312,7 @@ function StudioPage() {
                       quality: selectedQuality,
                       prompt: promptExtra,
                       seed: Number(studioRun.seed) || undefined,
+                      dispatchMode: 'foreground',
                     })
                   }
                 >
@@ -455,6 +481,7 @@ function StudioPage() {
                     quality: selectedQuality,
                     prompt: promptExtra,
                     seed: Number(studioRun.seed) || undefined,
+                    dispatchMode: 'foreground',
                   })
                 }
               >

@@ -101,7 +101,7 @@ export function WorkflowParameters({ onPreview, onUploadingChange }: { onPreview
       return <div key={image.nodeId} className="min-w-0 space-y-2 rounded-xl bg-background p-3" onDrop={(event) => { event.preventDefault(); event.stopPropagation() }}>
         <div className="block text-sm font-medium">{image.label}{image.optional ? t('（可选）') : t('（可替换）')}</div>
         {selected && <button type="button" className="block w-full cursor-zoom-in" onClick={() => onPreview(selected.url)} aria-label={t('预览{label}', { label: image.label })}><img src={selected.url} alt={image.label} className="h-28 w-full rounded-lg object-contain" /></button>}
-        <input id={inputId} ref={(element) => { imageInputs.current[image.nodeId] = element }} hidden type="file" accept="image/*" disabled={uploading !== null} onChange={(event) => void upload(event, image.nodeId, image.role)} aria-label={t('选择{label}', { label: image.label })} />
+        <input id={inputId} ref={(element) => { imageInputs.current[image.nodeId] = element }} className="sr-only" type="file" accept="image/*" disabled={uploading !== null} onChange={(event) => void upload(event, image.nodeId, image.role)} aria-label={t('选择{label}', { label: image.label })} />
         <Button type="button" variant="outline" className="min-h-11" disabled={uploading !== null} onClick={() => imageInputs.current[image.nodeId]?.click()}>{selected ? t('替换图片') : t('选择图片')}</Button>
         {selected && <><p className="break-all text-xs" title={selected.name}>{selected.name}</p><p className="text-xs text-muted-foreground">{t('已选择，生成时上传')}</p></>}
         {uploading === image.nodeId && <p role="status" className="text-xs">{t('正在读取图片…')}</p>}

@@ -11,12 +11,20 @@ import {
   useState,
 } from 'react'
 import { toast } from '@/lib/notifications'
-import { appSettingsQuery, creditsQuery, referencesQuery, updateAppSettings } from '@/api/atelier'
+import {
+  appSettingsQuery,
+  creditsQuery,
+  getAvatarGenerateJob,
+  referencesQuery,
+  startAvatarGenerate,
+  updateAppSettings,
+} from '@/api/atelier'
 import { isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
 import { outfitsQuery } from '@/api/outfits'
 import {
   cancelRenderTask,
   createRenderTask,
+  getRenderTask,
   listRenderTasks,
   reconcileRenderTask,
   renderQueryKeys,
@@ -48,7 +56,14 @@ import {
 } from '@/lib/tryOnHelpers'
 import { useStudio } from '@/store/studioStore'
 import type { Outfit } from '@/api/outfits'
-import type { AppSettings, CreditsOverview, TryOnPoseMode, UserReferenceItem } from '@/types/atelier'
+import type {
+  AppSettings,
+  AvatarGenerateJobView,
+  CreditsOverview,
+  RenderDispatchMode,
+  TryOnPoseMode,
+  UserReferenceItem,
+} from '@/types/atelier'
 import type { RenderQualityTier, RenderTaskView } from '@/types/render'
 import type { WardrobeItem } from '@/types/wardrobe'
 
@@ -81,6 +96,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultPortraitRef: 'builtin:f71f980dde3',
   defaultPoseRef: 'builtin:full_single_P015_front',
   quality: 'standard',
+  renderDispatchMode: 'background',
   weeklyBudget: 30,
   vlmEndpoint: '',
   comfyEndpoint: '',
@@ -147,6 +163,18 @@ interface AtelierContextValue {
   studioRun: TryOnStudioRunState
   setStudioRun: React.Dispatch<React.SetStateAction<TryOnStudioRunState>>
   submittingTryOn: boolean
+  renderTasks: RenderTaskView[]
+  activeRenderCount: number
+  unreadCompletedCount: number
+  clearUnreadCompleted: () => void
+  taskDrawerOpen: boolean
+  setTaskDrawerOpen: (open: boolean) => void
+  openTaskPreview: (task: RenderTaskView) => void
+  loadTaskById: (taskId: string) => Promise<void>
+  cancelRenderTaskById: (taskId: string) => Promise<void>
+  refreshRenderTasks: () => Promise<RenderTaskView[]>
+  avatarJob: AvatarGenerateJobView | null
+  startAvatarGenerationJob: (payload: Parameters<typeof startAvatarGenerate>[0]) => Promise<void>
   startAiTryOn: (options?: {
     quality?: RenderQualityTier
     prompt?: string
@@ -154,6 +182,7 @@ interface AtelierContextValue {
     items?: WardrobeItem[]
     outfitId?: string
     outfitVersionId?: string
+    dispatchMode?: RenderDispatchMode
   }) => Promise<void>
   cancelActiveRender: () => Promise<void>
   resumeLatestRenderTask: () => Promise<void>
@@ -175,6 +204,13 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
   const referencesQueryRes = useQuery({ ...referencesQuery(), retry: false })
   const builtinPortraitsRes = useQuery({ ...portraitsQuery, retry: false })
   const builtinPosesRes = useQuery({ ...posesQuery, retry: false })
+  const renderTasksQueryRes = useQuery({
+    queryKey: renderQueryKeys.tasks,
+    queryFn: () => listRenderTasks(24, 0),
+    retry: false,
+    staleTime: 10_000,
+  })
+  const renderTasks = useMemo(() => renderTasksQueryRes.data ?? [], [renderTasksQueryRes.data])
 
   const wardrobe = useMemo(() => wardrobeQueryRes.data ?? [], [wardrobeQueryRes.data])
   const activeWardrobe = useMemo(() => wardrobe.filter((item) => !isItemArchived(item)), [wardrobe])
@@ -401,10 +437,13 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     return poseChoices.find((c) => c.refKey === targetKey) ?? poseChoices[0] ?? null
   }, [overridePoseRefKey, settings.defaultPoseRef, poseChoices])
 
-  // Global TryOnConfirmSheet & Render Polling
+  // Global TryOnConfirmSheet, Background Render Queue & Completion Notifications
   const [confirmTryOnOpen, setConfirmTryOnOpen] = useState(false)
   const [pendingTryOn, setPendingTryOn] = useState<PendingTryOnContext | null>(null)
   const [submittingTryOn, setSubmittingTryOn] = useState(false)
+  const [taskDrawerOpen, setTaskDrawerOpen] = useState(false)
+  const [unreadCompletedCount, setUnreadCompletedCount] = useState(0)
+  const [avatarJob, setAvatarJob] = useState<AvatarGenerateJobView | null>(null)
   const [studioRun, setStudioRun] = useState<TryOnStudioRunState>({
     status: 'idle',
     progress: 0,
@@ -412,7 +451,15 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     resultImageUrl: '',
     seed: String(Math.floor(100000 + Math.random() * 899999)),
   })
+  const studioRunRef = useRef(studioRun)
+  studioRunRef.current = studioRun
   const pollTimerRef = useRef<number | null>(null)
+  const avatarTimerRef = useRef<number | null>(null)
+  const knownActiveIdsRef = useRef<Set<string>>(new Set())
+  const notifiedIdsRef = useRef<Set<string>>(new Set())
+  const openTaskPreviewRef = useRef<(task: RenderTaskView) => void>(() => {})
+
+  const clearUnreadCompleted = useCallback(() => setUnreadCompletedCount(0), [])
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -421,42 +468,60 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  useEffect(() => () => stopPolling(), [stopPolling])
+  const stopAvatarPolling = useCallback(() => {
+    if (avatarTimerRef.current !== null) {
+      window.clearInterval(avatarTimerRef.current)
+      avatarTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      stopPolling()
+      stopAvatarPolling()
+    }
+  }, [stopPolling, stopAvatarPolling])
+
+  const extractTaskMeta = useCallback((view: RenderTaskView) => {
+    const result = view.results.find((r) => r.assetId)
+    const resultUrl = result?.assetId ? `/api/assets/${encodeURIComponent(result.assetId)}/content` : ''
+    const snapshot = (view.task.snapshot ?? {}) as Record<string, unknown>
+    const persisted =
+      snapshot.persisted && typeof snapshot.persisted === 'object'
+        ? (snapshot.persisted as Record<string, unknown>)
+        : undefined
+    const persistedParams =
+      persisted?.parameters && typeof persisted.parameters === 'object'
+        ? (persisted.parameters as Record<string, unknown>)
+        : undefined
+    const jobWorkflow =
+      view.job?.workflow && typeof view.job.workflow === 'object'
+        ? (view.job.workflow as Record<string, unknown>)
+        : undefined
+    const node14 =
+      jobWorkflow?.['14'] && typeof jobWorkflow['14'] === 'object'
+        ? (jobWorkflow['14'] as Record<string, unknown>)
+        : undefined
+    const node14Inputs =
+      node14?.inputs && typeof node14.inputs === 'object'
+        ? (node14.inputs as Record<string, unknown>)
+        : undefined
+    const rawSeed = snapshot.seed ?? persistedParams?.seed ?? node14Inputs?.seed
+    const seedVal =
+      typeof rawSeed === 'number' || (typeof rawSeed === 'string' && rawSeed.trim() !== '')
+        ? String(rawSeed)
+        : undefined
+    const sourceOutfitIdFromSnap =
+      typeof snapshot.outfitId === 'string' ? snapshot.outfitId : undefined
+    return { result, resultUrl, seedVal, sourceOutfitIdFromSnap }
+  }, [])
 
   const applyTaskViewToState = useCallback(
     (view: RenderTaskView) => {
       const status = view.task.status
-      const result = view.results.find((r) => r.assetId)
-      const resultUrl = result?.assetId ? `/api/assets/${encodeURIComponent(result.assetId)}/content` : ''
-      const snapshot = (view.task.snapshot ?? {}) as Record<string, unknown>
-      const persisted =
-        snapshot.persisted && typeof snapshot.persisted === 'object'
-          ? (snapshot.persisted as Record<string, unknown>)
-          : undefined
-      const persistedParams =
-        persisted?.parameters && typeof persisted.parameters === 'object'
-          ? (persisted.parameters as Record<string, unknown>)
-          : undefined
-      const jobWorkflow =
-        view.job?.workflow && typeof view.job.workflow === 'object'
-          ? (view.job.workflow as Record<string, unknown>)
-          : undefined
-      const node14 =
-        jobWorkflow?.['14'] && typeof jobWorkflow['14'] === 'object'
-          ? (jobWorkflow['14'] as Record<string, unknown>)
-          : undefined
-      const node14Inputs =
-        node14?.inputs && typeof node14.inputs === 'object'
-          ? (node14.inputs as Record<string, unknown>)
-          : undefined
-      const rawSeed = snapshot.seed ?? persistedParams?.seed ?? node14Inputs?.seed
-      const seedVal =
-        typeof rawSeed === 'number' || (typeof rawSeed === 'string' && rawSeed.trim() !== '')
-          ? String(rawSeed)
-          : undefined
+      const { result, resultUrl, seedVal, sourceOutfitIdFromSnap } = extractTaskMeta(view)
 
       if (status === 'succeeded' || status === 'completed') {
-        stopPolling()
         setStudioRun((prev) => ({
           ...prev,
           status: 'done',
@@ -467,14 +532,13 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
           resultAssetId: result?.assetId ?? prev.resultAssetId,
           resultId: result?.id ?? prev.resultId,
           seed: seedVal || prev.seed,
+          sourceOutfitId: sourceOutfitIdFromSnap ?? prev.sourceOutfitId,
           errorMessage: undefined,
         }))
         void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
         void queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] })
         void queryClient.invalidateQueries({ queryKey: renderQueryKeys.tasks })
-        toast.success(t('AI 试穿成片已生成'))
       } else if (status === 'failed') {
-        stopPolling()
         setStudioRun((prev) => ({
           ...prev,
           status: 'failed',
@@ -484,8 +548,8 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
           errorMessage: view.error || 'ComfyUI 试穿任务执行失败',
         }))
         void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
+        void queryClient.invalidateQueries({ queryKey: renderQueryKeys.tasks })
       } else if (status === 'cancelled') {
-        stopPolling()
         setStudioRun((prev) => ({
           ...prev,
           status: 'idle',
@@ -494,6 +558,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
           stepText: '已取消本次任务',
         }))
         void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
+        void queryClient.invalidateQueries({ queryKey: renderQueryKeys.tasks })
       } else {
         setStudioRun((prev) => ({
           ...prev,
@@ -515,42 +580,207 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         }))
       }
     },
-    [queryClient, stopPolling],
+    [extractTaskMeta, queryClient],
   )
 
-  const beginPollingTask = useCallback(
-    (taskId: string) => {
-      stopPolling()
-      const pollOnce = async () => {
+  const openTaskPreview = useCallback(
+    (task: RenderTaskView) => {
+      applyTaskViewToState(task)
+      setUnreadCompletedCount(0)
+      setTaskDrawerOpen(false)
+      void navigate({ to: '/studio', search: { taskId: task.task.id } })
+    },
+    [applyTaskViewToState, navigate],
+  )
+  openTaskPreviewRef.current = openTaskPreview
+
+  const notifyRenderCompletion = useCallback(
+    (view: RenderTaskView) => {
+      if (notifiedIdsRef.current.has(view.task.id)) return
+      notifiedIdsRef.current.add(view.task.id)
+      const onSamePreview =
+        window.location.pathname === '/studio' && studioRunRef.current.taskId === view.task.id
+      if (!onSamePreview) {
+        setUnreadCompletedCount((c) => c + 1)
+      }
+      if (settings.notifyDone === false) return
+      toast.success(t('AI 试穿成片已就绪'), {
+        duration: 8000,
+        action: {
+          label: t('立即查看'),
+          onClick: () => openTaskPreviewRef.current(view),
+        },
+      })
+      if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        document.hidden
+      ) {
         try {
-          const view = await reconcileRenderTask(taskId)
-          if (view) applyTaskViewToState(view)
+          const n = new Notification(t('ATELIER 试穿成片已就绪'), {
+            body: t('点击即可打开预览本次成片效果'),
+          })
+          n.onclick = () => {
+            window.focus()
+            openTaskPreviewRef.current(view)
+            n.close()
+          }
         } catch {
-          // Keep polling quietly on transient errors
+          // Ignore browser Notification failures
         }
       }
-      void pollOnce()
-      pollTimerRef.current = window.setInterval(() => {
-        void pollOnce()
-      }, 1500)
     },
-    [applyTaskViewToState, stopPolling],
+    [settings.notifyDone],
+  )
+
+  const refreshRenderTasks = useCallback(async (): Promise<RenderTaskView[]> => {
+    const list = await listRenderTasks(24, 0)
+    queryClient.setQueryData(renderQueryKeys.tasks, list)
+    for (const item of list) {
+      if (['pending', 'queued', 'running'].includes(item.task.status)) {
+        knownActiveIdsRef.current.add(item.task.id)
+      } else if (
+        (item.task.status === 'succeeded' || item.task.status === 'completed') &&
+        knownActiveIdsRef.current.has(item.task.id)
+      ) {
+        knownActiveIdsRef.current.delete(item.task.id)
+        notifyRenderCompletion(item)
+      }
+    }
+    return list
+  }, [notifyRenderCompletion, queryClient])
+
+  const reconcileTickRunningRef = useRef(false)
+  const ensureBackgroundPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) return
+    const runTick = async () => {
+      if (reconcileTickRunningRef.current) return
+      reconcileTickRunningRef.current = true
+      try {
+        const currentList =
+          (queryClient.getQueryData<RenderTaskView[]>(renderQueryKeys.tasks) ?? [])
+        const activeList = currentList.filter((item) =>
+          ['pending', 'queued', 'running'].includes(item.task.status),
+        )
+        if (activeList.length === 0) {
+          stopPolling()
+          return
+        }
+        for (const item of activeList) {
+          knownActiveIdsRef.current.add(item.task.id)
+          try {
+            const updated = await reconcileRenderTask(item.task.id)
+            if (!updated) continue
+            if (updated.task.id === studioRunRef.current.taskId) {
+              applyTaskViewToState(updated)
+            }
+            if (updated.task.status === 'succeeded' || updated.task.status === 'completed') {
+              knownActiveIdsRef.current.delete(updated.task.id)
+              notifyRenderCompletion(updated)
+            } else if (updated.task.status === 'failed') {
+              knownActiveIdsRef.current.delete(updated.task.id)
+              if (settings.notifyDone !== false) {
+                toast.error(updated.error || t('后台试穿任务失败'))
+              }
+            }
+          } catch {
+            // Keep polling quietly on transient errors
+          }
+        }
+        await refreshRenderTasks()
+      } finally {
+        reconcileTickRunningRef.current = false
+      }
+    }
+    void runTick()
+    pollTimerRef.current = window.setInterval(() => {
+      void runTick()
+    }, 2000)
+  }, [applyTaskViewToState, notifyRenderCompletion, queryClient, refreshRenderTasks, settings.notifyDone, stopPolling])
+
+  // Start background tracking automatically if loaded renderTasks already have active jobs
+  useEffect(() => {
+    const hasActive = renderTasks.some((t) =>
+      ['pending', 'queued', 'running'].includes(t.task.status),
+    )
+    if (hasActive) {
+      for (const item of renderTasks) {
+        if (['pending', 'queued', 'running'].includes(item.task.status)) {
+          knownActiveIdsRef.current.add(item.task.id)
+        }
+      }
+      ensureBackgroundPolling()
+    }
+  }, [renderTasks, ensureBackgroundPolling])
+
+  const loadTaskById = useCallback(
+    async (taskId: string) => {
+      try {
+        const cached = renderTasks.find((t) => t.task.id === taskId)
+        const view = cached && cached.results.length > 0 ? cached : await getRenderTask(taskId)
+        if (view) {
+          applyTaskViewToState(view)
+          if (['pending', 'queued', 'running'].includes(view.task.status)) {
+            knownActiveIdsRef.current.add(view.task.id)
+            ensureBackgroundPolling()
+          }
+        }
+      } catch {
+        // Ignore missing task ID
+      }
+    },
+    [applyTaskViewToState, ensureBackgroundPolling, renderTasks],
   )
 
   const resumeLatestRenderTask = useCallback(async () => {
     try {
-      const tasks = await listRenderTasks(10, 0)
+      const tasks = await refreshRenderTasks()
       const active = tasks.find((item) =>
         ['pending', 'queued', 'running'].includes(item.task.status),
       )
       if (active) {
         applyTaskViewToState(active)
-        beginPollingTask(active.task.id)
+        ensureBackgroundPolling()
       }
     } catch {
       // Ignore if backend has no tasks or offline
     }
-  }, [applyTaskViewToState, beginPollingTask])
+  }, [applyTaskViewToState, ensureBackgroundPolling, refreshRenderTasks])
+
+  const startAvatarGenerationJob = useCallback(
+    async (payload: Parameters<typeof startAvatarGenerate>[0]) => {
+      stopAvatarPolling()
+      const job = await startAvatarGenerate(payload)
+      setAvatarJob(job)
+      avatarTimerRef.current = window.setInterval(async () => {
+        try {
+          const latest = await getAvatarGenerateJob(job.jobId)
+          setAvatarJob(latest)
+          if (latest.status === 'done') {
+            stopAvatarPolling()
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: referencesQuery().queryKey }),
+              queryClient.invalidateQueries({ queryKey: ['atelier', 'settings'] }),
+            ])
+            toast.success(t('专属全身身材底图已生成并设为默认'), {
+              duration: 8000,
+              action: {
+                label: t('查看底图'),
+                onClick: () => void navigate({ to: '/settings' }),
+              },
+            })
+          } else if (latest.status === 'failed') {
+            stopAvatarPolling()
+            toast.error(latest.error || t('生成全身底图失败'))
+          }
+        } catch {
+          stopAvatarPolling()
+          setAvatarJob((prev) => (prev ? { ...prev, status: 'failed' } : null))
+        }
+      }, 2500)
+    },
+    [navigate, queryClient, stopAvatarPolling],
+  )
 
   const handleSetConfirmTryOnOpen = useCallback((open: boolean) => {
     setConfirmTryOnOpen(open)
@@ -602,6 +832,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       items?: WardrobeItem[]
       outfitId?: string
       outfitVersionId?: string
+      dispatchMode?: RenderDispatchMode
     }) => {
       const q = options?.quality ?? selectedQuality
       const cost = QUALITY_META[q].cost
@@ -720,35 +951,53 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
           }
         }
 
+        const dispatchMode: RenderDispatchMode =
+          options?.dispatchMode ?? settings.renderDispatchMode ?? 'background'
         const idempotencyKey = `atelier-${crypto.randomUUID()}`
-        setStudioRun({
-          status: 'running',
-          progress: 14,
-          stepText: '正在解析服装轮廓与材质垂感…',
-          resultImageUrl: '',
-          seed: String(seedNumber),
-          sourceOutfitId: targetOutfitId,
-          sourceOutfitVersionId: targetOutfitVersionId,
-        })
-        void navigate({ to: '/studio' })
+
+        if (dispatchMode === 'foreground') {
+          setStudioRun({
+            status: 'running',
+            progress: 14,
+            stepText: '正在解析服装轮廓与材质垂感…',
+            resultImageUrl: '',
+            seed: String(seedNumber),
+            sourceOutfitId: targetOutfitId,
+            sourceOutfitVersionId: targetOutfitVersionId,
+          })
+          void navigate({ to: '/studio' })
+        }
 
         const view = await createRenderTask(payload, idempotencyKey)
         void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
         if (view) {
-          applyTaskViewToState(view)
+          knownActiveIdsRef.current.add(view.task.id)
+          if (dispatchMode === 'foreground') {
+            applyTaskViewToState(view)
+          } else {
+            toast.info(t('已加入后台渲染队列，完成后将提醒查看'), {
+              action: {
+                label: t('查看队列'),
+                onClick: () => setTaskDrawerOpen(true),
+              },
+            })
+          }
+          await refreshRenderTasks()
           if (['pending', 'queued', 'running'].includes(view.task.status)) {
-            beginPollingTask(view.task.id)
+            ensureBackgroundPolling()
           }
         }
       } catch (error) {
         const msg = error instanceof Error ? error.message : '发起试穿任务失败'
-        setStudioRun((prev) => ({
-          ...prev,
-          status: 'failed',
-          progress: 0,
-          stepText: '试穿发起失败',
-          errorMessage: msg,
-        }))
+        if ((options?.dispatchMode ?? settings.renderDispatchMode ?? 'background') === 'foreground') {
+          setStudioRun((prev) => ({
+            ...prev,
+            status: 'failed',
+            progress: 0,
+            stepText: '试穿发起失败',
+            errorMessage: msg,
+          }))
+        }
         toast.error(msg)
       } finally {
         setSubmittingTryOn(false)
@@ -761,17 +1010,19 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       activeWardrobe,
       applySelection,
       applyTaskViewToState,
-      beginPollingTask,
       boardTransforms,
       composeMode,
+      ensureBackgroundPolling,
       navigate,
       outfitsQueryRes.data,
       pendingTryOn,
       queryClient,
+      refreshRenderTasks,
       remainingCredits,
       selectedPoseMode,
       selectedQuality,
       selectedScenePreset,
+      settings.renderDispatchMode,
       settings.userProfile,
       sourceOutfitId,
       sourceOutfitVersionId,
@@ -779,21 +1030,32 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     ],
   )
 
+  const cancelRenderTaskById = useCallback(
+    async (taskId: string) => {
+      try {
+        const view = await cancelRenderTask(taskId)
+        knownActiveIdsRef.current.delete(taskId)
+        if (view && studioRunRef.current.taskId === taskId) {
+          applyTaskViewToState(view)
+        }
+        await refreshRenderTasks()
+        void queryClient.invalidateQueries({ queryKey: ['atelier', 'credits'] })
+        toast.success(t('已取消任务并退还算力'))
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : t('取消任务失败'))
+      }
+    },
+    [applyTaskViewToState, queryClient, refreshRenderTasks],
+  )
+
   const cancelActiveRender = useCallback(async () => {
     const taskId = studioRun.taskId
-    stopPolling()
     if (!taskId) {
       setStudioRun((prev) => ({ ...prev, status: 'idle', progress: 0 }))
       return
     }
-    try {
-      const view = await cancelRenderTask(taskId)
-      if (view) applyTaskViewToState(view)
-      toast.success(t('已取消任务并退还算力'))
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('取消任务失败'))
-    }
-  }, [applyTaskViewToState, stopPolling, studioRun.taskId])
+    await cancelRenderTaskById(taskId)
+  }, [cancelRenderTaskById, studioRun.taskId])
 
   const updateAtelierSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -806,6 +1068,10 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     },
     [queryClient],
   )
+
+  const activeRenderCount =
+    renderTasks.filter((item) => ['pending', 'queued', 'running'].includes(item.task.status)).length +
+    (avatarJob && (avatarJob.status === 'queued' || avatarJob.status === 'processing') ? 1 : 0)
 
   const value: AtelierContextValue = {
     wardrobe,
@@ -855,6 +1121,18 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     studioRun,
     setStudioRun,
     submittingTryOn,
+    renderTasks,
+    activeRenderCount,
+    unreadCompletedCount,
+    clearUnreadCompleted,
+    taskDrawerOpen,
+    setTaskDrawerOpen,
+    openTaskPreview,
+    loadTaskById,
+    cancelRenderTaskById,
+    refreshRenderTasks,
+    avatarJob,
+    startAvatarGenerationJob,
     startAiTryOn,
     cancelActiveRender,
     resumeLatestRenderTask,

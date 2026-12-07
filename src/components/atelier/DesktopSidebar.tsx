@@ -6,7 +6,17 @@ import { useAtelier } from '@/store/atelierStore'
 export function DesktopSidebar() {
   const location = useLocation()
   const navigate = useNavigate()
-  const { activeWardrobe, outfitCount, remainingCredits, weeklyBudget, studioRun } = useAtelier()
+  const {
+    activeWardrobe,
+    outfitCount,
+    remainingCredits,
+    weeklyBudget,
+    studioRun,
+    activeRenderCount,
+    unreadCompletedCount,
+    clearUnreadCompleted,
+    setTaskDrawerOpen,
+  } = useAtelier()
 
   const pathname = location.pathname
   const search = location.search as { rail?: string }
@@ -94,7 +104,31 @@ export function DesktopSidebar() {
         </button>
       </div>
 
-      <div className="sidebar-quota">
+      <div className="sidebar-footer-stack">
+        <button
+          type="button"
+          className="sidebar-queue-btn"
+          onClick={() => {
+            clearUnreadCompleted()
+            setTaskDrawerOpen(true)
+          }}
+        >
+          <span className="flex items-center gap-2">
+            {activeRenderCount > 0 ? (
+              <span className="queue-pulse-dot" />
+            ) : (
+              <Icon name="clock" size={15} />
+            )}
+            <span>{t('渲染任务队列')}</span>
+          </span>
+          {activeRenderCount > 0 ? (
+            <em className="side-badge is-live">{activeRenderCount}</em>
+          ) : unreadCompletedCount > 0 ? (
+            <em className="side-badge is-ready">{unreadCompletedCount}</em>
+          ) : null}
+        </button>
+
+        <div className="sidebar-quota">
         <div className="sidebar-quota-top">
           <span>{t('本周试穿算力')}</span>
           <strong>
@@ -110,6 +144,7 @@ export function DesktopSidebar() {
           />
         </div>
         <small>{t('本地人台组合与画板零算力')}</small>
+        </div>
       </div>
     </aside>
   )

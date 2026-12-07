@@ -278,6 +278,7 @@ test('T1.6 References, Settings (API key masking & connection test), and Credits
     assert.equal(initialSettings.status, 200);
     assert.equal(initialSettings.body.data.defaultPortraitRef, DEFAULT_PORTRAIT_REF);
     assert.equal(initialSettings.body.data.defaultPoseRef, DEFAULT_POSE_REF);
+    assert.equal(initialSettings.body.data.renderDispatchMode, 'background');
     assert.equal(initialSettings.body.data.hasVlmKey, false);
 
     // 2. Save settings with VLM key & advancedProviders -> verify masking & preservation
@@ -286,6 +287,7 @@ test('T1.6 References, Settings (API key masking & connection test), and Credits
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         weeklyBudget: 45,
+        renderDispatchMode: 'foreground',
         vlmEndpoint: `${remoteBase}/v1`,
         vlmApiKey: 'sk-secret-atelier-9876',
         comfyEndpoint: remoteBase,
@@ -293,6 +295,7 @@ test('T1.6 References, Settings (API key masking & connection test), and Credits
       }),
     });
     assert.equal(updatedSettings.status, 200);
+    assert.equal(updatedSettings.body.data.renderDispatchMode, 'foreground');
     assert.equal(updatedSettings.body.data.hasVlmKey, true);
     assert.equal(updatedSettings.body.data.vlmApiKeyMasked, 'sk-s****9876');
     assert.equal(updatedSettings.body.data.vlmApiKey, undefined);

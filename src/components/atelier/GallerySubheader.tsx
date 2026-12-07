@@ -137,8 +137,8 @@ export function GallerySubheader({
           <input
             ref={fileRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp"
-            hidden
+            accept="image/*"
+            className="sr-only"
             onChange={(e) => {
               void handleUploadFile(e.target.files?.[0])
               e.target.value = ''

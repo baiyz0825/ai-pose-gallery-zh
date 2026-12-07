@@ -10,15 +10,11 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import {
-  getAvatarGenerateJob,
-  referencesQuery,
-  startAvatarGenerate,
-  testEngineConnection,
-} from '@/api/atelier'
+import { testEngineConnection } from '@/api/atelier'
 import { uploadAsset } from '@/api/wardrobe'
 import { renderQueueQuery } from '@/api/render'
 import { BodySilhouettePreview } from '@/components/atelier/BodySilhouettePreview'
+import { CameraCaptureModal } from '@/components/atelier/CameraCaptureModal'
 import { Icon } from '@/components/atelier/Icons'
 import { Field, Section } from '@/components/common/FormSection'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
@@ -41,7 +37,9 @@ import { useStudio } from '@/store/studioStore'
 import { COMFY_CONNECTION_LABELS } from '@/store/useComfyConnection'
 import type { ImagePassMode, ImageProviderId } from '@/types/gallery'
 import type { RenderQualityTier } from '@/types/render'
+import type { RenderDispatchMode } from '@/types/atelier'
 import type { UserProfile } from '@/lib/garmentMeta'
+import { canUseLiveCamera } from '@/lib/imageUpload'
 
 export const Route = createFileRoute('/settings')({
   staticData: { title: '偏好设置' },
@@ -60,6 +58,8 @@ function SettingsPage() {
     portraitChoices,
     poseChoices,
     studioRun,
+    avatarJob,
+    startAvatarGenerationJob,
     updateAtelierSettings,
   } = useAtelier()
 
@@ -83,21 +83,21 @@ function SettingsPage() {
   const [avatarFaceRef, setAvatarFaceRef] = useState(settings.defaultPortraitRef)
   const [uploadedFaceAssetId, setUploadedFaceAssetId] = useState<string | null>(null)
   const [uploadedFacePreviewUrl, setUploadedFacePreviewUrl] = useState<string | null>(null)
-  const [generatingAvatar, setGeneratingAvatar] = useState(false)
-  const [generatedAvatar, setGeneratedAvatar] = useState<{
-    assetId: string
-    imageUrl: string
-    refKey?: string
-  } | null>(
-    settings.userProfile?.avatarAssetId
-      ? {
-          assetId: settings.userProfile.avatarAssetId,
-          imageUrl: `/api/assets/${encodeURIComponent(settings.userProfile.avatarAssetId)}/content`,
-        }
-      : null,
-  )
-  const avatarTimerRef = useRef<number | null>(null)
+  const [submittingAvatar, setSubmittingAvatar] = useState(false)
+  const [avatarCameraOpen, setAvatarCameraOpen] = useState(false)
   const avatarFaceInputRef = useRef<HTMLInputElement | null>(null)
+  const avatarCameraInputRef = useRef<HTMLInputElement | null>(null)
+  const generatingAvatar =
+    submittingAvatar || avatarJob?.status === 'queued' || avatarJob?.status === 'processing'
+  const generatedAvatar =
+    avatarJob?.status === 'done' && avatarJob.assetId && avatarJob.imageUrl
+      ? { assetId: avatarJob.assetId, imageUrl: avatarJob.imageUrl }
+      : settings.userProfile?.avatarAssetId
+        ? {
+            assetId: settings.userProfile.avatarAssetId,
+            imageUrl: `/api/assets/${encodeURIComponent(settings.userProfile.avatarAssetId)}/content`,
+          }
+        : null
   const [budgetDraft, setBudgetDraft] = useState(settings.weeklyBudget)
   const [testingTarget, setTestingTarget] = useState<'vlm' | 'comfyui' | null>(null)
   const [showAdvancedCompat, setShowAdvancedCompat] = useState(false)
@@ -135,15 +135,6 @@ function SettingsPage() {
     settings.weeklyBudget,
     settings.defaultPortraitRef,
   ])
-
-  useEffect(() => {
-    return () => {
-      if (avatarTimerRef.current !== null) {
-        window.clearInterval(avatarTimerRef.current)
-        avatarTimerRef.current = null
-      }
-    }
-  }, [])
 
   const queueStatus = queueRes.data ?? {
     online: false,
@@ -246,7 +237,7 @@ function SettingsPage() {
 
   const handleGenerateAvatar = async () => {
     if (generatingAvatar) return
-    setGeneratingAvatar(true)
+    setSubmittingAvatar(true)
     try {
       const parsedAvoid = avoidTagsText
         .split(/[,，、\s]+/)
@@ -257,52 +248,16 @@ function SettingsPage() {
         avoidTags: parsedAvoid,
       }
       await updateAtelierSettings({ userProfile: nextProfile })
-      const job = await startAvatarGenerate({
+      await startAvatarGenerationJob({
         ...(uploadedFaceAssetId ? { faceAssetId: uploadedFaceAssetId } : { facePortraitRef: avatarFaceRef }),
         userProfile: nextProfile,
         setAsDefault: true,
       })
-      if (avatarTimerRef.current !== null) window.clearInterval(avatarTimerRef.current)
-      avatarTimerRef.current = window.setInterval(async () => {
-        try {
-          const latest = await getAvatarGenerateJob(job.jobId)
-          if (latest.status === 'done') {
-            if (avatarTimerRef.current !== null) {
-              window.clearInterval(avatarTimerRef.current)
-              avatarTimerRef.current = null
-            }
-            setGeneratingAvatar(false)
-            if (latest.assetId && latest.imageUrl) {
-              setGeneratedAvatar({
-                assetId: latest.assetId,
-                imageUrl: latest.imageUrl,
-                refKey: latest.reference ? `user:${latest.reference.id}` : undefined,
-              })
-            }
-            await Promise.all([
-              queryClient.invalidateQueries({ queryKey: referencesQuery().queryKey }),
-              queryClient.invalidateQueries({ queryKey: ['atelier', 'settings'] }),
-            ])
-            toast.success(t('已生成专属全身身材底图，并设为默认试穿底图'))
-          } else if (latest.status === 'failed') {
-            if (avatarTimerRef.current !== null) {
-              window.clearInterval(avatarTimerRef.current)
-              avatarTimerRef.current = null
-            }
-            setGeneratingAvatar(false)
-            toast.error(latest.error || t('生成全身底图失败'))
-          }
-        } catch {
-          if (avatarTimerRef.current !== null) {
-            window.clearInterval(avatarTimerRef.current)
-            avatarTimerRef.current = null
-          }
-          setGeneratingAvatar(false)
-        }
-      }, 2500)
+      toast.info(t('专属全身底图已提交后台生成，完成后将自动更新并提醒'))
     } catch (err) {
-      setGeneratingAvatar(false)
       toast.error(err instanceof Error ? err.message : t('启动全身底图生成失败'))
+    } finally {
+      setSubmittingAvatar(false)
     }
   }
 
@@ -869,12 +824,23 @@ function SettingsPage() {
                       {t('选一张自拍正脸或预置人脸，按上方捏人参数生成穿着素色基础款的 2:3 全身底图并设为默认')}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       ref={avatarFaceInputRef}
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      hidden
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(e) => {
+                        void handleUploadAvatarFace(e.target.files?.[0])
+                        e.target.value = ''
+                      }}
+                    />
+                    <input
+                      ref={avatarCameraInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="user"
+                      className="sr-only"
                       onChange={(e) => {
                         void handleUploadAvatarFace(e.target.files?.[0])
                         e.target.value = ''
@@ -883,9 +849,23 @@ function SettingsPage() {
                     <button
                       type="button"
                       className="chip-btn sm"
+                      onClick={() => {
+                        if (canUseLiveCamera()) {
+                          setAvatarCameraOpen(true)
+                        } else {
+                          avatarCameraInputRef.current?.click()
+                        }
+                      }}
+                    >
+                      <Icon name="camera" size={13} />
+                      {t('拍照自拍')}
+                    </button>
+                    <button
+                      type="button"
+                      className="chip-btn sm"
                       onClick={() => avatarFaceInputRef.current?.click()}
                     >
-                      {uploadedFaceAssetId ? t('更换自拍人脸') : t('上传正脸自拍')}
+                      {uploadedFaceAssetId ? t('更换自拍人脸') : t('相册选脸')}
                     </button>
                     <button
                       type="button"
@@ -898,6 +878,13 @@ function SettingsPage() {
                     </button>
                   </div>
                 </div>
+                <CameraCaptureModal
+                  open={avatarCameraOpen}
+                  facingMode="user"
+                  title={t('拍摄正面人脸自拍')}
+                  onClose={() => setAvatarCameraOpen(false)}
+                  onCapture={(file) => void handleUploadAvatarFace(file)}
+                />
 
                 <div className="flex flex-wrap items-center gap-3">
                   {!uploadedFaceAssetId && (
@@ -990,6 +977,30 @@ function SettingsPage() {
               >
                 <span />
               </button>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>{t('默认试穿渲染方式')}</strong>
+                <small>{t('后台排队不打断挑衣与搭配，完成后提醒；发起弹窗仍可单次切换')}</small>
+              </div>
+              <div className="flex flex-wrap justify-end gap-1.5">
+                {(
+                  [
+                    { value: 'background', label: t('后台排队（推荐）') },
+                    { value: 'foreground', label: t('前台实时查看') },
+                  ] as ReadonlyArray<{ value: RenderDispatchMode; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`chip-btn sm ${(settings.renderDispatchMode ?? 'background') === opt.value ? 'is-active' : ''}`}
+                    onClick={() => void updateAtelierSettings({ renderDispatchMode: opt.value })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="setting-row">
