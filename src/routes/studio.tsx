@@ -1,11 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { createInspiration, upsertCalendarEntry } from '@/api/atelier'
 import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
+import { buildTryOnPromptClient } from '@/lib/garmentMeta'
 import { QUALITY_META, useAtelier } from '@/store/atelierStore'
 import type { RenderQualityTier } from '@/types/render'
 
@@ -27,6 +28,7 @@ function StudioPage() {
   const queryClient = useQueryClient()
   const {
     activeItems,
+    settings,
     portraitChoices,
     poseChoices,
     activePortraitRef,
@@ -44,13 +46,25 @@ function StudioPage() {
     resumeLatestRenderTask,
   } = useAtelier()
 
-  const [showAdvanced, setShowAdvanced] = useState(false)
-  const [promptExtra, setPromptExtra] = useState(
-    '保持图1人物面部特征与身份，将图2中的整套服装自然真实地穿在图1人物身上，严格保持图3的身体动作与构图，自然棚拍柔光，还原织物垂感与细节。',
+  const defaultPrompt = useMemo(
+    () =>
+      buildTryOnPromptClient(activeItems, {
+        userProfile: settings.userProfile,
+      }),
+    [activeItems, settings.userProfile],
   )
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const [promptEdited, setPromptEdited] = useState(false)
+  const [promptExtra, setPromptExtra] = useState(defaultPrompt)
   const [compareOriginal, setCompareOriginal] = useState(false)
   const [savingInsp, setSavingInsp] = useState(false)
   const [loggingCalendar, setLoggingCalendar] = useState(false)
+
+  useEffect(() => {
+    if (!promptEdited) {
+      setPromptExtra(defaultPrompt)
+    }
+  }, [defaultPrompt, promptEdited])
 
   useEffect(() => {
     void resumeLatestRenderTask()
@@ -337,11 +351,30 @@ function StudioPage() {
               </button>
               {showAdvanced && (
                 <div className="advanced-box">
+                  <div className="mb-1 flex items-center justify-between text-xs text-[var(--ink-secondary)]">
+                    <span>{promptEdited ? t('已自定义试穿提示词') : t('已根据单品材质与身材档案自动生成')}</span>
+                    {promptEdited && (
+                      <button
+                        type="button"
+                        className="underline"
+                        style={{ color: 'var(--accent)' }}
+                        onClick={() => {
+                          setPromptEdited(false)
+                          setPromptExtra(defaultPrompt)
+                        }}
+                      >
+                        {t('重置默认提示词')}
+                      </button>
+                    )}
+                  </div>
                   <textarea
                     className="field-textarea"
                     rows={3}
                     value={promptExtra}
-                    onChange={(e) => setPromptExtra(e.target.value)}
+                    onChange={(e) => {
+                      setPromptEdited(true)
+                      setPromptExtra(e.target.value)
+                    }}
                   />
                   <input
                     className="field-input"

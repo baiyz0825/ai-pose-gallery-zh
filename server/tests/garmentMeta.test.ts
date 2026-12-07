@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  aggregateOutfitMeta,
+  buildGarmentZhPrompt,
+  buildOutfitSynthesizePrompt,
+  buildTryOnPrompt,
+  computeColorHarmony,
+  extractGarmentAttributes,
+} from '../src/wardrobe/garmentMeta.js';
+import { WeatherService } from '../src/weather/weatherService.js';
+
+test('garmentMeta extracts 6D attributes, avoids duplicate words in zhPrompt, and computes harmony & layering', () => {
+  const trenchAttrs = extractGarmentAttributes({
+    name: '卡其色防风长风衣',
+    category: '外套',
+    season: '春秋',
+    material: '防水斜纹棉',
+    enCaption: 'long oversized khaki waterproof trench coat',
+  });
+  assert.equal(trenchAttrs.sleeveOrLength, '长款');
+  assert.equal(trenchAttrs.fit, '宽松');
+  assert.ok(trenchAttrs.weatherFlags?.includes('防风'));
+  assert.ok(trenchAttrs.weatherFlags?.includes('防水'));
+
+  // Deduplication in buildGarmentZhPrompt
+  const dedup = buildGarmentZhPrompt({
+    name: '米白色真丝吊带裙',
+    category: '连衣裙',
+    colorName: '米白色',
+    material: '真丝',
+    fit: '修身',
+    sleeveOrLength: '无袖',
+  });
+  assert.equal(dedup.includes('米白色米白色'), false);
+  assert.equal(dedup.includes('真丝真丝'), false);
+  assert.ok(dedup.includes('修身'));
+
+  // Color harmony
+  assert.equal(computeColorHarmony(['#F5F3EE', '#2C2A27']).label, '极简中性色');
+  const analogous = computeColorHarmony(['#D8B4A0', '#C48F73']);
+  assert.ok(analogous.score >= 88);
+
+  // Outfit aggregation shifts layering temp lower when outerwear + inner/top exist
+  const agg = aggregateOutfitMeta([
+    {
+      name: '白色棉质T恤',
+      category: '内搭',
+      colorHex: '#FAF9F6',
+      material: '纯棉',
+      attributes: { tempMin: 16, tempMax: 28, formality: 2, fit: '修身' },
+    },
+    {
+      name: '卡其防水风衣',
+      category: '外套',
+      colorHex: '#C5B097',
+      material: '斜纹棉',
+      attributes: { tempMin: 12, tempMax: 22, weatherFlags: ['防风', '防水'], formality: 4, fit: '宽松', sleeveOrLength: '长款' },
+    },
+    {
+      name: '深蓝直筒牛仔裤',
+      category: '下装',
+      colorHex: '#2F4668',
+      material: '丹宁',
+      attributes: { tempMin: 10, tempMax: 25, formality: 2, fit: '合身', sleeveOrLength: '长款' },
+    },
+  ]);
+
+  assert.ok(agg.tempMin < 10);
+  assert.ok(agg.weatherFlags.includes('防风'));
+  assert.ok(agg.weatherFlags.includes('防水'));
+  assert.ok(agg.outfitPrompt.includes('内搭'));
+  assert.ok(agg.outfitPrompt.includes('外搭'));
+  assert.ok(agg.outfitPrompt.includes('下搭'));
+
+  const synthPrompt = buildOutfitSynthesizePrompt(
+    [
+      { name: '米白针织开衫', category: '上衣', colorHex: '#F3EFE6' },
+      { name: '浅灰阔腿裤', category: '下装', colorHex: '#B6B9BE' },
+    ],
+    { scene: '日常通勤' },
+  );
+  assert.ok(synthPrompt.includes('隐形人台'));
+  assert.ok(synthPrompt.includes('日常通勤'));
+  assert.ok(synthPrompt.includes('绝对不要出现真实人物头脸'));
+
+  const tryOn = buildTryOnPrompt(
+    [{ name: '丝绒短袖', category: '上衣', colorHex: '#1F2024' }],
+    {
+      scene: '约会出游',
+      userProfile: { gender: '女', heightCm: 168, bodyType: '梨形', portraitNote: '自然肩线' },
+    },
+  );
+  assert.ok(tryOn.includes('168cm'));
+  assert.ok(tryOn.includes('梨形身材'));
+  assert.ok(tryOn.includes('约会出游'));
+});
+
+test('WeatherService maps Open-Meteo response, caches hits, and falls back gracefully offline', async () => {
+  let fetchCount = 0;
+  const mockFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    fetchCount += 1;
+    const url = String(input);
+    if (url.includes('geocoding-api')) {
+      return new Response(
+        JSON.stringify({ results: [{ name: '上海', latitude: 31.23, longitude: 121.47 }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        current: { temperature_2m: 17.6, precipitation_probability: 75, weather_code: 61, wind_speed_10m: 18 },
+        daily: { temperature_2m_min: [13.2], temperature_2m_max: [20.4], precipitation_probability_max: [80] },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const svc = new WeatherService(mockFetch);
+  const first = await svc.getCityWeather('上海');
+  assert.equal(first.source, 'live');
+  assert.equal(first.city, '上海');
+  assert.equal(first.tempC, 18);
+  assert.equal(first.condition, '雨');
+  assert.equal(first.rainProb, 80);
+
+  // Cached hit should not call fetch again
+  const second = await svc.getCityWeather('上海');
+  assert.equal(second.city, '上海');
+  assert.equal(fetchCount, 2);
+
+  // Offline / failing fetch falls back cleanly without throwing
+  const offlineSvc = new WeatherService(async () => {
+    throw new Error('network unreachable');
+  });
+  const fallback = await offlineSvc.getCityWeather('Hangzhou');
+  assert.equal(fallback.source, 'fallback');
+  assert.equal(fallback.city, 'Hangzhou');
+  assert.ok(typeof fallback.tempC === 'number');
+});

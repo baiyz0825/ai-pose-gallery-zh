@@ -1,5 +1,6 @@
 import type { RenderQualityTier } from './render'
 import type { WardrobeSeason } from './wardrobe'
+import type { UserProfile } from '@/lib/garmentMeta'
 
 export type OutfitScene = '日常通勤' | '约会出游' | '周末休闲' | '正式场合'
 
@@ -73,9 +74,12 @@ export interface AppSettings {
   quality: RenderQualityTier
   weeklyBudget: number
   vlmEndpoint: string
+  vlmModel?: string
   hasVlmKey?: boolean
   vlmApiKeyMasked?: string
   comfyEndpoint: string
+  weatherCity?: string
+  userProfile?: UserProfile
   notifyDone: boolean
   notifyIdle: boolean
 }
@@ -86,8 +90,11 @@ export interface UpdateAppSettingsPayload {
   quality?: RenderQualityTier
   weeklyBudget?: number
   vlmEndpoint?: string
+  vlmModel?: string
   vlmApiKey?: string
   comfyEndpoint?: string
+  weatherCity?: string
+  userProfile?: UserProfile
   notifyDone?: boolean
   notifyIdle?: boolean
 }
@@ -113,6 +120,20 @@ export interface TestConnectionResponse {
   ok: boolean
   latencyMs: number
   info: string
+  models?: string[]
+}
+
+export interface WeatherSnapshot {
+  city: string
+  tempC: number
+  tempMin: number
+  tempMax: number
+  condition: '晴' | '多云' | '阴' | '雨' | '风' | '雪'
+  rainProb: number
+  windKmh: number
+  summary: string
+  source: 'live' | 'fallback'
+  updatedAt: string
 }
 
 export interface RagRecommendation {
@@ -126,4 +147,54 @@ export interface RagRecommendation {
   itemIds: string[]
   reasoning: string
   revivesIdleId?: string | null
+  colorHarmonyScore?: number
+  colorHarmonyLabel?: string
+  paletteHex?: string[]
+  silhouetteNote?: string | null
+  weatherWarning?: string | null
+  recentRepeatCount?: number
+  outfitPrompt?: string
+}
+
+export interface RecommendationQueryPayload {
+  query?: string
+  scene?: string
+  weatherTemp?: number
+  weatherCondition?: string
+  preferIdle?: boolean
+  formalityDelta?: number
+  lockedItemIds?: string[]
+  excludeItemIds?: string[]
+  limit?: number
+}
+
+export interface RecommendationChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface RecommendationChatContext {
+  weatherTemp?: number
+  weatherCondition?: string
+  city?: string
+  scene?: string
+  preferIdle?: boolean
+  formalityDelta?: number
+  lockedItemIds?: string[]
+  excludeItemIds?: string[]
+}
+
+export interface RecommendationChatResponse {
+  reply: string
+  mode: 'llm' | 'local'
+  modelUsed?: string
+  recommendations: RagRecommendation[]
+  followUps: string[]
+  appliedConstraints: {
+    weatherTemp?: number
+    weatherCondition?: string
+    scene?: string
+    preferIdle?: boolean
+    formalityDelta?: number
+  }
 }

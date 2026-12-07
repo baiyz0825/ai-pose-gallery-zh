@@ -1,4 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
+import type { GarmentAttributes } from '@/lib/garmentMeta'
 import type {
   AssetsResponse,
   CommitWardrobeImportPayload,
@@ -214,6 +215,8 @@ export interface ImportDraftOverride {
   category?: string
   colorName?: string
   material?: string
+  size?: string
+  attributes?: GarmentAttributes
 }
 
 export async function startImportStandardize(

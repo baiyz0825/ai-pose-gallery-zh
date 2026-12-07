@@ -1,4 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
+import type { OutfitAggregatedMeta } from '@/lib/garmentMeta'
 import type { OutfitScene, OutfitTryOnMeta } from '@/types/atelier'
 import type { WardrobeSeason } from '@/types/wardrobe'
 
@@ -36,6 +37,11 @@ export interface Outfit {
   lastWornDate?: string | null
   canonicalAssetId?: string | null
   canonicalImageUrl?: string | null
+  collageAssetId?: string | null
+  collageImageUrl?: string | null
+  synthesizedAssetId?: string | null
+  synthesizedImageUrl?: string | null
+  aggregatedMeta?: OutfitAggregatedMeta
   tryOnAssetId?: string | null
   tryOnImageUrl?: string | null
   tryOnMeta?: OutfitTryOnMeta | null
@@ -170,6 +176,30 @@ export function deleteOutfit(outfitId: string): Promise<void> {
   return requestOutfitJson<void>(`/api/outfits/${encodeURIComponent(outfitId)}`, {
     method: 'DELETE',
   })
+}
+
+export interface OutfitSynthesizeJobView {
+  jobId: string
+  outfitId: string
+  status: 'queued' | 'processing' | 'done' | 'failed'
+  synthesizedAssetId?: string | null
+  synthesizedImageUrl?: string | null
+  collageAssetId?: string | null
+  collageImageUrl?: string | null
+  error?: string | null
+  outfit?: Outfit
+}
+
+export function startOutfitSynthesize(outfitId: string): Promise<OutfitSynthesizeJobView> {
+  return requestOutfitJson<OutfitSynthesizeJobView>(`/api/outfits/${encodeURIComponent(outfitId)}/synthesize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+}
+
+export function getOutfitSynthesizeJob(jobId: string): Promise<OutfitSynthesizeJobView> {
+  return requestOutfitJson<OutfitSynthesizeJobView>(`/api/outfits/synthesize-jobs/${encodeURIComponent(jobId)}`)
 }
 
 export const outfitsQuery = queryOptions({

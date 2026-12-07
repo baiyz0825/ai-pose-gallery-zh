@@ -33,6 +33,7 @@ import { useStudio } from '@/store/studioStore'
 import { COMFY_CONNECTION_LABELS } from '@/store/useComfyConnection'
 import type { ImagePassMode, ImageProviderId } from '@/types/gallery'
 import type { RenderQualityTier } from '@/types/render'
+import type { UserProfile } from '@/lib/garmentMeta'
 
 export const Route = createFileRoute('/settings')({
   staticData: { title: '偏好设置' },
@@ -61,8 +62,16 @@ function SettingsPage() {
   })
 
   const [vlmEndpoint, setVlmEndpoint] = useState(settings.vlmEndpoint)
+  const [vlmModel, setVlmModel] = useState(settings.vlmModel ?? '')
+  const [testedModels, setTestedModels] = useState<string[]>([])
   const [vlmApiKey, setVlmApiKey] = useState('')
   const [comfyEndpoint, setComfyEndpoint] = useState(settings.comfyEndpoint)
+  const [weatherCity, setWeatherCity] = useState(settings.weatherCity ?? '北京')
+  const [profileDraft, setProfileDraft] = useState<UserProfile>(settings.userProfile ?? {})
+  const [avoidTagsText, setAvoidTagsText] = useState(
+    (settings.userProfile?.avoidTags ?? []).join('、'),
+  )
+  const [savingProfile, setSavingProfile] = useState(false)
   const [budgetDraft, setBudgetDraft] = useState(settings.weeklyBudget)
   const [testingTarget, setTestingTarget] = useState<'vlm' | 'comfyui' | null>(null)
   const [showAdvancedCompat, setShowAdvancedCompat] = useState(false)
@@ -80,9 +89,20 @@ function SettingsPage() {
 
   useEffect(() => {
     setVlmEndpoint(settings.vlmEndpoint)
+    setVlmModel(settings.vlmModel ?? '')
     setComfyEndpoint(settings.comfyEndpoint)
+    setWeatherCity(settings.weatherCity ?? '北京')
+    setProfileDraft(settings.userProfile ?? {})
+    setAvoidTagsText((settings.userProfile?.avoidTags ?? []).join('、'))
     setBudgetDraft(settings.weeklyBudget)
-  }, [settings.vlmEndpoint, settings.comfyEndpoint, settings.weeklyBudget])
+  }, [
+    settings.vlmEndpoint,
+    settings.vlmModel,
+    settings.comfyEndpoint,
+    settings.weatherCity,
+    settings.userProfile,
+    settings.weeklyBudget,
+  ])
 
   const queueStatus = queueRes.data ?? {
     online: false,
@@ -105,6 +125,9 @@ function SettingsPage() {
         ...(target === 'vlm' && vlmApiKey.trim() ? { apiKey: vlmApiKey.trim() } : {}),
       })
       if (res.ok) {
+        if (target === 'vlm' && res.models?.length) {
+          setTestedModels(res.models)
+        }
         toast.success(
           t('{name} 在线（{ms}ms）· {info}', {
             name: target === 'vlm' ? 'VLM' : 'ComfyUI',
@@ -127,14 +150,40 @@ function SettingsPage() {
     try {
       await updateAtelierSettings({
         vlmEndpoint: vlmEndpoint.trim(),
+        vlmModel: vlmModel.trim(),
         comfyEndpoint: comfyEndpoint.trim(),
+        weatherCity: weatherCity.trim() || '北京',
         ...(vlmApiKey.trim() ? { vlmApiKey: vlmApiKey.trim() } : {}),
       })
       setVlmApiKey('')
-      await queryClient.invalidateQueries({ queryKey: ['render', 'queue'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['render', 'queue'] }),
+        queryClient.invalidateQueries({ queryKey: ['atelier', 'weather'] }),
+      ])
       toast.success(t('引擎连接配置已保存'))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('保存失败'))
+    }
+  }
+
+  const handleSaveProfile = async () => {
+    setSavingProfile(true)
+    try {
+      const parsedAvoid = avoidTagsText
+        .split(/[,，、\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      await updateAtelierSettings({
+        userProfile: {
+          ...profileDraft,
+          avoidTags: parsedAvoid,
+        },
+      })
+      toast.success(t('个人身材与穿搭档案已保存'))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('保存档案失败'))
+    } finally {
+      setSavingProfile(false)
     }
   }
 
@@ -342,6 +391,28 @@ function SettingsPage() {
                     : t('可选：填写 VLM API Key')
                 }
               />
+              <input
+                className="field-input sm"
+                value={vlmModel}
+                onChange={(e) => setVlmModel(e.target.value)}
+                placeholder={t('模型 ID（留空自动探测，如 gpt-4o-mini / Qwen2.5-VL）')}
+              />
+              {testedModels.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] text-[var(--ink-secondary)]">{t('可用模型：')}</span>
+                  {testedModels.slice(0, 8).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={`chip-btn sm ${vlmModel === m ? 'is-active' : ''}`}
+                      style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                      onClick={() => setVlmModel(m)}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="setting-row is-stack">
@@ -362,6 +433,15 @@ function SettingsPage() {
                 onChange={(e) => setComfyEndpoint(e.target.value)}
                 placeholder="http://127.0.0.1:8188"
               />
+              <div className="setting-flex-between pt-1">
+                <strong>{t('默认天气城市（用于灵感搭配温区参考）')}</strong>
+              </div>
+              <input
+                className="field-input sm"
+                value={weatherCity}
+                onChange={(e) => setWeatherCity(e.target.value)}
+                placeholder={t('如：北京 / 上海 / Tokyo')}
+              />
               <div className="flex justify-end">
                 <button
                   type="button"
@@ -369,6 +449,211 @@ function SettingsPage() {
                   onClick={() => void handleSaveEngineConfig()}
                 >
                   {t('保存连接配置')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Group 3.5: Personal Body & Styling Profile */}
+        <div className="settings-group">
+          <span className="settings-group-title">{t('个人身材与穿搭档案')}</span>
+          <div className="settings-card">
+            <div className="setting-row is-stack">
+              <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-3">
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('身形倾向')}</small>
+                  <select
+                    className="field-select"
+                    value={profileDraft.gender ?? '女'}
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({
+                        ...p,
+                        gender: e.target.value as UserProfile['gender'],
+                      }))
+                    }
+                  >
+                    {(['女', '男', '中性'] as const).map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('身高 (cm)')}</small>
+                  <input
+                    className="field-input sm"
+                    type="number"
+                    placeholder="168"
+                    value={profileDraft.heightCm ?? ''}
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({
+                        ...p,
+                        heightCm: e.target.value ? Number(e.target.value) : null,
+                      }))
+                    }
+                  />
+                </div>
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('体型轮廓')}</small>
+                  <select
+                    className="field-select"
+                    value={profileDraft.bodyType ?? '标准'}
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({
+                        ...p,
+                        bodyType: e.target.value as UserProfile['bodyType'],
+                      }))
+                    }
+                  >
+                    {(['标准', '梨形', '沙漏', '苹果', 'H型', '偏瘦', '微胖'] as const).map((bt) => (
+                      <option key={bt} value={bt}>
+                        {bt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('肤色参考')}</small>
+                  <select
+                    className="field-select"
+                    value={profileDraft.skinTone ?? '自然中性'}
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({
+                        ...p,
+                        skinTone: e.target.value as UserProfile['skinTone'],
+                      }))
+                    }
+                  >
+                    {(['冷白', '自然中性', '暖黄', '小麦'] as const).map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('体感冷暖偏好')}</small>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(['偏怕冷', '正常', '偏怕热'] as const).map((tp) => (
+                      <button
+                        key={tp}
+                        type="button"
+                        className={`chip-btn sm ${(profileDraft.thermalPref ?? '正常') === tp ? 'is-active' : ''}`}
+                        onClick={() => setProfileDraft((p) => ({ ...p, thermalPref: tp }))}
+                      >
+                        {tp}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid w-full grid-cols-3 gap-2">
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('上装尺码')}</small>
+                  <input
+                    className="field-input sm"
+                    placeholder="M"
+                    value={profileDraft.defaultSizes?.top ?? ''}
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({
+                        ...p,
+                        defaultSizes: { ...(p.defaultSizes ?? {}), top: e.target.value },
+                      }))
+                    }
+                  />
+                </div>
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('下装尺码')}</small>
+                  <input
+                    className="field-input sm"
+                    placeholder="28 / M"
+                    value={profileDraft.defaultSizes?.bottom ?? ''}
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({
+                        ...p,
+                        defaultSizes: { ...(p.defaultSizes ?? {}), bottom: e.target.value },
+                      }))
+                    }
+                  />
+                </div>
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('鞋码')}</small>
+                  <input
+                    className="field-input sm"
+                    placeholder="38"
+                    value={profileDraft.defaultSizes?.shoes ?? ''}
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({
+                        ...p,
+                        defaultSizes: { ...(p.defaultSizes ?? {}), shoes: e.target.value },
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="w-full">
+                <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('常穿偏好风格')}</small>
+                <div className="flex flex-wrap gap-1.5">
+                  {['极简', '法式', '通勤利落', '松弛休闲', '复古学院', '轻奢优雅', '日系', '运动街头'].map((style) => {
+                    const selected = (profileDraft.preferredStyles ?? []).includes(style)
+                    return (
+                      <button
+                        key={style}
+                        type="button"
+                        className={`chip-btn sm ${selected ? 'is-active' : ''}`}
+                        onClick={() =>
+                          setProfileDraft((p) => {
+                            const curr = p.preferredStyles ?? []
+                            return {
+                              ...p,
+                              preferredStyles: selected ? curr.filter((s) => s !== style) : [...curr, style],
+                            }
+                          })
+                        }
+                      >
+                        {style}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('避雷元素（逗号分隔）')}</small>
+                  <input
+                    className="field-input sm"
+                    placeholder={t('如：荧光色、紧身、易皱')}
+                    value={avoidTagsText}
+                    onChange={(e) => setAvoidTagsText(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('试穿生图身形备注')}</small>
+                  <input
+                    className="field-input sm"
+                    placeholder={t('如：高腰显腿长、肩线自然')}
+                    value={profileDraft.portraitNote ?? ''}
+                    onChange={(e) => setProfileDraft((p) => ({ ...p, portraitNote: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  className="btn-obsidian sm"
+                  disabled={savingProfile}
+                  onClick={() => void handleSaveProfile()}
+                >
+                  {savingProfile ? t('保存中…') : t('保存身材档案')}
                 </button>
               </div>
             </div>

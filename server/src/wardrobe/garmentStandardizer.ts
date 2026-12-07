@@ -6,6 +6,7 @@ import { normalizeCutoutPng } from '../assets/pngNormalizer.js';
 import { AssetsRepository, type AssetRecord } from '../db/repositories/assetsRepository.js';
 import type { ComfyClient, ComfyHistoryEntry } from '../render/comfyClient.js';
 import type { ComfySerialQueue } from '../render/comfyQueue.js';
+import { buildGarmentZhPrompt, type GarmentAttributes } from './garmentMeta.js';
 
 const STANDARDIZE_TIMEOUT_MS = 240_000;
 const ACCESSORY_LIKE_CATEGORIES = new Set(['鞋履', '包袋', '帽子', '配饰', '袜饰']);
@@ -85,17 +86,36 @@ export type GarmentPromptSpec = {
   category: string;
   colorName?: string;
   material?: string;
+  attributes?: GarmentAttributes;
 };
 
 export function buildGarmentStandardizePrompt(spec: GarmentPromptSpec): string {
-  const details = [spec.colorName?.trim(), spec.material?.trim(), spec.name.trim()]
-    .filter((v): v is string => Boolean(v))
-    .join(' ');
-  const targetLabel = details || spec.category || '目标服装单品';
+  const targetLabel =
+    spec.attributes?.zhPrompt?.trim() ||
+    buildGarmentZhPrompt({
+      name: spec.name,
+      category: spec.category,
+      colorName: spec.colorName,
+      material: spec.material,
+      fit: spec.attributes?.fit,
+      sleeveOrLength: spec.attributes?.sleeveOrLength,
+    }) ||
+    spec.category ||
+    '目标服装单品';
+
+  const traitCues = [
+    spec.attributes?.sleeveOrLength,
+    spec.attributes?.fit,
+    spec.attributes?.thickness,
+    spec.material?.trim(),
+  ]
+    .filter((v): v is string => Boolean(v && !targetLabel.includes(v)))
+    .join('/');
+  const categoryClause = traitCues ? `类目：${spec.category}，特征：${traitCues}` : `类目：${spec.category}`;
 
   if (ACCESSORY_LIKE_CATEGORIES.has(spec.category)) {
     return (
-      `从图1中单独提取「${targetLabel}」（类目：${spec.category}），生成标准电商纯白底高清商品静物图。` +
+      `从图1中单独提取「${targetLabel}」（${categoryClause}），生成标准电商纯白底高清商品静物图。` +
       '彻底去除人物身体、手部、其他衣物以及杂乱背景。' +
       '对单品进行清晰化与质感美化：修复轻微反光、压痕或遮挡，轮廓端正对称、细节锐利，柔和均匀的棚拍白底布光，' +
       '忠实保持原单品的颜色、材质、纹理与版型比例，居中完整展示在纯净纯白背景（#FFFFFF）上，四周留有均匀白边，不要任何文字、水印或吊牌。'
@@ -103,7 +123,7 @@ export function buildGarmentStandardizePrompt(spec: GarmentPromptSpec): string {
   }
 
   return (
-    `从图1中只单独提取「${targetLabel}」（类目：${spec.category}）这一件服装，生成标准化电商纯白底平铺商品图。` +
+    `从图1中只单独提取「${targetLabel}」（${categoryClause}）这一件服装，生成标准化电商纯白底平铺商品图。` +
     '彻底去除人物身体、四肢、模特头脸、衣架、其他搭配衣物及原有复杂背景。' +
     '重点进行版型整理与美化优化：自然抚平褶皱、折痕与拍摄透视畸变，将服装对称扶正并平整舒展为标准正面平铺或隐形立体廓形，' +
     '自然补全因穿着、手臂或搭配造成的轻微遮挡边缘，增强面料织物纹理清晰度与柔和棚拍质感，' +
@@ -271,5 +291,6 @@ function specOrFallback(spec: GarmentPromptSpec): GarmentPromptSpec {
     category: spec.category?.trim() || '上衣',
     ...(spec.colorName ? { colorName: spec.colorName } : {}),
     ...(spec.material ? { material: spec.material } : {}),
+    ...(spec.attributes ? { attributes: spec.attributes } : {}),
   };
 }

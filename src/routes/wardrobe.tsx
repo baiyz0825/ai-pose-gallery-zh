@@ -3,7 +3,14 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { upsertCalendarEntry } from '@/api/atelier'
-import { deleteOutfit, outfitsQuery, patchOutfit, type Outfit } from '@/api/outfits'
+import {
+  deleteOutfit,
+  getOutfitSynthesizeJob,
+  outfitsQuery,
+  patchOutfit,
+  startOutfitSynthesize,
+  type Outfit,
+} from '@/api/outfits'
 import {
   archiveWardrobeItem,
   createWardrobeCategory,
@@ -26,6 +33,15 @@ import {
   isItemArchived,
   isItemIdle,
 } from '@/lib/composeRules'
+import {
+  buildGarmentZhPrompt,
+  readGarmentAttributes,
+  type GarmentAttributes,
+  type GarmentFit,
+  type GarmentLength,
+  type GarmentThickness,
+  type GarmentWeatherFlag,
+} from '@/lib/garmentMeta'
 import { useAtelier } from '@/store/atelierStore'
 import type { CreateWardrobeVersionPayload, WardrobeCategory, WardrobeItem, WardrobeSeason, WardrobeStatus, WardrobeWearStatus } from '@/types/wardrobe'
 
@@ -143,12 +159,18 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
   const [detailItem, setDetailItem] = useState<WardrobeItem | null>(null)
   const detailItemIdRef = useRef<string | null>(null)
   const [detailNameDraft, setDetailNameDraft] = useState('')
+  const [detailMaterialDraft, setDetailMaterialDraft] = useState('')
+  const [detailSizeDraft, setDetailSizeDraft] = useState('')
+  const [detailAttrsDraft, setDetailAttrsDraft] = useState<GarmentAttributes>({})
   const [detailViewMode, setDetailViewMode] = useState<'cutout' | 'white' | 'original'>('cutout')
   const [standardizingItemId, setStandardizingItemId] = useState<string | null>(null)
   const stdTimerRef = useRef<number | null>(null)
   const [detailOutfit, setDetailOutfit] = useState<Outfit | null>(null)
+  const detailOutfitIdRef = useRef<string | null>(null)
   const [confirmDeleteOutfitId, setConfirmDeleteOutfitId] = useState<string | null>(null)
-  const [outfitViewMode, setOutfitViewMode] = useState<'mannequin' | 'tryon'>('mannequin')
+  const [outfitViewMode, setOutfitViewMode] = useState<'synthesized' | 'collage' | 'tryon'>('collage')
+  const [synthesizingOutfitId, setSynthesizingOutfitId] = useState<string | null>(null)
+  const outfitSynthTimerRef = useRef<number | null>(null)
   const [editorTarget, setEditorTarget] = useState<{
     isNew: boolean
     id?: string
@@ -169,6 +191,9 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
     detailItemIdRef.current = detailItem?.id ?? null
     if (detailItem) {
       setDetailNameDraft(detailItem.currentVersion.name)
+      setDetailMaterialDraft(detailItem.material ?? '')
+      setDetailSizeDraft(detailItem.size ?? '')
+      setDetailAttrsDraft(readGarmentAttributes(detailItem))
       setDetailViewMode(
         detailItem.currentVersion.cutoutContentUrl
           ? 'cutout'
@@ -180,10 +205,18 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
   }, [detailItem])
 
   useEffect(() => {
+    detailOutfitIdRef.current = detailOutfit?.id ?? null
+  }, [detailOutfit])
+
+  useEffect(() => {
     return () => {
       if (stdTimerRef.current !== null) {
         window.clearInterval(stdTimerRef.current)
         stdTimerRef.current = null
+      }
+      if (outfitSynthTimerRef.current !== null) {
+        window.clearInterval(outfitSynthTimerRef.current)
+        outfitSynthTimerRef.current = null
       }
     }
   }, [])
@@ -539,12 +572,14 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                         key={outfit.id}
                         className="catalog-card"
                         onClick={() => {
-                          setOutfitViewMode('mannequin')
+                          setOutfitViewMode(outfit.synthesizedImageUrl ? 'synthesized' : 'collage')
                           setDetailOutfit(outfit)
                         }}
                       >
                         <div className="catalog-card-stage is-mannequin-bg is-tight">
-                          {outfitItems.length > 0 ? (
+                          {outfit.synthesizedImageUrl ? (
+                            <img src={outfit.synthesizedImageUrl} alt={outfit.name} />
+                          ) : outfitItems.length > 0 ? (
                             <OutfitCollage items={outfitItems} mode="mannequin" compact />
                           ) : outfit.canonicalImageUrl ? (
                             <img src={outfit.canonicalImageUrl} alt={outfit.name} />
@@ -554,7 +589,11 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                               outfit.tryOnImageUrl ? 'is-tried' : ''
                             }`}
                           >
-                            {outfit.tryOnImageUrl ? t('有试穿图') : t('无头原图')}
+                            {outfit.tryOnImageUrl
+                              ? t('有试穿图')
+                              : outfit.synthesizedImageUrl
+                                ? t('立体套装')
+                                : t('拼图草稿')}
                           </span>
                           <button
                             type="button"
@@ -756,10 +795,17 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
             <div className="dual-visual-switch">
               <button
                 type="button"
-                className={outfitViewMode === 'mannequin' ? 'is-active' : ''}
-                onClick={() => setOutfitViewMode('mannequin')}
+                className={outfitViewMode === 'synthesized' ? 'is-active' : ''}
+                onClick={() => setOutfitViewMode('synthesized')}
               >
-                {t('无头套装原图')}
+                {t('立体套装图')}
+              </button>
+              <button
+                type="button"
+                className={outfitViewMode === 'collage' ? 'is-active' : ''}
+                onClick={() => setOutfitViewMode('collage')}
+              >
+                {t('拼图草稿')}
               </button>
               <button
                 type="button"
@@ -802,15 +848,157 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                     </button>
                   </div>
                 )
+              ) : outfitViewMode === 'synthesized' ? (
+                detailOutfit.synthesizedImageUrl ? (
+                  <img
+                    src={detailOutfit.synthesizedImageUrl}
+                    alt={detailOutfit.name}
+                    className="editorial-photo"
+                  />
+                ) : (
+                  <div className="untryon-placeholder">
+                    <Icon name="layers" size={24} />
+                    <strong>{t('尚未合成 3D 立体套装图')}</strong>
+                    <p>{t('将多件单品融合为统一光影的无头人台立体套装图，后续试穿还原更自然')}</p>
+                    <button
+                      type="button"
+                      className="btn-obsidian sm"
+                      disabled={synthesizingOutfitId === detailOutfit.id}
+                      onClick={async () => {
+                        const targetId = detailOutfit.id
+                        try {
+                          setSynthesizingOutfitId(targetId)
+                          const job = await startOutfitSynthesize(targetId)
+                          if (outfitSynthTimerRef.current !== null) {
+                            window.clearInterval(outfitSynthTimerRef.current)
+                          }
+                          outfitSynthTimerRef.current = window.setInterval(async () => {
+                            try {
+                              const latest = await getOutfitSynthesizeJob(job.jobId)
+                              if (latest.status === 'done') {
+                                if (outfitSynthTimerRef.current !== null) {
+                                  window.clearInterval(outfitSynthTimerRef.current)
+                                  outfitSynthTimerRef.current = null
+                                }
+                                setSynthesizingOutfitId(null)
+                                if (latest.outfit && detailOutfitIdRef.current === targetId) {
+                                  setDetailOutfit(latest.outfit)
+                                  setOutfitViewMode('synthesized')
+                                }
+                                await queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] })
+                                toast.success(t('已完成 AI 立体套装合成'))
+                              } else if (latest.status === 'failed') {
+                                if (outfitSynthTimerRef.current !== null) {
+                                  window.clearInterval(outfitSynthTimerRef.current)
+                                  outfitSynthTimerRef.current = null
+                                }
+                                setSynthesizingOutfitId(null)
+                                toast.error(latest.error || t('AI 立体套装合成失败'))
+                              }
+                            } catch {
+                              if (outfitSynthTimerRef.current !== null) {
+                                window.clearInterval(outfitSynthTimerRef.current)
+                                outfitSynthTimerRef.current = null
+                              }
+                              setSynthesizingOutfitId(null)
+                            }
+                          }, 2500)
+                        } catch (err) {
+                          setSynthesizingOutfitId(null)
+                          toast.error(err instanceof Error ? err.message : t('启动立体套装合成失败'))
+                        }
+                      }}
+                    >
+                      {synthesizingOutfitId === detailOutfit.id ? t('立体套装合成中…') : t('AI 立体合成套装图')}
+                    </button>
+                  </div>
+                )
               ) : (
                 <OutfitCollage items={resolveOutfitItems(detailOutfit)} mode="mannequin" />
               )}
             </div>
 
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {detailOutfit.aggregatedMeta?.colorHarmonyLabel && (
+                  <span className="meta-tag-pill">
+                    {detailOutfit.aggregatedMeta.colorHarmonyLabel}
+                  </span>
+                )}
+                {detailOutfit.aggregatedMeta?.silhouetteNote && (
+                  <span className="meta-tag-pill">
+                    {detailOutfit.aggregatedMeta.silhouetteNote}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="chip-btn sm"
+                disabled={synthesizingOutfitId === detailOutfit.id}
+                onClick={async () => {
+                  const targetId = detailOutfit.id
+                  try {
+                    setSynthesizingOutfitId(targetId)
+                    const job = await startOutfitSynthesize(targetId)
+                    if (outfitSynthTimerRef.current !== null) {
+                      window.clearInterval(outfitSynthTimerRef.current)
+                    }
+                    outfitSynthTimerRef.current = window.setInterval(async () => {
+                      try {
+                        const latest = await getOutfitSynthesizeJob(job.jobId)
+                        if (latest.status === 'done') {
+                          if (outfitSynthTimerRef.current !== null) {
+                            window.clearInterval(outfitSynthTimerRef.current)
+                            outfitSynthTimerRef.current = null
+                          }
+                          setSynthesizingOutfitId(null)
+                          if (latest.outfit && detailOutfitIdRef.current === targetId) {
+                            setDetailOutfit(latest.outfit)
+                            setOutfitViewMode('synthesized')
+                          }
+                          await queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] })
+                          toast.success(t('已完成 AI 立体套装合成'))
+                        } else if (latest.status === 'failed') {
+                          if (outfitSynthTimerRef.current !== null) {
+                            window.clearInterval(outfitSynthTimerRef.current)
+                            outfitSynthTimerRef.current = null
+                          }
+                          setSynthesizingOutfitId(null)
+                          toast.error(latest.error || t('AI 立体套装合成失败'))
+                        }
+                      } catch {
+                        if (outfitSynthTimerRef.current !== null) {
+                          window.clearInterval(outfitSynthTimerRef.current)
+                          outfitSynthTimerRef.current = null
+                        }
+                        setSynthesizingOutfitId(null)
+                      }
+                    }, 2500)
+                  } catch (err) {
+                    setSynthesizingOutfitId(null)
+                    toast.error(err instanceof Error ? err.message : t('启动立体套装合成失败'))
+                  }
+                }}
+              >
+                <Icon name="spark" size={12} />
+                {synthesizingOutfitId === detailOutfit.id
+                  ? t('立体套装合成中…')
+                  : detailOutfit.synthesizedImageUrl
+                    ? t('重新 AI 立体合成')
+                    : t('AI 立体合成套装图')}
+              </button>
+            </div>
+
+            {detailOutfit.aggregatedMeta?.weatherWarning && (
+              <p className="meta-note-text mb-2" style={{ color: '#9c5a20' }}>
+                {detailOutfit.aggregatedMeta.weatherWarning}
+              </p>
+            )}
+
             <div className="meta-grid-4">
               <div>
                 <small>{t('适穿温区')}</small>
-                <strong>{detailOutfit.tempRange || '18°C – 24°C'}</strong>
+                <strong>{detailOutfit.tempRange || detailOutfit.aggregatedMeta?.tempRange || '18°C – 24°C'}</strong>
               </div>
               <div>
                 <small>{t('适用季节')}</small>
@@ -825,6 +1013,15 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                 <strong>{detailOutfit.lastWornDate || t('尚未穿着')}</strong>
               </div>
             </div>
+
+            {detailOutfit.aggregatedMeta?.outfitPrompt && (
+              <details className="mb-3 rounded-lg bg-[rgba(40,36,30,0.04)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+                <summary className="cursor-pointer font-medium text-[var(--ink-primary)]">
+                  {t('套装动态生成提示词（预览）')}
+                </summary>
+                <p className="mt-1.5 leading-relaxed">{detailOutfit.aggregatedMeta.outfitPrompt}</p>
+              </details>
+            )}
 
             <div className="sheet-section">
               <label className="sheet-label">{t('风格元数据与搭配笔记')}</label>
@@ -1255,6 +1452,229 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                   ))}
                 </div>
               </div>
+              <div className="form-grid-2">
+                <div className="form-row">
+                  <label>{t('材质面料')}</label>
+                  <input
+                    className="field-input"
+                    placeholder={t('如：纯棉、羊毛')}
+                    value={detailMaterialDraft}
+                    onChange={(e) => setDetailMaterialDraft(e.target.value)}
+                    onBlur={() => {
+                      if (detailMaterialDraft.trim() !== (detailItem.material ?? '')) {
+                        void handlePatchDetail(detailItem, { material: detailMaterialDraft.trim() })
+                      }
+                    }}
+                  />
+                </div>
+                <div className="form-row">
+                  <label>{t('尺码')}</label>
+                  <input
+                    className="field-input"
+                    placeholder={t('如：M / 42')}
+                    value={detailSizeDraft}
+                    onChange={(e) => setDetailSizeDraft(e.target.value)}
+                    onBlur={() => {
+                      if (detailSizeDraft.trim() !== (detailItem.size ?? '')) {
+                        void handlePatchDetail(detailItem, { size: detailSizeDraft.trim() })
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="form-grid-2">
+                <div className="form-row">
+                  <label>{t('厚薄度')}</label>
+                  <select
+                    className="field-select"
+                    value={detailAttrsDraft.thickness ?? '适中'}
+                    onChange={(e) => {
+                      const nextAttrs: GarmentAttributes = {
+                        ...detailAttrsDraft,
+                        thickness: e.target.value as GarmentThickness,
+                      }
+                      setDetailAttrsDraft(nextAttrs)
+                      void handlePatchDetail(detailItem, { attributes: nextAttrs })
+                    }}
+                  >
+                    {(['轻薄', '适中', '加厚'] as GarmentThickness[]).map((th) => (
+                      <option key={th} value={th}>
+                        {th}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-row">
+                  <label>{t('版型')}</label>
+                  <select
+                    className="field-select"
+                    value={detailAttrsDraft.fit ?? '合身'}
+                    onChange={(e) => {
+                      const nextAttrs: GarmentAttributes = {
+                        ...detailAttrsDraft,
+                        fit: e.target.value as GarmentFit,
+                        zhPrompt: buildGarmentZhPrompt({
+                          name: detailItem.currentVersion.name,
+                          category: getWardrobeItemCategory(detailItem),
+                          colorName: detailItem.colorName,
+                          material: detailMaterialDraft.trim() || detailItem.material,
+                          fit: e.target.value as GarmentFit,
+                          sleeveOrLength: detailAttrsDraft.sleeveOrLength,
+                        }),
+                      }
+                      setDetailAttrsDraft(nextAttrs)
+                      void handlePatchDetail(detailItem, { attributes: nextAttrs })
+                    }}
+                  >
+                    {(['修身', '合身', '宽松'] as GarmentFit[]).map((fit) => (
+                      <option key={fit} value={fit}>
+                        {fit}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="form-grid-2">
+                <div className="form-row">
+                  <label>{t('衣长/袖长')}</label>
+                  <select
+                    className="field-select"
+                    value={detailAttrsDraft.sleeveOrLength ?? '常规'}
+                    onChange={(e) => {
+                      const nextAttrs: GarmentAttributes = {
+                        ...detailAttrsDraft,
+                        sleeveOrLength: e.target.value as GarmentLength,
+                        zhPrompt: buildGarmentZhPrompt({
+                          name: detailItem.currentVersion.name,
+                          category: getWardrobeItemCategory(detailItem),
+                          colorName: detailItem.colorName,
+                          material: detailMaterialDraft.trim() || detailItem.material,
+                          fit: detailAttrsDraft.fit,
+                          sleeveOrLength: e.target.value as GarmentLength,
+                        }),
+                      }
+                      setDetailAttrsDraft(nextAttrs)
+                      void handlePatchDetail(detailItem, { attributes: nextAttrs })
+                    }}
+                  >
+                    {(['无袖', '短款', '常规', '中长', '长款'] as GarmentLength[]).map((len) => (
+                      <option key={len} value={len}>
+                        {len}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-row">
+                  <label>{t('正式度（1–5）')}</label>
+                  <select
+                    className="field-select"
+                    value={String(detailAttrsDraft.formality ?? 3)}
+                    onChange={(e) => {
+                      const nextAttrs: GarmentAttributes = {
+                        ...detailAttrsDraft,
+                        formality: Number(e.target.value),
+                      }
+                      setDetailAttrsDraft(nextAttrs)
+                      void handlePatchDetail(detailItem, { attributes: nextAttrs })
+                    }}
+                  >
+                    {[
+                      { v: 1, label: t('1 · 居家休闲') },
+                      { v: 2, label: t('2 · 街头随性') },
+                      { v: 3, label: t('3 · 日常通勤') },
+                      { v: 4, label: t('4 · 商务得体') },
+                      { v: 5, label: t('5 · 隆重正装') },
+                    ].map((opt) => (
+                      <option key={opt.v} value={String(opt.v)}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="form-grid-2">
+                <div className="form-row">
+                  <label>{t('适温下限 (°C)')}</label>
+                  <input
+                    className="field-input"
+                    type="number"
+                    value={detailAttrsDraft.tempMin ?? 12}
+                    onChange={(e) =>
+                      setDetailAttrsDraft((prev) => ({
+                        ...prev,
+                        tempMin: Number(e.target.value),
+                      }))
+                    }
+                    onBlur={() => void handlePatchDetail(detailItem, { attributes: detailAttrsDraft })}
+                  />
+                </div>
+                <div className="form-row">
+                  <label>{t('适温上限 (°C)')}</label>
+                  <input
+                    className="field-input"
+                    type="number"
+                    value={detailAttrsDraft.tempMax ?? 26}
+                    onChange={(e) =>
+                      setDetailAttrsDraft((prev) => ({
+                        ...prev,
+                        tempMax: Number(e.target.value),
+                      }))
+                    }
+                    onBlur={() => void handlePatchDetail(detailItem, { attributes: detailAttrsDraft })}
+                  />
+                </div>
+              </div>
+              <div className="form-row">
+                <label>{t('天气属性标签')}</label>
+                <div className="chip-row-inline">
+                  {(['防风', '防水', '透气', '怕雨'] as GarmentWeatherFlag[]).map((flag) => {
+                    const currentFlags = detailAttrsDraft.weatherFlags ?? []
+                    const active = currentFlags.includes(flag)
+                    return (
+                      <button
+                        key={flag}
+                        type="button"
+                        className={`chip-btn sm ${active ? 'is-active' : ''}`}
+                        onClick={() => {
+                          const nextFlags = active
+                            ? currentFlags.filter((f) => f !== flag)
+                            : [...currentFlags, flag]
+                          const nextAttrs: GarmentAttributes = {
+                            ...detailAttrsDraft,
+                            weatherFlags: nextFlags,
+                          }
+                          setDetailAttrsDraft(nextAttrs)
+                          void handlePatchDetail(detailItem, { attributes: nextAttrs })
+                        }}
+                      >
+                        {flag}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              <details className="rounded-lg bg-[rgba(40,36,30,0.04)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+                <summary className="cursor-pointer font-medium text-[var(--ink-primary)]">
+                  {t('单品生成提示词与英文 Meta')}
+                </summary>
+                <p className="mt-1.5">
+                  <strong>ZH:</strong>{' '}
+                  {detailAttrsDraft.zhPrompt ||
+                    buildGarmentZhPrompt({
+                      name: detailItem.currentVersion.name,
+                      category: getWardrobeItemCategory(detailItem),
+                      colorName: detailItem.colorName,
+                      material: detailMaterialDraft.trim() || detailItem.material,
+                      fit: detailAttrsDraft.fit,
+                      sleeveOrLength: detailAttrsDraft.sleeveOrLength,
+                    })}
+                </p>
+                {detailAttrsDraft.enPrompt && (
+                  <p className="mt-1">
+                    <strong>EN:</strong> {detailAttrsDraft.enPrompt}
+                  </p>
+                )}
+              </details>
             </div>
             <div className="sheet-actions is-three">
               <button

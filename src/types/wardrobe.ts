@@ -1,3 +1,5 @@
+import type { GarmentAttributes } from '@/lib/garmentMeta'
+
 export type WardrobeCategory =
   | 'upper'
   | 'lower'
@@ -55,7 +57,7 @@ export interface WardrobeVersion {
   category: WardrobeCategory
   status: WardrobeStatus
   tags: string[]
-  attributes?: unknown
+  attributes?: GarmentAttributes
 }
 
 export interface WardrobeItem {
@@ -99,7 +101,7 @@ export interface CreateWardrobeItemPayload {
   category: WardrobeCategory
   status?: Exclude<WardrobeStatus, 'archived'>
   tags?: string[]
-  attributes?: unknown
+  attributes?: GarmentAttributes
   assetId: string
   cutoutAssetId?: string
   standardizedAssetId?: string
@@ -119,7 +121,7 @@ export interface CreateWardrobeVersionPayload {
   category?: WardrobeCategory
   status?: WardrobeStatus
   tags?: string[]
-  attributes?: unknown
+  attributes?: GarmentAttributes | null
   assetId?: string
   cutoutAssetId?: string | null
   standardizedAssetId?: string | null
@@ -130,7 +132,7 @@ export interface PatchWardrobeItemPayload {
   category?: WardrobeCategory
   status?: WardrobeStatus
   tags?: string[]
-  attributes?: unknown
+  attributes?: GarmentAttributes | null
   assetId?: string
   cutoutAssetId?: string | null
   standardizedAssetId?: string | null
@@ -171,8 +173,10 @@ export interface SmartImportDraft {
   season: WardrobeSeason
   colorHex?: string
   colorName?: string
+  size?: string
   material?: string
   tags?: string[]
+  attributes?: GarmentAttributes
   confidence: number
   duplicate?: boolean
   duplicateItemId?: string
@@ -222,6 +226,7 @@ export interface CommitWardrobeImportPayload {
     size?: string
     material?: string
     tags?: string[]
+    attributes?: GarmentAttributes
   }>
 }
 

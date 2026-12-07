@@ -1,5 +1,10 @@
 import type { SqliteDatabase } from '../db/database.js';
 import { AssetsRepository } from '../db/repositories/assetsRepository.js';
+import {
+  aggregateOutfitMeta,
+  type MetaGarmentInput,
+  type OutfitAggregatedMeta,
+} from '../wardrobe/garmentMeta.js';
 import { WardrobeRepository } from '../wardrobe/wardrobeRepository.js';
 import {
   OutfitRepository,
@@ -68,6 +73,11 @@ export type OutfitView = {
   lastWornDate: string | null;
   canonicalAssetId: string | null;
   canonicalImageUrl: string | null;
+  collageAssetId: string | null;
+  collageImageUrl: string | null;
+  synthesizedAssetId: string | null;
+  synthesizedImageUrl: string | null;
+  aggregatedMeta: OutfitAggregatedMeta;
   tryOnAssetId: string | null;
   tryOnImageUrl: string | null;
   tryOnResultId: string | null;
@@ -266,9 +276,13 @@ export class OutfitService {
     const canonicalAssetId = this.validateCanonicalAssetId(body.canonicalAssetId);
 
     try {
-      return this.toView(
-        this.outfits.createWithVersion(name, members, undefined, metadata, canonicalAssetId ?? null).outfit,
-      );
+      const created = this.outfits.createWithVersion(name, members, undefined, metadata, canonicalAssetId ?? null);
+      const view = this.toView(created.outfit);
+      if (metadata.tempRange === undefined && view.aggregatedMeta.tempRange) {
+        const updated = this.outfits.update(view.id, { tempRange: view.aggregatedMeta.tempRange });
+        if (updated) return this.toView(updated);
+      }
+      return view;
     } catch (error) {
       if (isUniqueConstraint(error)) throw new OutfitServiceError('OUTFIT_CONFLICT', 'An outfit with this name already exists');
       throw error;
@@ -335,10 +349,51 @@ export class OutfitService {
     return assetId ? `${this.contentBase}/${encodeURIComponent(assetId)}/content` : null;
   }
 
+  private hydrateMembersForMeta(members: OutfitMemberView[]): MetaGarmentInput[] {
+    return members.map((m) => {
+      const snap =
+        typeof m.snapshot === 'object' && m.snapshot !== null
+          ? (m.snapshot as Record<string, unknown>)
+          : undefined;
+      const item = m.wardrobeItemId ? this.wardrobe.findItemById(m.wardrobeItemId) : undefined;
+      return {
+        id: m.wardrobeItemId,
+        name: typeof snap?.name === 'string' ? snap.name : m.slot,
+        category: typeof snap?.category === 'string' ? snap.category : m.slot,
+        season: item?.season ?? '四季',
+        colorHex: item?.colorHex ?? '',
+        colorName: item?.colorName ?? '',
+        material: item?.material ?? '',
+        tags: Array.isArray(snap?.tags)
+          ? snap.tags.filter((t): t is string => typeof t === 'string')
+          : [],
+        attributes: snap?.attributes,
+      };
+    });
+  }
+
   private toView(outfit: OutfitRecord): OutfitView {
     const version = this.outfits.findCurrentVersion(outfit.id);
     if (!version) throw new OutfitServiceError('OUTFIT_NOT_FOUND', 'Outfit has no version');
     const currentVersion = this.versionView(version);
+    const vSnap =
+      typeof currentVersion.snapshot === 'object' && currentVersion.snapshot !== null
+        ? (currentVersion.snapshot as Record<string, unknown>)
+        : undefined;
+    const synthesizedAssetId =
+      typeof vSnap?.synthesizedAssetId === 'string' && vSnap.synthesizedAssetId.trim() !== ''
+        ? vSnap.synthesizedAssetId
+        : null;
+    const collageAssetId =
+      typeof vSnap?.collageAssetId === 'string' && vSnap.collageAssetId.trim() !== ''
+        ? vSnap.collageAssetId
+        : synthesizedAssetId
+          ? null
+          : currentVersion.canonicalAssetId;
+    const aggregatedMeta = aggregateOutfitMeta(this.hydrateMembersForMeta(currentVersion.members), {
+      scene: outfit.scene,
+    });
+
     return {
       id: outfit.id,
       name: outfit.name,
@@ -352,6 +407,11 @@ export class OutfitService {
       lastWornDate: outfit.lastWornDate,
       canonicalAssetId: currentVersion.canonicalAssetId,
       canonicalImageUrl: currentVersion.canonicalImageUrl,
+      collageAssetId,
+      collageImageUrl: this.assetUrl(collageAssetId),
+      synthesizedAssetId,
+      synthesizedImageUrl: this.assetUrl(synthesizedAssetId),
+      aggregatedMeta,
       tryOnAssetId: outfit.tryOnAssetId,
       tryOnImageUrl: this.assetUrl(outfit.tryOnAssetId),
       tryOnResultId: outfit.tryOnResultId,

@@ -4,12 +4,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import {
   calendarQuery,
+  chatRecommendations,
   deleteCalendarEntry,
   deleteInspiration,
   inspirationsQuery,
   patchInspiration,
   queryRecommendations,
   upsertCalendarEntry,
+  weatherQuery,
 } from '@/api/atelier'
 import { createOutfit, outfitsQuery } from '@/api/outfits'
 import { Icon } from '@/components/atelier/Icons'
@@ -18,7 +20,11 @@ import { t } from '@/i18n'
 import { deriveOutfitMetadata, getWardrobeItemCategory, getWardrobeItemImage } from '@/lib/composeRules'
 import { exportAndUploadOutfitComposite } from '@/lib/outfitCanvasExport'
 import { useAtelier } from '@/store/atelierStore'
-import type { InspirationItem, RagRecommendation } from '@/types/atelier'
+import type {
+  InspirationItem,
+  RagRecommendation,
+  RecommendationChatMessage,
+} from '@/types/atelier'
 import type { WardrobeItem } from '@/types/wardrobe'
 
 export const Route = createFileRoute('/inspiration')({
@@ -52,6 +58,7 @@ function InspirationHubPage() {
   const {
     activeWardrobe,
     activeItems,
+    settings,
     applySelection,
     requestTryOn,
   } = useAtelier()
@@ -60,6 +67,19 @@ function InspirationHubPage() {
   const [ragPrompt, setRagPrompt] = useState('')
   const [ragResults, setRagResults] = useState<RagRecommendation[]>([])
   const [ragLoading, setRagLoading] = useState(false)
+  const [tempOffset, setTempOffset] = useState<0 | -5>(0)
+  const [rainSafeOnly, setRainSafeOnly] = useState(false)
+  const [formalityDelta, setFormalityDelta] = useState<-1 | 0 | 1>(0)
+  const [preferIdleOnly, setPreferIdleOnly] = useState(false)
+  const [advisorOpen, setAdvisorOpen] = useState(false)
+  const [chatMessages, setChatMessages] = useState<RecommendationChatMessage[]>([])
+  const [chatInput, setChatInput] = useState('')
+  const [chatLoading, setChatLoading] = useState(false)
+  const [chatMeta, setChatMeta] = useState<{
+    mode: 'llm' | 'local'
+    modelUsed?: string
+    followUps: string[]
+  } | null>(null)
   const [savingRagId, setSavingRagId] = useState<string | null>(null)
   const [detailInsp, setDetailInsp] = useState<InspirationItem | null>(null)
   const [confirmDeleteInspId, setConfirmDeleteInspId] = useState<string | null>(null)
@@ -72,10 +92,14 @@ function InspirationHubPage() {
   const [logPickerOpen, setLogPickerOpen] = useState(false)
 
   const monthKey = formatYearMonth(calMonthDate)
+  const weatherRes = useQuery({ ...weatherQuery(settings.weatherCity), retry: false })
   const inspirationsRes = useQuery({ ...inspirationsQuery(), retry: false })
   const calendarRes = useQuery({ ...calendarQuery(monthKey), retry: false })
   const outfitsRes = useQuery({ ...outfitsQuery, retry: false })
 
+  const weather = weatherRes.data
+  const effectiveWeatherTemp = weather ? weather.tempC + tempOffset : undefined
+  const effectiveWeatherCondition = rainSafeOnly ? '雨' : weather?.condition
   const inspirations = inspirationsRes.data ?? []
   const calendarRecords = calendarRes.data ?? {}
   const outfits = outfitsRes.data ?? []
@@ -91,7 +115,14 @@ function InspirationHubPage() {
   const fetchRag = async (q: string) => {
     setRagLoading(true)
     try {
-      const list = await queryRecommendations({ query: q.trim() || undefined, limit: 6 })
+      const list = await queryRecommendations({
+        query: q.trim() || undefined,
+        weatherTemp: effectiveWeatherTemp,
+        weatherCondition: effectiveWeatherCondition,
+        preferIdle: preferIdleOnly || undefined,
+        formalityDelta: formalityDelta || undefined,
+        limit: 6,
+      })
       setRagResults(list)
     } catch {
       setRagResults([])
@@ -105,7 +136,40 @@ function InspirationHubPage() {
       void fetchRag(ragPrompt)
     }, 220)
     return () => window.clearTimeout(timer)
-  }, [ragPrompt])
+  }, [ragPrompt, effectiveWeatherTemp, effectiveWeatherCondition, preferIdleOnly, formalityDelta])
+
+  const sendAdvisorMessage = async (text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed || chatLoading) return
+    const nextHistory: RecommendationChatMessage[] = [
+      ...chatMessages,
+      { role: 'user', content: trimmed },
+    ]
+    setChatMessages(nextHistory)
+    setChatInput('')
+    setChatLoading(true)
+    try {
+      const res = await chatRecommendations({
+        messages: nextHistory,
+        context: {
+          weatherTemp: effectiveWeatherTemp,
+          weatherCondition: effectiveWeatherCondition,
+          city: weather?.city,
+          preferIdle: preferIdleOnly || undefined,
+          formalityDelta: formalityDelta || undefined,
+        },
+      })
+      setChatMessages([...nextHistory, { role: 'assistant', content: res.reply }])
+      setChatMeta({ mode: res.mode, modelUsed: res.modelUsed, followUps: res.followUps })
+      if (res.recommendations.length > 0) {
+        setRagResults(res.recommendations)
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('对话推荐失败'))
+    } finally {
+      setChatLoading(false)
+    }
+  }
 
   const handleSaveRagAsOutfit = async (rec: RagRecommendation) => {
     const items = resolveItems(rec.itemIds)
@@ -247,6 +311,120 @@ function InspirationHubPage() {
       {/* TAB 1: WARDROBE AI RAG SMART RECOMMENDATIONS */}
       {subTab === 'rag' && (
         <div className="page-inner">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[rgba(40,36,30,0.08)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
+              <span className="font-medium text-[var(--ink-primary)]">
+                {weather
+                  ? `${weather.city} · ${effectiveWeatherTemp ?? weather.tempC}°C ${effectiveWeatherCondition ?? weather.condition}`
+                  : t('今日穿搭气候')}
+              </span>
+              {weather && (
+                <span>
+                  {t('降水 {p}%', { p: weather.rainProb })} ·{' '}
+                  {weather.source === 'live' ? t('实时天气') : t('离线参考')}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className={`chip-btn sm ${advisorOpen ? 'is-active' : ''}`}
+              onClick={() => setAdvisorOpen((v) => !v)}
+            >
+              <Icon name="spark" size={12} />
+              {advisorOpen ? t('收起穿搭顾问对话') : t('多轮 AI 穿搭顾问')}
+            </button>
+          </div>
+
+          {advisorOpen && (
+            <div className="mb-4 rounded-2xl border border-[rgba(40,36,30,0.1)] bg-[var(--surface-elevated)] p-3.5">
+              <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <strong className="text-[var(--ink-primary)]">{t('多轮智能穿搭顾问')}</strong>
+                  {chatMeta && (
+                    <span className="meta-tag-pill">
+                      {chatMeta.mode === 'llm'
+                        ? t('大模型：{model}', { model: chatMeta.modelUsed || 'OpenAI' })
+                        : t('本地规则顾问（离线可用）')}
+                    </span>
+                  )}
+                </div>
+                {chatMessages.length > 0 && (
+                  <button
+                    type="button"
+                    className="chip-btn sm"
+                    onClick={() => {
+                      setChatMessages([])
+                      setChatMeta(null)
+                      void fetchRag(ragPrompt)
+                    }}
+                  >
+                    {t('重置对话')}
+                  </button>
+                )}
+              </div>
+
+              <div className="mb-2.5 max-h-56 space-y-2 overflow-y-auto pr-1 text-xs">
+                {chatMessages.length === 0 ? (
+                  <p className="rounded-lg bg-[rgba(40,36,30,0.04)] p-2.5 text-[var(--ink-secondary)]">
+                    {t('试试对我说：“明天去见客户但可能下雨，帮我避开白鞋”，或者“我今天降温想穿暖一点”。系统会记住多轮限制并结合衣橱实体推荐。')}
+                  </p>
+                ) : (
+                  chatMessages.map((msg, idx) => (
+                    <div
+                      key={`${msg.role}-${idx}`}
+                      className={`rounded-xl px-3 py-2 leading-relaxed ${
+                        msg.role === 'user'
+                          ? 'ml-auto max-w-[85%] bg-[#1C1B19] text-[#FAF8F5]'
+                          : 'mr-auto max-w-[92%] bg-[rgba(40,36,30,0.06)] text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      {msg.content}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {chatMeta && chatMeta.followUps.length > 0 && (
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {chatMeta.followUps.map((fq) => (
+                    <button
+                      key={fq}
+                      type="button"
+                      className="chip-btn sm"
+                      disabled={chatLoading}
+                      onClick={() => void sendAdvisorMessage(fq)}
+                    >
+                      {fq}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <input
+                  className="field-input sm flex-1"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      void sendAdvisorMessage(chatInput)
+                    }
+                  }}
+                  placeholder={t('补充你的限制或需求，如：避开裙装 / 更正式一点…')}
+                />
+                <button
+                  type="button"
+                  className="btn-obsidian sm"
+                  disabled={chatLoading || !chatInput.trim()}
+                  onClick={() => void sendAdvisorMessage(chatInput)}
+                >
+                  {chatLoading ? t('思考中…') : t('发送')}
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="rag-composer-card">
             <div className="rag-input-row">
               <Icon name="spark" size={16} />
@@ -272,6 +450,43 @@ function InspirationHubPage() {
                   {q}
                 </button>
               ))}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                className={`chip-btn sm ${formalityDelta === 1 ? 'is-active' : ''}`}
+                onClick={() => setFormalityDelta((v) => (v === 1 ? 0 : 1))}
+              >
+                {t('更正式 +1')}
+              </button>
+              <button
+                type="button"
+                className={`chip-btn sm ${formalityDelta === -1 ? 'is-active' : ''}`}
+                onClick={() => setFormalityDelta((v) => (v === -1 ? 0 : -1))}
+              >
+                {t('更休闲 -1')}
+              </button>
+              <button
+                type="button"
+                className={`chip-btn sm ${tempOffset === -5 ? 'is-active' : ''}`}
+                onClick={() => setTempOffset((v) => (v === -5 ? 0 : -5))}
+              >
+                {t('降温 -5°C')}
+              </button>
+              <button
+                type="button"
+                className={`chip-btn sm ${rainSafeOnly ? 'is-active' : ''}`}
+                onClick={() => setRainSafeOnly((v) => !v)}
+              >
+                {t('雨天避怕水')}
+              </button>
+              <button
+                type="button"
+                className={`chip-btn sm ${preferIdleOnly ? 'is-active' : ''}`}
+                onClick={() => setPreferIdleOnly((v) => !v)}
+              >
+                {t('优先唤醒闲置')}
+              </button>
             </div>
           </div>
 
@@ -305,9 +520,24 @@ function InspirationHubPage() {
                       <p className="rag-reasoning">{rec.reasoning}</p>
 
                       <div className="rag-tags-row">
+                        {rec.colorHarmonyLabel && (
+                          <span className="meta-tag-pill">
+                            {rec.colorHarmonyLabel}
+                          </span>
+                        )}
+                        {rec.silhouetteNote && (
+                          <span className="meta-tag-pill">
+                            {rec.silhouetteNote}
+                          </span>
+                        )}
                         {revivedItem && (
                           <span className="meta-tag-pill is-accent">
                             {t('唤醒闲置：{name}', { name: revivedItem.currentVersion.name })}
+                          </span>
+                        )}
+                        {typeof rec.recentRepeatCount === 'number' && rec.recentRepeatCount > 0 && (
+                          <span className="meta-tag-pill" style={{ color: '#9c5a20' }}>
+                            {t('近7日穿过 {n} 次', { n: rec.recentRepeatCount })}
                           </span>
                         )}
                         {rec.styleTags.map((tag) => (
@@ -316,6 +546,24 @@ function InspirationHubPage() {
                           </span>
                         ))}
                       </div>
+
+                      {(rec.paletteHex && rec.paletteHex.length > 0) && (
+                        <div className="mb-2 flex items-center gap-1.5">
+                          {rec.paletteHex.map((hex) => (
+                            <span
+                              key={hex}
+                              title={hex}
+                              className="inline-block h-3 w-3 rounded-full border border-[rgba(40,36,30,0.18)]"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                          {rec.weatherWarning && (
+                            <span className="ml-1 text-[11px]" style={{ color: '#9c5a20' }}>
+                              {rec.weatherWarning}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <div className="rag-item-thumbs">
                         {items.map((g) => (

@@ -183,6 +183,31 @@ test('T4.2 Recommendations filter out washing/ironing/archived items, enforce dr
       false,
       'Legacy conflicting outfit must be filtered out',
     );
+
+    // 6. Multi-turn chat endpoint accumulates constraints locally & handles invalid LLM itemIds cleanly
+    const chatTurn1 = await jsonReq(baseUrl, '/api/recommendations/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: '今天降温只有12度还下雨，见客户推荐正式一点的' }],
+        context: { city: '北京', weatherTemp: 18 },
+      }),
+    });
+    assert.equal(chatTurn1.status, 200);
+    assert.equal(chatTurn1.body.data.mode, 'local');
+    assert.equal(chatTurn1.body.data.appliedConstraints.weatherCondition, '雨');
+    assert.ok(Array.isArray(chatTurn1.body.data.followUps) && chatTurn1.body.data.followUps.length > 0);
+    assert.ok(chatTurn1.body.data.recommendations.length > 0);
+    for (const rec of chatTurn1.body.data.recommendations) {
+      assert.ok(typeof rec.colorHarmonyScore === 'number');
+      assert.ok(typeof rec.outfitPrompt === 'string');
+    }
+
+    // 7. Open-Meteo weather route returns structured WeatherSnapshot (never crashes even offline)
+    const weatherRes = await jsonReq(baseUrl, '/api/weather?city=Beijing');
+    assert.equal(weatherRes.status, 200);
+    assert.ok(typeof weatherRes.body.data.city === 'string' && weatherRes.body.data.city.length > 0);
+    assert.ok(['live', 'fallback'].includes(weatherRes.body.data.source));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     database.close();

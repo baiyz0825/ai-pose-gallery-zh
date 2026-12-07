@@ -141,3 +141,24 @@
 - **纯白底标准图（Node `16`）**：`896 × 1120` PNG（`245,678 bytes`），四角 RGB 为 `(255, 255, 255)` / `(255, 254, 255)`，人物与其余衣物完全去除，褶皱抚平且罗纹/荷叶边清晰对称
 - **二次精抠透明图（Node `19` + `normalizeCutoutPng`）**：自动裁去外围透明留白并居中收敛为 `642 × 672` RGBA PNG（`404,566 bytes`，不透明主体 `210,513 px` / 透明区域 `214,085 px`）
 - **节点余量**：任务完成后 `/queue` 空闲，VRAM 余量恢复至 `15.17 GB`
+
+---
+
+## 6. 3D 无头隐形人台套装合成工作流标定（`src/workflows/atelier_outfit_synthesize.api.json`）
+
+### 6.1 节点与管线结构
+
+针对用户将多个单品拼合为 2D 拼图后希望得到统一光影、立体垂感（如内置 `SPR-0001` 一致的精品棚拍无头穿搭）而设计：
+- **Node `1`** (`LoadImage`)：2D 无头拼图草稿 (`collageAssetId`)
+- **Node `4`/`5`/`6`/`7`/`8`/`9`** (`Qwen-Image-Edit-2509-Q4_K_M.gguf` + `Lightning-4steps-V1.0` + `Qwen2.5-VL-7B` + `qwen_image_vae`)
+- **Node `10` (`ImageScaleToTotalPixels`, `megapixels: 0.95`) → `11` (`VAEEncode`) → `24`/`26` (`ReferenceLatent`)**
+- **Node `12` (`TextEncodeQwenImageEditPlus`)**：由 `buildOutfitSynthesizePrompt(...)` 按真实穿戴顺序动态组装，保留全部单品颜色/材质/版型，统一柔和棚拍光影并消除拼贴边缘与人物头脸四肢
+- **Node `18`** (`EmptySD3LatentImage`)：`896 × 1120`（4:5 标准人台套装画幅）
+- **Node `14` (`KSampler`: `steps: 4, cfg: 1.0, euler/simple`) → `15` (`VAEDecode`) → `16` (`SaveImage`, `atelier/outfit_synth`)**
+
+### 6.2 `<COMFYUI_HOST>:8188` 串行实测结果
+
+测试输入：跨单品 2D 拼图合成测试图（上身 `AUT-0001` + 下搭/鞋包 `SPR-0001` 拼接，`896 × 1120` 暖米灰底），`seed: 20261208`：
+- **实测耗时**：`117.84s`（通过 `ComfySerialQueue` 单任务串行执行，冷热换入无 OOM）
+- **合成输出（Node `16`）**：`896 × 1120` RGB PNG（`396,574 bytes`），拼贴接缝与杂乱边缘完全融合为自然立体隐形人台叠穿造型，无人物五官/颈部皮肤/四肢暴露，暖米灰棚拍背景干净均匀
+- **资产升级策略**：完成后后端保留原始 `collageAssetId` 供回看拼图，并将 `synthesizedAssetId` 与 `canonicalAssetId` 同步升级为该 3D 合成成片，供后续真人 AI 试穿直接作为高保真参考图 2 使用。

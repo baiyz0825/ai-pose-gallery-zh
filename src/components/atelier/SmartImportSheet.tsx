@@ -11,6 +11,7 @@ import {
 import { Icon } from '@/components/atelier/Icons'
 import { t } from '@/i18n'
 import { normalizeCategoryToZh } from '@/lib/composeRules'
+import type { GarmentAttributes, GarmentFit, GarmentLength, GarmentThickness } from '@/lib/garmentMeta'
 import type { SmartImportDraft, StandardizeStatus, WardrobeSeason } from '@/types/wardrobe'
 
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024
@@ -30,8 +31,10 @@ interface DraftRow {
   season: WardrobeSeason
   colorHex?: string
   colorName?: string
+  size?: string
   material?: string
   tags?: string[]
+  attributes?: GarmentAttributes
   confidence: number
   selected: boolean
   duplicate?: boolean
@@ -56,8 +59,10 @@ function mergeRemoteDrafts(prev: DraftRow[], remoteDrafts: SmartImportDraft[]): 
       season: local?.season ?? (remote.season || '四季'),
       colorHex: remote.colorHex ?? local?.colorHex,
       colorName: remote.colorName ?? local?.colorName,
-      material: remote.material ?? local?.material,
+      size: local?.size ?? remote.size,
+      material: local?.material ?? remote.material,
       tags: remote.tags ?? local?.tags,
+      attributes: local?.attributes ?? remote.attributes,
       confidence: remote.confidence,
       selected: local?.selected ?? true,
       duplicate: remote.duplicate,
@@ -87,6 +92,7 @@ export function SmartImportSheet({
   const [standardizing, setStandardizing] = useState(false)
   const [stdProgress, setStdProgress] = useState<{ total: number; completed: number; failed: number; running: number } | null>(null)
   const [statusHint, setStatusHint] = useState('')
+  const [expandedMetaIds, setExpandedMetaIds] = useState<string[]>([])
 
   // Quick manual upload fallback state if user wants a single direct item
   const [quickFile, setQuickFile] = useState<File | null>(null)
@@ -147,6 +153,8 @@ export function SmartImportSheet({
           ...(d.category ? { category: d.category } : {}),
           ...(d.colorName ? { colorName: d.colorName } : {}),
           ...(d.material ? { material: d.material } : {}),
+          ...(d.size ? { size: d.size } : {}),
+          ...(d.attributes ? { attributes: d.attributes } : {}),
         }))
       const session = await startImportStandardize(sessionId, targetDraftIds, draftOverrides)
       setDrafts((prev) => mergeRemoteDrafts(prev, session.drafts))
@@ -261,8 +269,10 @@ export function SmartImportSheet({
           standardizedAssetId: d.standardizedAssetId ?? undefined,
           colorHex: d.colorHex,
           colorName: d.colorName,
+          size: d.size,
           material: d.material,
           tags: d.tags,
+          attributes: d.attributes,
         })),
       })
       await Promise.all([
@@ -490,6 +500,26 @@ export function SmartImportSheet({
                             {t('优化失败')}
                           </span>
                         )}
+                        {d.material && <span className="meta-tag-pill">{d.material}</span>}
+                        {d.attributes?.fit && <span className="meta-tag-pill">{d.attributes.fit}</span>}
+                        {d.attributes?.thickness && <span className="meta-tag-pill">{d.attributes.thickness}</span>}
+                        {typeof d.attributes?.tempMin === 'number' && typeof d.attributes?.tempMax === 'number' && (
+                          <span className="meta-tag-pill">
+                            {d.attributes.tempMin}–{d.attributes.tempMax}°C
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="chip-btn sm"
+                          style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                          onClick={() =>
+                            setExpandedMetaIds((prev) =>
+                              prev.includes(d.id) ? prev.filter((id) => id !== d.id) : [...prev, d.id],
+                            )
+                          }
+                        >
+                          {expandedMetaIds.includes(d.id) ? t('收起细项') : t('细项')}
+                        </button>
                         {sessionId && !isBusy && d.standardizeStatus !== 'done' && (
                           <button
                             type="button"
@@ -502,6 +532,108 @@ export function SmartImportSheet({
                           </button>
                         )}
                       </div>
+                      {expandedMetaIds.includes(d.id) && (
+                        <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg bg-[rgba(40,36,30,0.04)] p-2">
+                          <input
+                            className="field-input sm"
+                            placeholder={t('材质（如：纯棉、羊毛）')}
+                            value={d.material ?? ''}
+                            onChange={(e) =>
+                              setDrafts((prev) =>
+                                prev.map((x) => (x.id === d.id ? { ...x, material: e.target.value } : x)),
+                              )
+                            }
+                          />
+                          <input
+                            className="field-input sm"
+                            placeholder={t('尺码（如：M / 42）')}
+                            value={d.size ?? ''}
+                            onChange={(e) =>
+                              setDrafts((prev) =>
+                                prev.map((x) => (x.id === d.id ? { ...x, size: e.target.value } : x)),
+                              )
+                            }
+                          />
+                          <select
+                            className="field-select compact"
+                            style={{ height: 28, fontSize: 12 }}
+                            value={d.attributes?.thickness ?? '适中'}
+                            onChange={(e) =>
+                              setDrafts((prev) =>
+                                prev.map((x) =>
+                                  x.id === d.id
+                                    ? {
+                                        ...x,
+                                        attributes: {
+                                          ...(x.attributes ?? {}),
+                                          thickness: e.target.value as GarmentThickness,
+                                        },
+                                      }
+                                    : x,
+                                ),
+                              )
+                            }
+                          >
+                            {(['轻薄', '适中', '加厚'] as GarmentThickness[]).map((th) => (
+                              <option key={th} value={th}>
+                                {th}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            className="field-select compact"
+                            style={{ height: 28, fontSize: 12 }}
+                            value={d.attributes?.sleeveOrLength ?? '常规'}
+                            onChange={(e) =>
+                              setDrafts((prev) =>
+                                prev.map((x) =>
+                                  x.id === d.id
+                                    ? {
+                                        ...x,
+                                        attributes: {
+                                          ...(x.attributes ?? {}),
+                                          sleeveOrLength: e.target.value as GarmentLength,
+                                        },
+                                      }
+                                    : x,
+                                ),
+                              )
+                            }
+                          >
+                            {(['无袖', '短款', '常规', '中长', '长款'] as GarmentLength[]).map((len) => (
+                              <option key={len} value={len}>
+                                {len}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            className="field-select compact col-span-2"
+                            style={{ height: 28, fontSize: 12 }}
+                            value={d.attributes?.fit ?? '合身'}
+                            onChange={(e) =>
+                              setDrafts((prev) =>
+                                prev.map((x) =>
+                                  x.id === d.id
+                                    ? {
+                                        ...x,
+                                        attributes: {
+                                          ...(x.attributes ?? {}),
+                                          fit: e.target.value as GarmentFit,
+                                        },
+                                      }
+                                    : x,
+                                ),
+                              )
+                            }
+                          >
+                            {(['修身', '合身', '宽松'] as GarmentFit[]).map((fit) => (
+                              <option key={fit} value={fit}>
+                                {t('版型：{fit}', { fit })}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )

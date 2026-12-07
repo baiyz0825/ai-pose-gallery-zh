@@ -13,6 +13,11 @@ import { ComfyUnavailableError } from '../render/comfyClient.js';
 import type { ComfySerialQueue } from '../render/comfyQueue.js';
 import { SettingsService } from '../settings/settingsService.js';
 import { CategoryRepository } from './categoryRepository.js';
+import {
+  extractGarmentAttributes,
+  normalizeGarmentAttributes,
+  type GarmentAttributes,
+} from './garmentMeta.js';
 import { standardizeSingleGarment } from './garmentStandardizer.js';
 import type { WardrobeSeason } from './wardrobeRepository.js';
 import { WardrobeService, type WardrobeItemView } from './wardrobeService.js';
@@ -72,8 +77,10 @@ export type SmartImportDraft = {
   season: WardrobeSeason;
   colorHex: string;
   colorName: string;
+  size?: string;
   material: string;
   tags: string[];
+  attributes?: GarmentAttributes;
   confidence: number;
   duplicate: boolean;
   duplicateItemId?: string;
@@ -655,8 +662,10 @@ export function parseFlorence2Caption(
   season: WardrobeSeason;
   colorHex: string;
   colorName: string;
+  size?: string;
   material: string;
   tags: string[];
+  attributes?: GarmentAttributes;
   confidence: number;
 }> {
   const sections = captionText
@@ -702,6 +711,7 @@ export function parseFlorence2Caption(
     colorName: string;
     material: string;
     tags: string[];
+    attributes: GarmentAttributes;
     confidence: number;
   }> = [];
 
@@ -744,6 +754,16 @@ export function parseFlorence2Caption(
         ),
       );
 
+      const attributes = extractGarmentAttributes({
+        name,
+        category: rule.category,
+        season,
+        material,
+        colorName: color.colorName,
+        tags,
+        enCaption: phrase,
+      });
+
       results.push({
         name,
         category: rule.category,
@@ -752,6 +772,7 @@ export function parseFlorence2Caption(
         colorName: color.colorName,
         material,
         tags,
+        attributes,
         confidence: structuredSection ? 86 : 80,
       });
     }
@@ -868,14 +889,17 @@ export class SmartImportService {
         colorName: string;
         material: string;
         tags: string[];
+        attributes?: GarmentAttributes;
         confidence: number;
       }> = [];
 
       const vlmConfig = this.settings.getRawVlmConfig();
+      const vlmModel = this.settings.getRawVlmModel();
       if (vlmConfig.endpoint) {
         const vlmItems = await this.tryRunVlm(
           vlmConfig.endpoint,
           vlmConfig.apiKey,
+          vlmModel,
           asset,
           assetBytes,
           sampledColor,
@@ -906,15 +930,24 @@ export class SmartImportService {
       }
 
       if (recognizedItems.length === 0) {
+        const fallbackName = `${sampledColor.colorName.replace(/色$/, '')}衣物单品`;
+        const fallbackTags = ['待确认', '本地录入'];
         recognizedItems = [
           {
-            name: `${sampledColor.colorName.replace(/色$/, '')}衣物单品`,
+            name: fallbackName,
             category: '上衣',
             season: '四季',
             colorHex: sampledColor.colorHex,
             colorName: sampledColor.colorName,
             material: '',
-            tags: ['待确认', '本地录入'],
+            tags: fallbackTags,
+            attributes: extractGarmentAttributes({
+              name: fallbackName,
+              category: '上衣',
+              season: '四季',
+              colorName: sampledColor.colorName,
+              tags: fallbackTags,
+            }),
             confidence: 70,
           },
         ];
@@ -945,6 +978,7 @@ export class SmartImportService {
           colorName: item.colorName,
           material: item.material,
           tags: item.tags,
+          ...(item.attributes ? { attributes: item.attributes } : {}),
           confidence: item.confidence,
           duplicate: Boolean(duplicateItemId),
           ...(duplicateItemId ? { duplicateItemId } : {}),
@@ -1016,6 +1050,16 @@ export class SmartImportService {
         if (rawItem.size !== undefined) payload.size = rawItem.size;
         if (rawItem.material !== undefined) payload.material = rawItem.material;
         if (rawItem.tags !== undefined) payload.tags = rawItem.tags;
+        if (rawItem.attributes !== undefined) {
+          payload.attributes =
+            normalizeGarmentAttributes(rawItem.attributes, {
+              name: typeof rawItem.name === 'string' ? rawItem.name : undefined,
+              category: typeof normalizedCategory === 'string' ? normalizedCategory : '上衣',
+              season: typeof rawItem.season === 'string' ? rawItem.season : '四季',
+              colorName: typeof rawItem.colorName === 'string' ? rawItem.colorName : undefined,
+              material: typeof rawItem.material === 'string' ? rawItem.material : undefined,
+            }) ?? rawItem.attributes;
+        }
 
         results.push(this.wardrobe.create(payload));
       }
@@ -1068,6 +1112,8 @@ export class SmartImportService {
       category?: string;
       colorName?: string;
       material?: string;
+      size?: string;
+      attributes?: GarmentAttributes;
     };
     const overridesById = new Map<string, DraftOverride>();
     if (isRecord(input) && input.draftOverrides !== undefined) {
@@ -1092,6 +1138,8 @@ export class SmartImportService {
           category: readOptional(entry.category, 'category'),
           colorName: readOptional(entry.colorName, 'colorName'),
           material: readOptional(entry.material, 'material'),
+          size: readOptional(entry.size, 'size'),
+          ...(isRecord(entry.attributes) ? { attributes: normalizeGarmentAttributes(entry.attributes) } : {}),
         });
       }
     }
@@ -1100,15 +1148,34 @@ export class SmartImportService {
     const current = this.getSession(sessionId);
     const updatedDrafts = current.drafts.map((draft) => {
       const ov = overridesById.get(draft.id);
+      const mergedName = ov?.name ?? draft.name;
+      const mergedCategory = ov?.category !== undefined
+        ? normalizeCategoryName(ov.category, acceptedCategories)
+        : draft.category;
+      const mergedColorName = ov?.colorName ?? draft.colorName;
+      const mergedMaterial = ov?.material ?? draft.material;
       const patchedDraft: SmartImportDraft = ov
         ? {
             ...draft,
-            ...(ov.name !== undefined ? { name: ov.name } : {}),
-            ...(ov.category !== undefined
-              ? { category: normalizeCategoryName(ov.category, acceptedCategories) }
-              : {}),
-            ...(ov.colorName !== undefined ? { colorName: ov.colorName } : {}),
-            ...(ov.material !== undefined ? { material: ov.material } : {}),
+            name: mergedName,
+            category: mergedCategory,
+            colorName: mergedColorName,
+            material: mergedMaterial,
+            ...(ov.size !== undefined ? { size: ov.size } : {}),
+            attributes: normalizeGarmentAttributes(
+              {
+                ...(draft.attributes ?? {}),
+                ...(ov.attributes ?? {}),
+                zhPrompt: ov.attributes?.zhPrompt,
+              },
+              {
+                name: mergedName,
+                category: mergedCategory,
+                season: draft.season,
+                colorName: mergedColorName,
+                material: mergedMaterial,
+              },
+            ),
           }
         : draft;
       const targeted = draftIdsFilter ? draftIdsFilter.has(patchedDraft.id) : patchedDraft.standardizeStatus !== 'done';
@@ -1230,6 +1297,7 @@ export class SmartImportService {
             category: nextDraft.category,
             colorName: nextDraft.colorName,
             material: nextDraft.material,
+            attributes: nextDraft.attributes,
           },
           pollIntervalMs: this.pollIntervalMs,
           timeoutMs: this.standardizeTimeoutMs,
@@ -1291,6 +1359,7 @@ export class SmartImportService {
           category: item.currentVersion.category ?? '上衣',
           colorName: item.colorName,
           material: item.material,
+          attributes: normalizeGarmentAttributes(item.currentVersion.attributes),
         },
         pollIntervalMs: this.pollIntervalMs,
         timeoutMs: this.standardizeTimeoutMs,
@@ -1449,6 +1518,7 @@ export class SmartImportService {
   private async tryRunVlm(
     endpoint: string,
     apiKey: string,
+    configuredModel: string,
     asset: AssetRecord,
     bytes: Buffer,
     fallbackColor: { colorHex: string; colorName: string },
@@ -1457,6 +1527,7 @@ export class SmartImportService {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.min(VLM_TIMEOUT_MS, this.perImageTimeoutMs));
     try {
+      const resolvedModel = await this.settings.resolveVlmModel(endpoint, apiKey, configuredModel);
       const cleanEndpoint = endpoint.replace(/\/+$/, '');
       const chatUrl = cleanEndpoint.endsWith('/chat/completions')
         ? cleanEndpoint
@@ -1474,7 +1545,7 @@ export class SmartImportService {
         headers,
         signal: controller.signal,
         body: JSON.stringify({
-          model: 'gpt-4o-mini',
+          model: resolvedModel,
           temperature: 0.2,
           messages: [
             {
@@ -1482,7 +1553,7 @@ export class SmartImportService {
               content: [
                 {
                   type: 'text',
-                  text: 'Analyze all clothing items in this image and return ONLY a JSON array of objects with fields: name (Chinese), category (one of 外套/上衣/内搭/内衣/下装/连衣裙/袜饰/鞋履/包袋/帽子/配饰/其他), season (春秋/夏季/冬季/四季), colorName (Chinese), colorHex (#RRGGBB), material (Chinese), tags (string[]), confidence (0-100).',
+                  text: 'Analyze all clothing items in this image and return ONLY a JSON array of objects with fields: name (Chinese), category (one of 外套/上衣/内搭/内衣/下装/连衣裙/袜饰/鞋履/包袋/帽子/配饰/其他), season (春秋/夏季/冬季/四季), colorName (Chinese), colorHex (#RRGGBB), material (Chinese), thickness (轻薄/适中/加厚), sleeveOrLength (无袖/短款/常规/中长/长款), fit (修身/合身/宽松), tempMin (integer °C), tempMax (integer °C), weatherFlags (array subset of 防风/防水/透气/怕雨), formality (1-5 integer), enPrompt (short English visual caption), tags (string[]), confidence (0-100).',
                 },
                 {
                   type: 'image_url',
@@ -1535,9 +1606,17 @@ export class SmartImportService {
           const tags = Array.isArray(entry.tags)
             ? entry.tags.filter((t): t is string => typeof t === 'string' && t.trim() !== '').map((t) => t.trim()).slice(0, 12)
             : [];
+          const attributes = normalizeGarmentAttributes(entry, {
+            name,
+            category,
+            season,
+            colorName,
+            material,
+            tags,
+          });
           const rawConf = typeof entry.confidence === 'number' && Number.isFinite(entry.confidence) ? entry.confidence : 90;
           const confidence = Math.max(10, Math.min(100, Math.round(rawConf)));
-          return { name, category, season, colorHex, colorName, material, tags, confidence };
+          return { name, category, season, colorHex, colorName, material, tags, attributes, confidence };
         });
 
       return drafts.length > 0 ? drafts : undefined;

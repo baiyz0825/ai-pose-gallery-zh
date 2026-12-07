@@ -752,15 +752,19 @@ test('T4.1 async session & item standardization produce white-bg + normalized cu
           name: stdDraft.name,
           category: stdDraft.category,
           season: stdDraft.season,
+          size: 'M',
           assetId: stdDraft.assetId,
           cutoutAssetId: stdDraft.cutoutAssetId,
           standardizedAssetId: stdDraft.standardizedAssetId,
+          attributes: stdDraft.attributes,
         },
       ],
     });
     const createdItem = committed.items[0]!;
     assert.equal(createdItem.currentVersion.standardizedAssetId, stdDraft.standardizedAssetId);
     assert.ok(createdItem.currentVersion.standardizedContentUrl?.includes(stdDraft.standardizedAssetId!));
+    assert.equal(createdItem.size, 'M');
+    assert.ok(createdItem.currentVersion.attributes && typeof createdItem.currentVersion.attributes === 'object');
 
     // Also verify existing item async standardization
     const itemJob = service.startItemStandardize(createdItem.id);

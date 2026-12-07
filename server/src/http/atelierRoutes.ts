@@ -2,10 +2,12 @@ import type { IncomingMessage } from 'node:http';
 import { CalendarService, CalendarServiceError } from '../calendar/calendarService.js';
 import { CreditsService } from '../credits/creditsService.js';
 import { InspirationService, InspirationServiceError } from '../inspiration/inspirationService.js';
+import { OutfitSynthesizerError, OutfitSynthesizerService } from '../outfit/outfitSynthesizer.js';
 import { RecommendationService, RecommendationServiceError } from '../recommend/recommendationService.js';
 import { ReferencesService, ReferencesServiceError } from '../references/referencesService.js';
 import { SettingsService, SettingsServiceError } from '../settings/settingsService.js';
 import { SmartImportService, SmartImportServiceError } from '../wardrobe/smartImportService.js';
+import { WeatherService } from '../weather/weatherService.js';
 import {
   decodePathPart,
   httpError,
@@ -93,6 +95,20 @@ function mapAtelierError(error: unknown): never {
         throw httpError(422, 'IMPORT_VALIDATION_ERROR', error.message);
     }
   }
+  if (error instanceof OutfitSynthesizerError) {
+    switch (error.code) {
+      case 'OUTFIT_NOT_FOUND':
+        throw httpError(404, 'OUTFIT_NOT_FOUND', error.message);
+      case 'JOB_NOT_FOUND':
+        throw httpError(404, 'SYNTHESIZE_JOB_NOT_FOUND', error.message);
+      case 'CONFIGURATION_REQUIRED':
+        throw httpError(503, 'CONFIGURATION_REQUIRED', error.message);
+      case 'ASSET_NOT_FOUND':
+        throw httpError(422, 'ASSET_NOT_FOUND', error.message);
+      case 'VALIDATION_ERROR':
+        throw httpError(422, 'SYNTHESIZE_VALIDATION_ERROR', error.message);
+    }
+  }
   if (error instanceof RecommendationServiceError) {
     throw httpError(422, 'RECOMMENDATION_VALIDATION_ERROR', error.message);
   }
@@ -111,7 +127,14 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
     getComfyClient: ctx.getComfyClient,
     comfyQueue: ctx.comfyQueue,
   });
+  const outfitSynth = new OutfitSynthesizerService({
+    database: ctx.database,
+    contentStore: ctx.contentStore,
+    getComfyClient: ctx.getComfyClient,
+    comfyQueue: ctx.comfyQueue,
+  });
   const recommendations = new RecommendationService(ctx.database);
+  const weather = new WeatherService();
 
   const router: SubRouter = async (request, response, url, path, method) => {
     try {
@@ -249,11 +272,38 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
         return true;
       }
 
-      // 6. RAG Recommendations (/api/recommendations/query)
+      // 6. RAG Recommendations, Agent Chat, Weather & 3D Outfit Synthesis
+      if (method === 'GET' && path === '/api/weather') {
+        const cityParam = url.searchParams.get('city')?.trim();
+        const targetCity = cityParam || settings.get().weatherCity || '上海';
+        const data = await weather.getCityWeather(targetCity);
+        sendJson(response, 200, { data });
+        return true;
+      }
+
+      const outfitSynthJobMatch = /^\/api\/outfits\/synthesize-jobs\/([^/]+)$/.exec(path);
+      if (method === 'GET' && outfitSynthJobMatch) {
+        const jobId = decodePathPart(outfitSynthJobMatch[1]!);
+        sendJson(response, 200, { data: outfitSynth.getJob(jobId) });
+        return true;
+      }
+      const outfitSynthStartMatch = /^\/api\/outfits\/([^/]+)\/synthesize$/.exec(path);
+      if (method === 'POST' && outfitSynthStartMatch) {
+        const outfitId = decodePathPart(outfitSynthStartMatch[1]!);
+        sendJson(response, 202, { data: outfitSynth.startOutfitSynthesize(outfitId) });
+        return true;
+      }
+
       if (method === 'POST' && path === '/api/recommendations/query') {
         const body = await readOptionalJsonBody(request);
         const results = await recommendations.query(body ?? {});
         sendJson(response, 200, { data: results });
+        return true;
+      }
+      if (method === 'POST' && path === '/api/recommendations/chat') {
+        const body = await readJsonBody(request);
+        const result = await recommendations.chat(body);
+        sendJson(response, 200, { data: result });
         return true;
       }
 

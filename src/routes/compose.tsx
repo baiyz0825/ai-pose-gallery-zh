@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import { createOutfit } from '@/api/outfits'
+import { createOutfit, startOutfitSynthesize } from '@/api/outfits'
 import { Icon } from '@/components/atelier/Icons'
 import {
   type BoardTransform,
@@ -18,6 +18,7 @@ import {
   getWardrobeItemImage,
   OUTFIT_SCENES,
 } from '@/lib/composeRules'
+import { aggregateOutfitMetaClient } from '@/lib/garmentMeta'
 import { exportAndUploadOutfitComposite } from '@/lib/outfitCanvasExport'
 import { useAtelier } from '@/store/atelierStore'
 import type { OutfitScene } from '@/types/atelier'
@@ -60,6 +61,7 @@ function ComposeAtelierPage() {
   const [saveName, setSaveName] = useState('')
   const [saveScene, setSaveScene] = useState<OutfitScene>('日常通勤')
   const [savingOutfit, setSavingOutfit] = useState(false)
+  const [autoSynthesize, setAutoSynthesize] = useState(false)
   const [draggingId, setDraggingId] = useState<string | null>(null)
 
   const dragStart = useRef<{
@@ -183,6 +185,7 @@ function ComposeAtelierPage() {
   }, [activeWardrobe, currentCat, pickerQuery])
 
   const derivedMeta = useMemo(() => deriveOutfitMetadata(activeItems), [activeItems])
+  const aggMeta = useMemo(() => aggregateOutfitMetaClient(activeItems), [activeItems])
 
   const handleSaveOutfit = async () => {
     if (activeItems.length === 0) {
@@ -200,7 +203,7 @@ function ComposeAtelierPage() {
         name,
         scene: saveScene,
         season: derivedMeta.season,
-        tempRange: derivedMeta.tempRange,
+        tempRange: aggMeta.tempRange || derivedMeta.tempRange,
         styleTags: derivedMeta.styleTags,
         notes: `${activeItems.map((i) => i.currentVersion.name).slice(0, 3).join(' + ')}（无头人台原图，尚未试穿）`,
         canonicalAssetId: composite.id,
@@ -215,7 +218,14 @@ function ComposeAtelierPage() {
         { outfitId: created.id, outfitVersionId: created.currentVersion.id, recordHistory: false },
       )
       setSaveSheetOpen(false)
-      toast.success(t('已存入衣橱套装「{name}」', { name: created.name }))
+      if (autoSynthesize) {
+        void startOutfitSynthesize(created.id)
+          .then(() => queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] }))
+          .catch(() => undefined)
+        toast.success(t('已存入衣橱「{name}」，AI 立体合成已在后台排队', { name: created.name }))
+      } else {
+        toast.success(t('已存入衣橱套装「{name}」', { name: created.name }))
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('保存套装失败'))
     } finally {
@@ -672,12 +682,19 @@ function ComposeAtelierPage() {
               </div>
               <div className="confirm-meta">
                 <strong>{t('自动生成元数据')}</strong>
-                <span>{t('适穿温区：{range}', { range: derivedMeta.tempRange })}</span>
+                <span>{t('适穿温区：{range}', { range: aggMeta.tempRange || derivedMeta.tempRange })}</span>
                 <div className="confirm-chips">
+                  <span>{aggMeta.colorHarmonyLabel}</span>
+                  {aggMeta.silhouetteNote && <span>{aggMeta.silhouetteNote}</span>}
                   {derivedMeta.styleTags.map((tag) => (
                     <span key={tag}>{tag}</span>
                   ))}
                 </div>
+                {aggMeta.weatherWarning && (
+                  <small className="mt-1 block text-xs" style={{ color: '#9c5a20' }}>
+                    {aggMeta.weatherWarning}
+                  </small>
+                )}
               </div>
             </div>
 
@@ -706,6 +723,14 @@ function ComposeAtelierPage() {
                   ))}
                 </div>
               </div>
+              <label className="mt-1 flex cursor-pointer items-center gap-2 text-xs text-[var(--ink-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={autoSynthesize}
+                  onChange={(e) => setAutoSynthesize(e.target.checked)}
+                />
+                <span>{t('保存后在后台触发 AI 3D 立体套装合成（不影响立即可用拼图）')}</span>
+              </label>
             </div>
 
             <div className="sheet-actions">

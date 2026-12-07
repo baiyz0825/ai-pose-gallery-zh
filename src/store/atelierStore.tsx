@@ -32,6 +32,7 @@ import {
   isItemArchived,
 } from '@/lib/composeRules'
 import { exportAndUploadOutfitComposite } from '@/lib/outfitCanvasExport'
+import { buildTryOnPromptClient } from '@/lib/garmentMeta'
 import { portraitStyle, portraitTitle, poseName } from '@/i18n'
 import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
 import { resolveReferenceAssetId } from '@/lib/referenceAssets'
@@ -652,6 +653,16 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
 
         const targetOutfitId = resolved.outfitId
         const targetOutfitVersionId = resolved.outfitVersionId
+        const matchedOutfit = targetOutfitId
+          ? (outfitsQueryRes.data ?? []).find((o) => o.id === targetOutfitId)
+          : undefined
+        const resolvedPrompt =
+          options?.prompt?.trim() ||
+          buildTryOnPromptClient(items, {
+            scene: matchedOutfit?.scene,
+            userProfile: settings.userProfile,
+            outfitPrompt: matchedOutfit?.aggregatedMeta?.outfitPrompt,
+          })
         const seedNumber =
           options?.seed ??
           (Number.isSafeInteger(Number(studioRun.seed)) && Number(studioRun.seed) > 0
@@ -663,7 +674,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
           poseAssetId,
           quality: q,
           seed: seedNumber,
-          ...(options?.prompt?.trim() ? { prompt: options.prompt.trim() } : {}),
+          prompt: resolvedPrompt,
         }
 
         let payload
@@ -736,6 +747,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       queryClient,
       remainingCredits,
       selectedQuality,
+      settings.userProfile,
       sourceOutfitId,
       sourceOutfitVersionId,
       studioRun.seed,

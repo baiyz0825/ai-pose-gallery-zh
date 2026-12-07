@@ -1,5 +1,6 @@
 import type { SqliteDatabase } from '../db/database.js';
 import { utcNow } from '../db/database.js';
+import type { UserProfile } from '../wardrobe/garmentMeta.js';
 
 export const DEFAULT_PORTRAIT_REF = 'builtin:f71f980dde3';
 export const DEFAULT_POSE_REF = 'builtin:full_single_P015_front';
@@ -14,9 +15,12 @@ export type AppSettingsView = {
   quality: RenderQualitySetting;
   weeklyBudget: number;
   vlmEndpoint: string;
+  vlmModel: string;
   hasVlmKey: boolean;
   vlmApiKeyMasked: string;
   comfyEndpoint: string;
+  weatherCity: string;
+  userProfile: UserProfile;
   notifyDone: boolean;
   notifyIdle: boolean;
   advancedProviders?: unknown;
@@ -26,6 +30,7 @@ export type TestConnectionResult = {
   ok: boolean;
   latencyMs: number;
   info: string;
+  models?: string[];
 };
 
 export type SettingsFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -37,11 +42,69 @@ const ALLOWED_UPDATE_FIELDS = new Set([
   'weeklyBudget',
   'vlmEndpoint',
   'vlmApiKey',
+  'vlmModel',
   'comfyEndpoint',
+  'weatherCity',
+  'userProfile',
   'notifyDone',
   'notifyIdle',
   'advancedProviders',
 ]);
+
+const VALID_GENDERS = new Set(['女', '男', '中性']);
+const VALID_BODY_TYPES = new Set(['标准', '梨形', '沙漏', '苹果', 'H型', '偏瘦', '微胖']);
+const VALID_SKIN_TONES = new Set(['冷白', '自然中性', '暖黄', '小麦']);
+const VALID_THERMAL_PREFS = new Set(['偏怕冷', '正常', '偏怕热']);
+
+function normalizeUserProfile(raw: unknown): UserProfile {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const out: UserProfile = {};
+  if (typeof obj.gender === 'string' && VALID_GENDERS.has(obj.gender)) {
+    out.gender = obj.gender as UserProfile['gender'];
+  }
+  if (typeof obj.heightCm === 'number' && Number.isFinite(obj.heightCm) && obj.heightCm >= 120 && obj.heightCm <= 220) {
+    out.heightCm = Math.round(obj.heightCm);
+  }
+  if (typeof obj.bodyType === 'string' && VALID_BODY_TYPES.has(obj.bodyType)) {
+    out.bodyType = obj.bodyType as UserProfile['bodyType'];
+  }
+  if (typeof obj.skinTone === 'string' && VALID_SKIN_TONES.has(obj.skinTone)) {
+    out.skinTone = obj.skinTone as UserProfile['skinTone'];
+  }
+  if (typeof obj.thermalPref === 'string' && VALID_THERMAL_PREFS.has(obj.thermalPref)) {
+    out.thermalPref = obj.thermalPref as UserProfile['thermalPref'];
+  }
+  if (obj.defaultSizes && typeof obj.defaultSizes === 'object' && !Array.isArray(obj.defaultSizes)) {
+    const s = obj.defaultSizes as Record<string, unknown>;
+    const top = typeof s.top === 'string' ? s.top.trim().slice(0, 16) : '';
+    const bottom = typeof s.bottom === 'string' ? s.bottom.trim().slice(0, 16) : '';
+    const shoes = typeof s.shoes === 'string' ? s.shoes.trim().slice(0, 16) : '';
+    if (top || bottom || shoes) {
+      out.defaultSizes = {
+        ...(top ? { top } : {}),
+        ...(bottom ? { bottom } : {}),
+        ...(shoes ? { shoes } : {}),
+      };
+    }
+  }
+  if (Array.isArray(obj.preferredStyles)) {
+    out.preferredStyles = obj.preferredStyles
+      .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      .map((v) => v.trim().slice(0, 24))
+      .slice(0, 12);
+  }
+  if (Array.isArray(obj.avoidTags)) {
+    out.avoidTags = obj.avoidTags
+      .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      .map((v) => v.trim().slice(0, 24))
+      .slice(0, 12);
+  }
+  if (typeof obj.portraitNote === 'string' && obj.portraitNote.trim() !== '') {
+    out.portraitNote = obj.portraitNote.trim().slice(0, 120);
+  }
+  return out;
+}
 
 const VALID_QUALITIES = new Set<RenderQualitySetting>(['fast', 'standard', 'hd']);
 
@@ -108,6 +171,7 @@ function validateHttpUrl(raw: string, field: string, allowEmpty = false): string
 
 export class SettingsService {
   private readonly fetchImpl: SettingsFetch;
+  private readonly discoveredModelCache = new Map<string, { model: string; expiresAt: number }>();
 
   public constructor(
     private readonly database: SqliteDatabase,
@@ -118,7 +182,9 @@ export class SettingsService {
 
   public get(): AppSettingsView {
     const stored = this.readAllRaw();
-    const vlmKey = this.getRawVlmConfig().apiKey;
+    const rawVlm = this.getRawVlmConfig();
+    const vlmModel = this.getRawVlmModel();
+    const vlmKey = rawVlm.apiKey;
     const envComfy = (process.env.COMFYUI_URL ?? '').trim().replace(/\/+$/, '');
 
     const view: AppSettingsView = {
@@ -139,12 +205,18 @@ export class SettingsService {
           ? stored.weeklyBudget
           : DEFAULT_WEEKLY_BUDGET,
       vlmEndpoint: typeof stored.vlmEndpoint === 'string' ? stored.vlmEndpoint : '',
+      vlmModel,
       hasVlmKey: vlmKey.trim().length > 0,
       vlmApiKeyMasked: maskApiKey(vlmKey),
       comfyEndpoint:
         typeof stored.comfyEndpoint === 'string'
           ? stored.comfyEndpoint
           : envComfy,
+      weatherCity:
+        typeof stored.weatherCity === 'string' && stored.weatherCity.trim() !== ''
+          ? stored.weatherCity.trim()
+          : '上海',
+      userProfile: normalizeUserProfile(stored.userProfile),
       notifyDone: typeof stored.notifyDone === 'boolean' ? stored.notifyDone : true,
       notifyIdle: typeof stored.notifyIdle === 'boolean' ? stored.notifyIdle : true,
     };
@@ -156,6 +228,11 @@ export class SettingsService {
     return view;
   }
 
+  public getUserProfile(): UserProfile {
+    const stored = this.readAllRaw();
+    return normalizeUserProfile(stored.userProfile);
+  }
+
   public getRawVlmConfig(): { endpoint: string; apiKey: string } {
     const stored = this.readAllRaw();
     const endpoint = typeof stored.vlmEndpoint === 'string' ? stored.vlmEndpoint.trim() : '';
@@ -164,6 +241,48 @@ export class SettingsService {
     const endpointOrigin = getOrigin(endpoint);
     const apiKey = keyOrigin && keyOrigin !== endpointOrigin ? '' : rawKey;
     return { endpoint, apiKey };
+  }
+
+  public getRawVlmModel(): string {
+    const stored = this.readAllRaw();
+    return typeof stored.vlmModel === 'string' ? stored.vlmModel.trim() : '';
+  }
+
+  public async resolveVlmModel(endpoint: string, apiKey: string, configuredModel?: string): Promise<string> {
+    const direct = (configuredModel ?? '').trim();
+    if (direct) return direct;
+    const cleanEndpoint = endpoint.trim().replace(/\/+$/, '');
+    if (!cleanEndpoint) return 'gpt-4o-mini';
+
+    const cached = this.discoveredModelCache.get(cleanEndpoint);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.model;
+    }
+
+    const probeUrl = cleanEndpoint.endsWith('/chat/completions')
+      ? cleanEndpoint.replace(/\/chat\/completions$/, '/models')
+      : `${cleanEndpoint}/models`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3_000);
+    try {
+      const headers: Record<string, string> = { accept: 'application/json' };
+      if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+      const res = await this.fetchImpl(probeUrl, { method: 'GET', headers, signal: controller.signal });
+      if (res.ok) {
+        const parsed = (await res.json()) as unknown;
+        const dataList = isRecord(parsed) && Array.isArray(parsed.data) ? parsed.data : [];
+        const firstId = isRecord(dataList[0]) && typeof dataList[0].id === 'string' ? dataList[0].id.trim() : '';
+        if (firstId) {
+          this.discoveredModelCache.set(cleanEndpoint, { model: firstId, expiresAt: Date.now() + 10 * 60_000 });
+          return firstId;
+        }
+      }
+    } catch {
+      // ignore probe failure and fall back
+    } finally {
+      clearTimeout(timer);
+    }
+    return 'gpt-4o-mini';
   }
 
   public update(input: unknown): AppSettingsView {
@@ -235,10 +354,30 @@ export class SettingsService {
       }
     }
 
+    if ('vlmModel' in input && input.vlmModel !== undefined) {
+      if (typeof input.vlmModel !== 'string') fail('vlmModel must be a string');
+      const trimmed = input.vlmModel.trim();
+      if (trimmed.length > 120) fail('vlmModel must be at most 120 characters');
+      writes.push({ key: 'vlmModel', valueJson: trimmed === '' ? null : JSON.stringify(trimmed) });
+    }
+
     if ('comfyEndpoint' in input && input.comfyEndpoint !== undefined) {
       if (typeof input.comfyEndpoint !== 'string') fail('comfyEndpoint must be a string');
       const normalized = validateHttpUrl(input.comfyEndpoint, 'comfyEndpoint', true);
       writes.push({ key: 'comfyEndpoint', valueJson: JSON.stringify(normalized) });
+    }
+
+    if ('weatherCity' in input && input.weatherCity !== undefined) {
+      if (typeof input.weatherCity !== 'string') fail('weatherCity must be a string');
+      const trimmed = input.weatherCity.trim();
+      if (trimmed.length > 40) fail('weatherCity must be at most 40 characters');
+      writes.push({ key: 'weatherCity', valueJson: trimmed === '' ? null : JSON.stringify(trimmed) });
+    }
+
+    if ('userProfile' in input && input.userProfile !== undefined) {
+      if (!isRecord(input.userProfile)) fail('userProfile must be an object');
+      const normalizedProfile = normalizeUserProfile(input.userProfile);
+      writes.push({ key: 'userProfile', valueJson: JSON.stringify(normalizedProfile) });
     }
 
     if ('notifyDone' in input && input.notifyDone !== undefined) {
@@ -372,11 +511,15 @@ export class SettingsService {
         return { ok: true, latencyMs, info };
       }
       const dataList = isRecord(parsed) && Array.isArray(parsed.data) ? parsed.data : [];
-      const firstId = isRecord(dataList[0]) && typeof dataList[0].id === 'string' ? dataList[0].id : '';
+      const models = dataList
+        .map((m) => (isRecord(m) && typeof m.id === 'string' ? m.id.trim() : ''))
+        .filter((id) => id.length > 0)
+        .slice(0, 20);
+      const firstId = models[0] ?? '';
       const info = dataList.length > 0
         ? `OpenAI-compatible (${dataList.length} models${firstId ? `: ${firstId}` : ''})`
         : 'VLM endpoint reachable';
-      return { ok: true, latencyMs, info };
+      return { ok: true, latencyMs, info, ...(models.length > 0 ? { models } : {}) };
     } catch (error) {
       const latencyMs = Math.max(1, Date.now() - start);
       const isAbort = error instanceof Error && error.name === 'AbortError';

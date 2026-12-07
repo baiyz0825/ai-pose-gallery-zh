@@ -17,6 +17,11 @@ import {
   OUTFIT_EXPORT_HEIGHT,
   OUTFIT_EXPORT_WIDTH,
 } from '../src/lib/outfitCanvasExport'
+import {
+  aggregateOutfitMetaClient,
+  buildGarmentZhPrompt,
+  buildTryOnPromptClient,
+} from '../src/lib/garmentMeta'
 import type { WardrobeCategoryRecord, WardrobeItem } from '../src/types/wardrobe'
 
 const makeItem = (
@@ -171,4 +176,35 @@ test('getWardrobeItemImage prefers cutout, then standardized white-bg, then orig
     },
   })
   assert.equal(getWardrobeItemImage(withCutout), '/api/assets/cut-3/content')
+})
+
+test('garmentMeta client aggregates multi-item layering, deduplicates zhPrompt, and builds personalized try-on prompt', () => {
+  const prompt = buildGarmentZhPrompt({
+    name: '卡其色风衣',
+    category: '外套',
+    colorName: '卡其色',
+    material: '防水棉',
+    fit: '宽松',
+  })
+  assert.equal(prompt.includes('卡其色卡其色'), false)
+  assert.ok(prompt.includes('防水棉'))
+
+  const items = [
+    makeItem('c1', '白衬衫', '上衣', { colorHex: '#FAF9F6', material: '纯棉', attributes: { tempMin: 16, tempMax: 26, fit: '合身', formality: 3 } }),
+    makeItem('c2', '卡其风衣', '外套', { colorHex: '#C5B097', material: '斜纹棉', attributes: { tempMin: 11, tempMax: 21, fit: '宽松', sleeveOrLength: '长款', weatherFlags: ['防风'] } }),
+    makeItem('c3', '直筒长裤', '下装', { colorHex: '#2B3A4A', material: '羊毛', attributes: { tempMin: 10, tempMax: 24, fit: '修身', sleeveOrLength: '长款' } }),
+  ]
+
+  const meta = aggregateOutfitMetaClient(items)
+  assert.ok(meta.weatherFlags.includes('防风'))
+  assert.ok(meta.outfitPrompt.includes('外搭'))
+  assert.ok(meta.outfitPrompt.includes('上身穿着'))
+
+  const tryOn = buildTryOnPromptClient(items, {
+    scene: '日常通勤',
+    userProfile: { gender: '女', heightCm: 165, bodyType: '沙漏' },
+  })
+  assert.ok(tryOn.includes('165cm'))
+  assert.ok(tryOn.includes('沙漏身材'))
+  assert.ok(tryOn.includes('日常通勤'))
 })

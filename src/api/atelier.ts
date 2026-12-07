@@ -6,11 +6,16 @@ import type {
   CreditsOverview,
   InspirationItem,
   RagRecommendation,
+  RecommendationChatContext,
+  RecommendationChatMessage,
+  RecommendationChatResponse,
+  RecommendationQueryPayload,
   ReferenceKind,
   ReferencesOverviewResponse,
   TestConnectionResponse,
   UpdateAppSettingsPayload,
   UserReferenceItem,
+  WeatherSnapshot,
 } from '@/types/atelier'
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
@@ -179,15 +184,31 @@ export async function testEngineConnection(payload: {
   })).data
 }
 
-/* -------------------- RAG Recommendations -------------------- */
-export async function queryRecommendations(payload: {
-  query?: string
-  scene?: string
-  weatherTemp?: number
-  preferIdle?: boolean
-  limit?: number
-}): Promise<RagRecommendation[]> {
+/* -------------------- Weather -------------------- */
+export const weatherQuery = (city?: string) =>
+  queryOptions({
+    queryKey: ['atelier', 'weather', city ?? 'auto'] as const,
+    queryFn: async () => {
+      const qs = city?.trim() ? `?city=${encodeURIComponent(city.trim())}` : ''
+      return (await requestJson<{ data: WeatherSnapshot }>(`/api/weather${qs}`)).data
+    },
+    staleTime: 10 * 60_000,
+  })
+
+/* -------------------- RAG Recommendations & Multi-turn Chat -------------------- */
+export async function queryRecommendations(payload: RecommendationQueryPayload): Promise<RagRecommendation[]> {
   return (await requestJson<{ data: RagRecommendation[] }>('/api/recommendations/query', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  })).data
+}
+
+export async function chatRecommendations(payload: {
+  messages: RecommendationChatMessage[]
+  context?: RecommendationChatContext
+}): Promise<RecommendationChatResponse> {
+  return (await requestJson<{ data: RecommendationChatResponse }>('/api/recommendations/chat', {
     method: 'POST',
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),

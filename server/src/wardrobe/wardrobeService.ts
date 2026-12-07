@@ -198,7 +198,7 @@ function validateMetadataFields(payload: Record<string, unknown>): WardrobeItemM
     meta.colorName = validateString(payload.colorName, 'colorName', 1, 40);
   }
   if ('size' in payload && payload.size !== undefined) {
-    meta.size = validateString(payload.size, 'size', 1, 32);
+    meta.size = validateString(payload.size, 'size', 0, 32);
   }
   if ('material' in payload && payload.material !== undefined) {
     meta.material = validateString(payload.material, 'material', 0, 64);
