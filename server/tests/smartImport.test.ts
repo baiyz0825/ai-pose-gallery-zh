@@ -17,6 +17,7 @@ import {
   parseFlorence2Caption,
   samplePngCentralColor,
   SmartImportService,
+  SmartImportServiceError,
 } from '../src/wardrobe/smartImportService.js';
 import { CategoryRepository } from '../src/wardrobe/categoryRepository.js';
 import { WardrobeService } from '../src/wardrobe/wardrobeService.js';
@@ -568,6 +569,196 @@ test('T4.1 batch analyze circuit-breaks remaining ComfyUI calls on unavailable/t
     assert.equal(res.drafts.length, 3);
     // ComfyUI failed on asset 1 uploadImage (1 call) and circuit-broke assets 2 and 3 (0 further calls)
     assert.equal(comfyCallCount, 1);
+  } finally {
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('T4.1 async session & item standardization produce white-bg + normalized cutout and update wardrobe version', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'atelier-import-std-'));
+  const database = createDatabase(':memory:');
+  const contentStore = new ContentAddressedStore(root);
+  const assets = new AssetsRepository(database);
+
+  const inputPng = makeSolidRgbaPng(16, 16, 120, 140, 110);
+  const whitePng = makeSolidRgbaPng(24, 24, 255, 255, 255);
+  // Create a 32x32 cutout PNG with a 12x12 opaque center so normalizeCutoutPng tight-crops it
+  const cutoutPng = (() => {
+    const w = 32;
+    const h = 32;
+    const raw = Buffer.alloc((w * 4 + 1) * h);
+    for (let y = 0; y < h; y += 1) {
+      const row = y * (w * 4 + 1);
+      raw[row] = 0;
+      for (let x = 0; x < w; x += 1) {
+        const px = row + 1 + x * 4;
+        const inBox = x >= 10 && x < 22 && y >= 10 && y < 22;
+        raw[px] = inBox ? 140 : 0;
+        raw[px + 1] = inBox ? 160 : 0;
+        raw[px + 2] = inBox ? 130 : 0;
+        raw[px + 3] = inBox ? 255 : 0;
+      }
+    }
+    const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const chunk = (type: string, data: Buffer) => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const t = Buffer.from(type, 'ascii');
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+      return Buffer.concat([len, t, data, crcBuf]);
+    };
+    return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  })();
+
+  const stored = await contentStore.put(inputPng, 'outfit.png');
+  const asset = assets.create({
+    kind: 'wardrobe',
+    source: 'import',
+    sha256: stored.sha256,
+    mime: stored.mime,
+    extension: stored.extension,
+    byteSize: stored.byteSize,
+    width: stored.width,
+    height: stored.height,
+    storageKey: stored.storageKey,
+    metadataStatus: 'confirmed',
+  });
+
+  const submittedPrompts: string[] = [];
+  let promptSeq = 0;
+  let activeComfyCalls = 0;
+  let maxConcurrentComfyCalls = 0;
+
+  const mockComfy = new ComfyClient({
+    baseUrl: 'http://comfy.mock',
+    fetch: async (input, init) => {
+      activeComfyCalls += 1;
+      maxConcurrentComfyCalls = Math.max(maxConcurrentComfyCalls, activeComfyCalls);
+      try {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/upload/image')) {
+          return new Response(JSON.stringify({ name: 'uploaded_garment.png', subfolder: '', type: 'input' }), {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/prompt')) {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+            prompt?: Record<string, { inputs?: { prompt?: string } }>;
+          };
+          const injectedPrompt = parsed.prompt?.['12']?.inputs?.prompt;
+          if (typeof injectedPrompt === 'string') submittedPrompts.push(injectedPrompt);
+          promptSeq += 1;
+          return new Response(JSON.stringify({ prompt_id: `std-job-${promptSeq}`, number: promptSeq }), {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.includes('/history/')) {
+          const pid = url.split('/history/')[1]!.split('?')[0]!;
+          return new Response(
+            JSON.stringify({
+              [pid]: {
+                status: { status_str: 'success', completed: true },
+                outputs: {
+                  '16': { images: [{ filename: 'white.png', subfolder: 'atelier', type: 'output' }] },
+                  '19': { images: [{ filename: 'cutout.png', subfolder: 'atelier', type: 'output' }] },
+                },
+              },
+            }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url.includes('filename=white.png')) {
+          return new Response(new Uint8Array(whitePng), { headers: { 'content-type': 'image/png' } });
+        }
+        if (url.includes('filename=cutout.png')) {
+          return new Response(new Uint8Array(cutoutPng), { headers: { 'content-type': 'image/png' } });
+        }
+        return new Response('not found', { status: 404 });
+      } finally {
+        activeComfyCalls -= 1;
+      }
+    },
+  });
+
+  const service = new SmartImportService({
+    database,
+    contentStore,
+    getComfyClient: () => mockComfy,
+    comfyQueue: new ComfySerialQueue(),
+    pollIntervalMs: 10,
+    perImageTimeoutMs: 2_000,
+    standardizeTimeoutMs: 3_000,
+  });
+
+  try {
+    // Analyze without rembg/florence2 interfering (only mock white/cutout endpoints here, so force fallback drafts)
+    const noComfyService = new SmartImportService({
+      database,
+      contentStore,
+      getComfyClient: () => undefined,
+      comfyQueue: new ComfySerialQueue(),
+    });
+    assert.throws(
+      () => noComfyService.startSessionStandardize('missing'),
+      (err: unknown) => err instanceof SmartImportServiceError && err.code === 'CONFIGURATION_REQUIRED',
+    );
+
+    const analyzed = await noComfyService.analyze({ assetIds: [asset.id] });
+    const started = service.startSessionStandardize(analyzed.sessionId);
+    assert.equal(started.progress.total, 1);
+
+    let finalSession = started;
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+      finalSession = service.getSession(analyzed.sessionId);
+      if (finalSession.progress.running === 0) break;
+    }
+
+    assert.equal(finalSession.progress.completed, 1);
+    assert.equal(finalSession.progress.failed, 0);
+    const stdDraft = finalSession.drafts[0]!;
+    assert.equal(stdDraft.standardizeStatus, 'done');
+    assert.ok(stdDraft.standardizedAssetId);
+    assert.ok(stdDraft.cutoutAssetId);
+    assert.ok(submittedPrompts[0]?.includes('纯白底'));
+    assert.equal(maxConcurrentComfyCalls, 1);
+
+    const committed = service.commit({
+      sessionId: analyzed.sessionId,
+      items: [
+        {
+          name: stdDraft.name,
+          category: stdDraft.category,
+          season: stdDraft.season,
+          assetId: stdDraft.assetId,
+          cutoutAssetId: stdDraft.cutoutAssetId,
+          standardizedAssetId: stdDraft.standardizedAssetId,
+        },
+      ],
+    });
+    const createdItem = committed.items[0]!;
+    assert.equal(createdItem.currentVersion.standardizedAssetId, stdDraft.standardizedAssetId);
+    assert.ok(createdItem.currentVersion.standardizedContentUrl?.includes(stdDraft.standardizedAssetId!));
+
+    // Also verify existing item async standardization
+    const itemJob = service.startItemStandardize(createdItem.id);
+    let finalJob = itemJob;
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+      finalJob = service.getStandardizeJob(itemJob.jobId);
+      if (finalJob.status === 'done' || finalJob.status === 'failed') break;
+    }
+    assert.equal(finalJob.status, 'done');
+    assert.ok(finalJob.item);
+    assert.equal(finalJob.item.currentVersion.version, 2);
+    assert.ok(finalJob.item.currentVersion.standardizedAssetId);
   } finally {
     database.close();
     await rm(root, { recursive: true, force: true });

@@ -81,6 +81,12 @@ function mapAtelierError(error: unknown): never {
     switch (error.code) {
       case 'SESSION_NOT_FOUND':
         throw httpError(404, 'IMPORT_SESSION_NOT_FOUND', error.message);
+      case 'ITEM_NOT_FOUND':
+        throw httpError(404, 'WARDROBE_NOT_FOUND', error.message);
+      case 'JOB_NOT_FOUND':
+        throw httpError(404, 'STANDARDIZE_JOB_NOT_FOUND', error.message);
+      case 'CONFIGURATION_REQUIRED':
+        throw httpError(503, 'CONFIGURATION_REQUIRED', error.message);
       case 'ASSET_NOT_FOUND':
         throw httpError(422, 'ASSET_NOT_FOUND', error.message);
       case 'VALIDATION_ERROR':
@@ -206,7 +212,7 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
         return true;
       }
 
-      // 5. Smart Import (/api/wardrobe/import/*)
+      // 5. Smart Import & Garment Standardization (/api/wardrobe/import/*, /api/wardrobe/items/:id/standardize)
       if (method === 'POST' && path === '/api/wardrobe/import/analyze') {
         const result = await smartImport.analyze(await readJsonBody(request));
         sendJson(response, 200, { data: result });
@@ -215,6 +221,31 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
       if (method === 'POST' && path === '/api/wardrobe/import/commit') {
         const result = smartImport.commit(await readJsonBody(request));
         sendJson(response, 201, { data: result });
+        return true;
+      }
+      const importSessionStdMatch = /^\/api\/wardrobe\/import\/sessions\/([^/]+)\/standardize$/.exec(path);
+      if (method === 'POST' && importSessionStdMatch) {
+        const sessionId = decodePathPart(importSessionStdMatch[1]!);
+        const body = await readOptionalJsonBody(request);
+        sendJson(response, 202, { data: smartImport.startSessionStandardize(sessionId, body) });
+        return true;
+      }
+      const importSessionMatch = /^\/api\/wardrobe\/import\/sessions\/([^/]+)$/.exec(path);
+      if (method === 'GET' && importSessionMatch) {
+        const sessionId = decodePathPart(importSessionMatch[1]!);
+        sendJson(response, 200, { data: smartImport.getSession(sessionId) });
+        return true;
+      }
+      const itemStdMatch = /^\/api\/wardrobe\/items\/([^/]+)\/standardize$/.exec(path);
+      if (method === 'POST' && itemStdMatch) {
+        const itemId = decodePathPart(itemStdMatch[1]!);
+        sendJson(response, 202, { data: smartImport.startItemStandardize(itemId) });
+        return true;
+      }
+      const stdJobMatch = /^\/api\/wardrobe\/standardize-jobs\/([^/]+)$/.exec(path);
+      if (method === 'GET' && stdJobMatch) {
+        const jobId = decodePathPart(stdJobMatch[1]!);
+        sendJson(response, 200, { data: smartImport.getStandardizeJob(jobId) });
         return true;
       }
 

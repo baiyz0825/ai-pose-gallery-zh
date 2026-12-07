@@ -118,3 +118,26 @@
 1. **自然语言描述**（可用于季节/风格/细节提取）；
 2. **逗号分隔关键词标签**（`jacket, mini skirt, handbag, straw hat, white sneakers...`，适合多单品拆件）；
 3. **结构化键值对**（`clothing: ...`, `pants: ...`, `accessory: ...`, `shoes: ...`），供 `SmartImportService`（Level 2）直接映射中文品类、颜色、材质与季节标签。
+
+---
+
+## 5. 单件提取与白底美化工作流标定（`src/workflows/atelier_garment_standardize.api.json`）
+
+### 5.1 节点与双输出结构
+
+针对全身穿搭图或随手拍中的褶皱/遮挡问题，新增单次提交双输出工作流：
+- **Node `1`** (`LoadImage`)：原图 / 多件穿搭图
+- **Node `4`/`5`/`8`/`9`** (`Qwen-Image-Edit-2509-Q4_K_M.gguf` + `Lightning-4steps` + `Qwen2.5-VL-7B` + `qwen_image_vae`)
+- **Node `10`/`11`/`12`/`13`/`24`/`26`**：动态注入针对单件目标的名称/类目/颜色/材质提取与去皱扶正纯白底提示词
+- **Node `18`** (`EmptySD3LatentImage`)：`896 × 1120`（4:5 标准电商单品画幅）
+- **Node `14`** (`KSampler`)：`steps: 4`, `cfg: 1.0`, `euler/simple`
+- **Node `16`** (`SaveImage`)：输出**美化纯白底标准图**（`atelier/std_white`）
+- **Node `17` → `19`** (`InspyrenetRembg` → `SaveImage`)：同步输出**二次精抠透明图**（`atelier/std_cutout`），并由服务端 `normalizeCutoutPng` 完成 Alpha 包围盒紧致裁边居中。
+
+### 5.2 `<COMFYUI_HOST>:8188` 串行实测结果
+
+测试输入：`img/costume/SPR-0001.webp`（多件全身穿搭图），提取目标「白色露肩针织毛衣（上衣）」，`seed: 20261207`：
+- **实测耗时**：`127.19s`（单次完成提取 + 白底去皱美化 + 二次精抠）
+- **纯白底标准图（Node `16`）**：`896 × 1120` PNG（`245,678 bytes`），四角 RGB 为 `(255, 255, 255)` / `(255, 254, 255)`，人物与其余衣物完全去除，褶皱抚平且罗纹/荷叶边清晰对称
+- **二次精抠透明图（Node `19` + `normalizeCutoutPng`）**：自动裁去外围透明留白并居中收敛为 `642 × 672` RGBA PNG（`404,566 bytes`，不透明主体 `210,513 px` / 透明区域 `214,085 px`）
+- **节点余量**：任务完成后 `/queue` 空闲，VRAM 余量恢复至 `15.17 GB`

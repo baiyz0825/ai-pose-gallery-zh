@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { inflateSync } from 'node:zlib';
 import type { ContentAddressedStore } from '../assets/contentAddressedStore.js';
+import { normalizeCutoutPng } from '../assets/pngNormalizer.js';
 import type { SqliteDatabase } from '../db/database.js';
 import { utcNow } from '../db/database.js';
 import { AssetsRepository, type AssetRecord } from '../db/repositories/assetsRepository.js';
@@ -12,6 +13,7 @@ import { ComfyUnavailableError } from '../render/comfyClient.js';
 import type { ComfySerialQueue } from '../render/comfyQueue.js';
 import { SettingsService } from '../settings/settingsService.js';
 import { CategoryRepository } from './categoryRepository.js';
+import { standardizeSingleGarment } from './garmentStandardizer.js';
 import type { WardrobeSeason } from './wardrobeRepository.js';
 import { WardrobeService, type WardrobeItemView } from './wardrobeService.js';
 
@@ -54,10 +56,16 @@ const FALLBACK_FLORENCE2_WORKFLOW: Record<string, unknown> = {
   '4': { class_type: 'PreviewAny', inputs: { source: ['3', 2] } },
 };
 
+export type StandardizeStatus = 'idle' | 'queued' | 'processing' | 'done' | 'failed';
+
 export type SmartImportDraft = {
   id: string;
   assetId: string;
   cutoutAssetId: string | null;
+  standardizedAssetId?: string | null;
+  standardizedImageUrl?: string | null;
+  standardizeStatus?: StandardizeStatus;
+  standardizeError?: string | null;
   imageUrl: string;
   name: string;
   category: string;
@@ -79,6 +87,30 @@ export type SmartImportAnalyzeResponse = {
   drafts: SmartImportDraft[];
 };
 
+export type SmartImportSessionView = {
+  sessionId: string;
+  status: string;
+  drafts: SmartImportDraft[];
+  progress: {
+    total: number;
+    completed: number;
+    failed: number;
+    running: number;
+  };
+};
+
+export type ItemStandardizeJobView = {
+  jobId: string;
+  itemId: string;
+  status: 'queued' | 'processing' | 'done' | 'failed';
+  standardizedAssetId?: string | null;
+  standardizedImageUrl?: string | null;
+  cutoutAssetId?: string | null;
+  cutoutImageUrl?: string | null;
+  error?: string | null;
+  item?: WardrobeItemView;
+};
+
 export type SmartImportFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export type SmartImportServiceOptions = {
@@ -90,12 +122,19 @@ export type SmartImportServiceOptions = {
   pollIntervalMs?: number;
   perImageTimeoutMs?: number;
   batchTimeoutMs?: number;
+  standardizeTimeoutMs?: number;
   contentBase?: string;
 };
 
 export class SmartImportServiceError extends Error {
   public constructor(
-    public readonly code: 'VALIDATION_ERROR' | 'ASSET_NOT_FOUND' | 'SESSION_NOT_FOUND',
+    public readonly code:
+      | 'VALIDATION_ERROR'
+      | 'ASSET_NOT_FOUND'
+      | 'SESSION_NOT_FOUND'
+      | 'ITEM_NOT_FOUND'
+      | 'JOB_NOT_FOUND'
+      | 'CONFIGURATION_REQUIRED',
     message: string,
   ) {
     super(message);
@@ -730,7 +769,10 @@ export class SmartImportService {
   private readonly pollIntervalMs: number;
   private readonly perImageTimeoutMs: number;
   private readonly batchTimeoutMs: number;
+  private readonly standardizeTimeoutMs: number;
   private readonly contentBase: string;
+  private readonly activeSessionLoops = new Set<string>();
+  private readonly itemJobs = new Map<string, ItemStandardizeJobView>();
 
   public constructor(private readonly options: SmartImportServiceOptions) {
     this.assets = new AssetsRepository(options.database);
@@ -741,6 +783,7 @@ export class SmartImportService {
     this.pollIntervalMs = options.pollIntervalMs ?? 350;
     this.perImageTimeoutMs = options.perImageTimeoutMs ?? PER_IMAGE_COMFY_TIMEOUT_MS;
     this.batchTimeoutMs = options.batchTimeoutMs ?? BATCH_COMFY_TIMEOUT_MS;
+    this.standardizeTimeoutMs = options.standardizeTimeoutMs ?? 240_000;
     this.contentBase = options.contentBase ?? '/api/assets';
   }
 
@@ -890,6 +933,10 @@ export class SmartImportService {
           id: randomUUID(),
           assetId: asset.id,
           cutoutAssetId,
+          standardizedAssetId: null,
+          standardizedImageUrl: null,
+          standardizeStatus: 'idle',
+          standardizeError: null,
           imageUrl,
           name: item.name,
           category: item.category,
@@ -961,6 +1008,9 @@ export class SmartImportService {
         if (rawItem.cutoutAssetId !== undefined && rawItem.cutoutAssetId !== null) {
           payload.cutoutAssetId = rawItem.cutoutAssetId;
         }
+        if (rawItem.standardizedAssetId !== undefined && rawItem.standardizedAssetId !== null) {
+          payload.standardizedAssetId = rawItem.standardizedAssetId;
+        }
         if (rawItem.colorHex !== undefined) payload.colorHex = rawItem.colorHex;
         if (rawItem.colorName !== undefined) payload.colorName = rawItem.colorName;
         if (rawItem.size !== undefined) payload.size = rawItem.size;
@@ -980,6 +1030,240 @@ export class SmartImportService {
     })();
 
     return { items: createdItems };
+  }
+
+  public getSession(sessionId: string): SmartImportSessionView {
+    const cleanId = sessionId.trim();
+    if (!cleanId) fail('sessionId must be a non-empty string');
+    const row = this.options.database
+      .prepare('SELECT id, status, drafts_json FROM import_sessions WHERE id = ?')
+      .get(cleanId) as { id: string; status: string; drafts_json: string } | undefined;
+    if (!row) {
+      throw new SmartImportServiceError('SESSION_NOT_FOUND', 'Import session was not found');
+    }
+    const drafts = JSON.parse(row.drafts_json) as SmartImportDraft[];
+    return this.buildSessionView(row.id, row.status, drafts);
+  }
+
+  public startSessionStandardize(sessionId: string, input: unknown = {}): SmartImportSessionView {
+    const comfyClient = this.options.getComfyClient();
+    if (!comfyClient) {
+      throw new SmartImportServiceError('CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
+    }
+
+    if (input !== undefined && input !== null && !isRecord(input)) {
+      fail('request body must be an object');
+    }
+    let draftIdsFilter: Set<string> | undefined;
+    if (isRecord(input) && input.draftIds !== undefined) {
+      if (!Array.isArray(input.draftIds) || input.draftIds.some((id) => typeof id !== 'string' || !id.trim())) {
+        fail('draftIds must be an array of non-empty strings');
+      }
+      draftIdsFilter = new Set(input.draftIds.map((id) => id.trim()));
+    }
+
+    const current = this.getSession(sessionId);
+    const updatedDrafts = current.drafts.map((draft) => {
+      const targeted = draftIdsFilter ? draftIdsFilter.has(draft.id) : draft.standardizeStatus !== 'done';
+      if (!targeted) return draft;
+      if (draft.standardizeStatus === 'processing') return draft;
+      return {
+        ...draft,
+        standardizeStatus: 'queued' as const,
+        standardizeError: null,
+      };
+    });
+
+    this.saveSessionDrafts(current.sessionId, updatedDrafts);
+
+    if (!this.activeSessionLoops.has(current.sessionId)) {
+      this.activeSessionLoops.add(current.sessionId);
+      void this.runSessionStandardizeLoop(current.sessionId).finally(() => {
+        this.activeSessionLoops.delete(current.sessionId);
+      });
+    }
+
+    return this.getSession(current.sessionId);
+  }
+
+  public startItemStandardize(itemId: string): ItemStandardizeJobView {
+    const comfyClient = this.options.getComfyClient();
+    if (!comfyClient) {
+      throw new SmartImportServiceError('CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
+    }
+    const item = this.wardrobe.find(itemId);
+    if (!item) {
+      throw new SmartImportServiceError('ITEM_NOT_FOUND', 'Wardrobe item was not found');
+    }
+    const asset = this.assets.findById(item.currentVersion.assetId);
+    if (!asset) {
+      throw new SmartImportServiceError('ASSET_NOT_FOUND', 'Referenced wardrobe asset was not found');
+    }
+
+    const jobId = randomUUID();
+    const job: ItemStandardizeJobView = {
+      jobId,
+      itemId: item.id,
+      status: 'queued',
+      standardizedAssetId: item.currentVersion.standardizedAssetId ?? null,
+      standardizedImageUrl: item.currentVersion.standardizedContentUrl ?? null,
+      cutoutAssetId: item.currentVersion.cutoutAssetId ?? null,
+      cutoutImageUrl: item.currentVersion.cutoutContentUrl ?? null,
+    };
+    this.itemJobs.set(jobId, job);
+
+    void this.runItemStandardizeJob(jobId, item, asset);
+    return { ...job };
+  }
+
+  public getStandardizeJob(jobId: string): ItemStandardizeJobView {
+    const cleanId = jobId.trim();
+    if (!cleanId) fail('jobId must be a non-empty string');
+    const job = this.itemJobs.get(cleanId);
+    if (!job) {
+      throw new SmartImportServiceError('JOB_NOT_FOUND', 'Standardize job was not found');
+    }
+    return { ...job };
+  }
+
+  private buildSessionView(sessionId: string, status: string, drafts: SmartImportDraft[]): SmartImportSessionView {
+    const targets = drafts.filter((d) => d.standardizeStatus && d.standardizeStatus !== 'idle');
+    const completed = targets.filter((d) => d.standardizeStatus === 'done').length;
+    const failed = targets.filter((d) => d.standardizeStatus === 'failed').length;
+    const running = targets.filter((d) => d.standardizeStatus === 'queued' || d.standardizeStatus === 'processing').length;
+    return {
+      sessionId,
+      status,
+      drafts,
+      progress: {
+        total: targets.length,
+        completed,
+        failed,
+        running,
+      },
+    };
+  }
+
+  private saveSessionDrafts(sessionId: string, drafts: SmartImportDraft[]): void {
+    this.options.database
+      .prepare('UPDATE import_sessions SET drafts_json = ? WHERE id = ?')
+      .run(JSON.stringify(drafts), sessionId);
+  }
+
+  private async runSessionStandardizeLoop(sessionId: string): Promise<void> {
+    while (true) {
+      const session = this.getSession(sessionId);
+      const nextDraft = session.drafts.find((d) => d.standardizeStatus === 'queued');
+      if (!nextDraft) break;
+
+      const processingDrafts = session.drafts.map((d) =>
+        d.id === nextDraft.id ? { ...d, standardizeStatus: 'processing' as const, standardizeError: null } : d,
+      );
+      this.saveSessionDrafts(sessionId, processingDrafts);
+
+      try {
+        const comfyClient = this.options.getComfyClient();
+        if (!comfyClient) {
+          throw new SmartImportServiceError('CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
+        }
+        const asset = this.assets.findById(nextDraft.assetId);
+        if (!asset) {
+          throw new SmartImportServiceError('ASSET_NOT_FOUND', `Asset ${nextDraft.assetId} was not found`);
+        }
+        const assetBytes = await this.readAssetBytes(asset);
+        const res = await standardizeSingleGarment({
+          comfyClient,
+          comfyQueue: this.options.comfyQueue,
+          contentStore: this.options.contentStore,
+          assets: this.assets,
+          asset,
+          assetBytes,
+          spec: {
+            name: nextDraft.name,
+            category: nextDraft.category,
+            colorName: nextDraft.colorName,
+            material: nextDraft.material,
+          },
+          pollIntervalMs: this.pollIntervalMs,
+          timeoutMs: this.standardizeTimeoutMs,
+        });
+        const color = samplePngCentralColor(res.cutoutBytes);
+
+        const latest = this.getSession(sessionId);
+        const doneDrafts = latest.drafts.map((d) =>
+          d.id === nextDraft.id
+            ? {
+                ...d,
+                standardizedAssetId: res.standardizedAssetId,
+                standardizedImageUrl: `${this.contentBase}/${encodeURIComponent(res.standardizedAssetId)}/content`,
+                cutoutAssetId: res.cutoutAssetId,
+                imageUrl: `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`,
+                ...(color ? { colorHex: color.colorHex, colorName: color.colorName } : {}),
+                standardizeStatus: 'done' as const,
+                standardizeError: null,
+              }
+            : d,
+        );
+        this.saveSessionDrafts(sessionId, doneDrafts);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Standardize failed';
+        const latest = this.getSession(sessionId);
+        const failedDrafts = latest.drafts.map((d) =>
+          d.id === nextDraft.id
+            ? {
+                ...d,
+                standardizeStatus: 'failed' as const,
+                standardizeError: message,
+              }
+            : d,
+        );
+        this.saveSessionDrafts(sessionId, failedDrafts);
+      }
+    }
+  }
+
+  private async runItemStandardizeJob(jobId: string, item: WardrobeItemView, asset: AssetRecord): Promise<void> {
+    const job = this.itemJobs.get(jobId);
+    if (!job) return;
+    job.status = 'processing';
+    try {
+      const comfyClient = this.options.getComfyClient();
+      if (!comfyClient) {
+        throw new SmartImportServiceError('CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
+      }
+      const assetBytes = await this.readAssetBytes(asset);
+      const res = await standardizeSingleGarment({
+        comfyClient,
+        comfyQueue: this.options.comfyQueue,
+        contentStore: this.options.contentStore,
+        assets: this.assets,
+        asset,
+        assetBytes,
+        spec: {
+          name: item.currentVersion.name ?? '衣物单品',
+          category: item.currentVersion.category ?? '上衣',
+          colorName: item.colorName,
+          material: item.material,
+        },
+        pollIntervalMs: this.pollIntervalMs,
+        timeoutMs: this.standardizeTimeoutMs,
+      });
+      const color = samplePngCentralColor(res.cutoutBytes);
+      const updated = this.wardrobe.update(item.id, {
+        standardizedAssetId: res.standardizedAssetId,
+        cutoutAssetId: res.cutoutAssetId,
+        ...(color ? { colorHex: color.colorHex, colorName: color.colorName } : {}),
+      });
+      job.status = 'done';
+      job.standardizedAssetId = res.standardizedAssetId;
+      job.standardizedImageUrl = `${this.contentBase}/${encodeURIComponent(res.standardizedAssetId)}/content`;
+      job.cutoutAssetId = res.cutoutAssetId;
+      job.cutoutImageUrl = `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`;
+      job.item = updated;
+    } catch (error) {
+      job.status = 'failed';
+      job.error = error instanceof Error ? error.message : 'Standardize failed';
+    }
   }
 
   private async readAssetBytes(asset: AssetRecord): Promise<Buffer> {
@@ -1027,7 +1311,8 @@ export class SmartImportService {
         const view = await comfyClient.getView(firstImage.filename, firstImage.subfolder, firstImage.type, {
           timeoutMs: this.remainingTimeout(deadline),
         });
-        const stored = await this.options.contentStore.put(view.bytes, firstImage.filename);
+        const normalizedBytes = normalizeCutoutPng(view.bytes);
+        const stored = await this.options.contentStore.put(normalizedBytes, firstImage.filename);
         const existingAsset = this.assets.findBySha256(stored.sha256);
         const savedAsset = existingAsset ?? this.assets.create({
           kind: 'wardrobe',
@@ -1044,7 +1329,7 @@ export class SmartImportService {
 
         return {
           cutoutAssetId: savedAsset.id,
-          cutoutBytes: view.bytes,
+          cutoutBytes: normalizedBytes,
           uploadedInputName: upload.name,
         };
       });

@@ -18,10 +18,10 @@ const WEAR_STATUSES = new Set<WardrobeWearStatus>(['可穿', '在洗', '待熨']
 const SEASONS = new Set<WardrobeSeason>(['春秋', '夏季', '冬季', '四季']);
 
 const CREATE_FIELDS = new Set([
-  'slug', 'name', 'category', 'status', 'tags', 'attributes', 'assetId', 'cutoutAssetId',
+  'slug', 'name', 'category', 'status', 'tags', 'attributes', 'assetId', 'cutoutAssetId', 'standardizedAssetId',
   'favorite', 'wearStatus', 'season', 'colorHex', 'colorName', 'size', 'material', 'lastWornAt', 'wearCount',
 ]);
-const VERSION_FIELDS = new Set(['name', 'category', 'status', 'tags', 'attributes', 'assetId', 'cutoutAssetId']);
+const VERSION_FIELDS = new Set(['name', 'category', 'status', 'tags', 'attributes', 'assetId', 'cutoutAssetId', 'standardizedAssetId']);
 const METADATA_FIELDS = new Set([
   'favorite', 'wearStatus', 'season', 'colorHex', 'colorName', 'size', 'material', 'wearCount', 'lastWornAt',
 ]);
@@ -36,6 +36,7 @@ export type WardrobePayload = {
   attributes?: unknown;
   assetId?: unknown;
   cutoutAssetId?: unknown;
+  standardizedAssetId?: unknown;
   favorite?: unknown;
   wearStatus?: unknown;
   season?: unknown;
@@ -94,6 +95,8 @@ export type WardrobeVersionView = {
   assetContentUrl: string;
   cutoutAssetId?: string | null;
   cutoutContentUrl?: string | null;
+  standardizedAssetId?: string | null;
+  standardizedContentUrl?: string | null;
   name?: string;
   category?: string;
   status?: string;
@@ -335,6 +338,10 @@ export class WardrobeService {
     if ('cutoutAssetId' in payload && payload.cutoutAssetId !== undefined && payload.cutoutAssetId !== null) {
       cutoutAssetId = validateString(payload.cutoutAssetId, 'cutoutAssetId', 1, 200);
     }
+    let standardizedAssetId: string | undefined;
+    if ('standardizedAssetId' in payload && payload.standardizedAssetId !== undefined && payload.standardizedAssetId !== null) {
+      standardizedAssetId = validateString(payload.standardizedAssetId, 'standardizedAssetId', 1, 200);
+    }
 
     const metadata = validateMetadataFields(payload);
 
@@ -350,6 +357,9 @@ export class WardrobeService {
     }
     if (cutoutAssetId && !this.assets.findById(cutoutAssetId)) {
       throw new WardrobeServiceError('ASSET_NOT_FOUND', 'Referenced cutout asset was not found');
+    }
+    if (standardizedAssetId && !this.assets.findById(standardizedAssetId)) {
+      throw new WardrobeServiceError('ASSET_NOT_FOUND', 'Referenced standardized asset was not found');
     }
     if (this.wardrobe.findItemBySlug(slug)) {
       throw new WardrobeServiceError('ITEM_CONFLICT', 'An item with this slug already exists');
@@ -367,6 +377,7 @@ export class WardrobeService {
           ...(attributes === undefined ? {} : { attributes }),
           assetId,
           ...(cutoutAssetId ? { cutoutAssetId } : {}),
+          ...(standardizedAssetId ? { standardizedAssetId } : {}),
         },
         undefined,
         metadata,
@@ -398,6 +409,9 @@ export class WardrobeService {
     if (normalized.cutoutAssetId && !this.assets.findById(normalized.cutoutAssetId)) {
       throw new WardrobeServiceError('ASSET_NOT_FOUND', 'Referenced cutout asset was not found');
     }
+    if (normalized.standardizedAssetId && !this.assets.findById(normalized.standardizedAssetId)) {
+      throw new WardrobeServiceError('ASSET_NOT_FOUND', 'Referenced standardized asset was not found');
+    }
 
     const version = this.wardrobe.createVersion(id, normalized.assetId, {
       name: normalized.name,
@@ -407,6 +421,7 @@ export class WardrobeService {
       ...(normalized.attributes === undefined ? {} : { attributes: normalized.attributes }),
       assetId: normalized.assetId,
       ...(normalized.cutoutAssetId ? { cutoutAssetId: normalized.cutoutAssetId } : {}),
+      ...(normalized.standardizedAssetId ? { standardizedAssetId: normalized.standardizedAssetId } : {}),
     });
     return this.toView(item, version);
   }
@@ -441,6 +456,9 @@ export class WardrobeService {
       if (normalizedVersion.cutoutAssetId && !this.assets.findById(normalizedVersion.cutoutAssetId)) {
         throw new WardrobeServiceError('ASSET_NOT_FOUND', 'Referenced cutout asset was not found');
       }
+      if (normalizedVersion.standardizedAssetId && !this.assets.findById(normalizedVersion.standardizedAssetId)) {
+        throw new WardrobeServiceError('ASSET_NOT_FOUND', 'Referenced standardized asset was not found');
+      }
     }
 
     if (Object.keys(metadataPatch).length > 0) {
@@ -455,6 +473,7 @@ export class WardrobeService {
         ...(normalizedVersion.attributes === undefined ? {} : { attributes: normalizedVersion.attributes }),
         assetId: normalizedVersion.assetId,
         ...(normalizedVersion.cutoutAssetId ? { cutoutAssetId: normalizedVersion.cutoutAssetId } : {}),
+        ...(normalizedVersion.standardizedAssetId ? { standardizedAssetId: normalizedVersion.standardizedAssetId } : {}),
       });
     }
 
@@ -577,6 +596,7 @@ export class WardrobeService {
     attributes?: unknown;
     assetId: string;
     cutoutAssetId?: string;
+    standardizedAssetId?: string;
   } {
     const merged: Record<string, unknown> = { ...previous, ...payload };
     const result: ReturnType<WardrobeService['normalizeVersionPayload']> = {
@@ -590,6 +610,9 @@ export class WardrobeService {
     if ('cutoutAssetId' in merged && merged.cutoutAssetId !== null && merged.cutoutAssetId !== undefined) {
       result.cutoutAssetId = validateString(merged.cutoutAssetId, 'cutoutAssetId', 1, 200);
     }
+    if ('standardizedAssetId' in merged && merged.standardizedAssetId !== null && merged.standardizedAssetId !== undefined) {
+      result.standardizedAssetId = validateString(merged.standardizedAssetId, 'standardizedAssetId', 1, 200);
+    }
     return result;
   }
 
@@ -600,6 +623,9 @@ export class WardrobeService {
     }
     const cutoutAssetId = typeof snapshot.cutoutAssetId === 'string' && snapshot.cutoutAssetId.trim() !== ''
       ? snapshot.cutoutAssetId
+      : null;
+    const standardizedAssetId = typeof snapshot.standardizedAssetId === 'string' && snapshot.standardizedAssetId.trim() !== ''
+      ? snapshot.standardizedAssetId
       : null;
     const output: WardrobeVersionView = {
       id: version.id,
@@ -615,6 +641,15 @@ export class WardrobeService {
         : {
             cutoutAssetId: null,
             cutoutContentUrl: null,
+          }),
+      ...(standardizedAssetId
+        ? {
+            standardizedAssetId,
+            standardizedContentUrl: `${this.contentBase}/${encodeURIComponent(standardizedAssetId)}/content`,
+          }
+        : {
+            standardizedAssetId: null,
+            standardizedContentUrl: null,
           }),
     };
     for (const field of ['name', 'category', 'status', 'tags', 'attributes'] as const) {

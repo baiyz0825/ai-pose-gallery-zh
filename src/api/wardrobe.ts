@@ -4,8 +4,10 @@ import type {
   CommitWardrobeImportPayload,
   CreateWardrobeItemPayload,
   CreateWardrobeVersionPayload,
+  ItemStandardizeJobView,
   PatchWardrobeItemPayload,
   SmartImportAnalyzeResponse,
+  SmartImportSessionView,
   WardrobeAssetKind,
   WardrobeAssetResponse,
   WardrobeAssetSummary,
@@ -198,4 +200,41 @@ export async function commitWardrobeImport(payload: CommitWardrobeImportPayload)
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),
   })).data.items
+}
+
+export async function getWardrobeImportSession(sessionId: string): Promise<SmartImportSessionView> {
+  return (await requestJson<{ data: SmartImportSessionView }>(
+    `/api/wardrobe/import/sessions/${encodeURIComponent(sessionId)}`,
+  )).data
+}
+
+export async function startImportStandardize(
+  sessionId: string,
+  draftIds?: string[],
+): Promise<SmartImportSessionView> {
+  return (await requestJson<{ data: SmartImportSessionView }>(
+    `/api/wardrobe/import/sessions/${encodeURIComponent(sessionId)}/standardize`,
+    {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(draftIds?.length ? { draftIds } : {}),
+    },
+  )).data
+}
+
+export async function startWardrobeItemStandardize(itemId: string): Promise<ItemStandardizeJobView> {
+  return (await requestJson<{ data: ItemStandardizeJobView }>(
+    `/api/wardrobe/items/${encodeURIComponent(itemId)}/standardize`,
+    {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({}),
+    },
+  )).data
+}
+
+export async function getWardrobeStandardizeJob(jobId: string): Promise<ItemStandardizeJobView> {
+  return (await requestJson<{ data: ItemStandardizeJobView }>(
+    `/api/wardrobe/standardize-jobs/${encodeURIComponent(jobId)}`,
+  )).data
 }

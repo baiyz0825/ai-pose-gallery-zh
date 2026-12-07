@@ -49,6 +49,8 @@ export interface WardrobeVersion {
   assetContentUrl: string
   cutoutAssetId?: string | null
   cutoutContentUrl?: string | null
+  standardizedAssetId?: string | null
+  standardizedContentUrl?: string | null
   name: string
   category: WardrobeCategory
   status: WardrobeStatus
@@ -100,6 +102,7 @@ export interface CreateWardrobeItemPayload {
   attributes?: unknown
   assetId: string
   cutoutAssetId?: string
+  standardizedAssetId?: string
   favorite?: boolean
   wearStatus?: WardrobeWearStatus
   season?: WardrobeSeason
@@ -119,6 +122,7 @@ export interface CreateWardrobeVersionPayload {
   attributes?: unknown
   assetId?: string
   cutoutAssetId?: string | null
+  standardizedAssetId?: string | null
 }
 
 export interface PatchWardrobeItemPayload {
@@ -129,6 +133,7 @@ export interface PatchWardrobeItemPayload {
   attributes?: unknown
   assetId?: string
   cutoutAssetId?: string | null
+  standardizedAssetId?: string | null
   favorite?: boolean
   wearStatus?: WardrobeWearStatus
   season?: WardrobeSeason
@@ -150,10 +155,16 @@ export interface WardrobeHealthSummary {
   statusDistribution: Record<string, number>
 }
 
+export type StandardizeStatus = 'idle' | 'queued' | 'processing' | 'done' | 'failed'
+
 export interface SmartImportDraft {
   id: string
   assetId: string
   cutoutAssetId?: string | null
+  standardizedAssetId?: string | null
+  standardizedImageUrl?: string | null
+  standardizeStatus?: StandardizeStatus
+  standardizeError?: string | null
   imageUrl: string
   name: string
   category: string
@@ -173,6 +184,30 @@ export interface SmartImportAnalyzeResponse {
   drafts: SmartImportDraft[]
 }
 
+export interface SmartImportSessionView {
+  sessionId: string
+  status: string
+  drafts: SmartImportDraft[]
+  progress: {
+    total: number
+    completed: number
+    failed: number
+    running: number
+  }
+}
+
+export interface ItemStandardizeJobView {
+  jobId: string
+  itemId: string
+  status: 'queued' | 'processing' | 'done' | 'failed'
+  standardizedAssetId?: string | null
+  standardizedImageUrl?: string | null
+  cutoutAssetId?: string | null
+  cutoutImageUrl?: string | null
+  error?: string | null
+  item?: WardrobeItem
+}
+
 export interface CommitWardrobeImportPayload {
   sessionId?: string
   items: Array<{
@@ -181,6 +216,7 @@ export interface CommitWardrobeImportPayload {
     season: WardrobeSeason
     assetId: string
     cutoutAssetId?: string | null
+    standardizedAssetId?: string | null
     colorHex?: string
     colorName?: string
     size?: string

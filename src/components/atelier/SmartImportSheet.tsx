@@ -1,11 +1,17 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import { analyzeWardrobeImport, commitWardrobeImport, uploadAsset } from '@/api/wardrobe'
+import {
+  analyzeWardrobeImport,
+  commitWardrobeImport,
+  getWardrobeImportSession,
+  startImportStandardize,
+  uploadAsset,
+} from '@/api/wardrobe'
 import { Icon } from '@/components/atelier/Icons'
 import { t } from '@/i18n'
 import { normalizeCategoryToZh } from '@/lib/composeRules'
-import type { WardrobeSeason } from '@/types/wardrobe'
+import type { SmartImportDraft, StandardizeStatus, WardrobeSeason } from '@/types/wardrobe'
 
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024
 
@@ -13,7 +19,12 @@ interface DraftRow {
   id: string
   assetId: string
   cutoutAssetId?: string | null
+  standardizedAssetId?: string | null
+  standardizedImageUrl?: string | null
+  standardizeStatus?: StandardizeStatus
+  standardizeError?: string | null
   imageUrl: string
+  previewMode?: 'cutout' | 'white'
   name: string
   category: string
   season: WardrobeSeason
@@ -24,6 +35,34 @@ interface DraftRow {
   confidence: number
   selected: boolean
   duplicate?: boolean
+}
+
+function mergeRemoteDrafts(prev: DraftRow[], remoteDrafts: SmartImportDraft[]): DraftRow[] {
+  const prevMap = new Map(prev.map((row) => [row.id, row]))
+  return remoteDrafts.map((remote) => {
+    const local = prevMap.get(remote.id)
+    return {
+      id: remote.id,
+      assetId: remote.assetId,
+      cutoutAssetId: remote.cutoutAssetId ?? local?.cutoutAssetId,
+      standardizedAssetId: remote.standardizedAssetId ?? local?.standardizedAssetId ?? null,
+      standardizedImageUrl: remote.standardizedImageUrl ?? local?.standardizedImageUrl ?? null,
+      standardizeStatus: remote.standardizeStatus ?? local?.standardizeStatus ?? 'idle',
+      standardizeError: remote.standardizeError ?? null,
+      imageUrl: remote.imageUrl,
+      previewMode: local?.previewMode ?? 'cutout',
+      name: local?.name ?? remote.name,
+      category: local?.category ?? normalizeCategoryToZh(remote.category),
+      season: local?.season ?? (remote.season || '四季'),
+      colorHex: remote.colorHex ?? local?.colorHex,
+      colorName: remote.colorName ?? local?.colorName,
+      material: remote.material ?? local?.material,
+      tags: remote.tags ?? local?.tags,
+      confidence: remote.confidence,
+      selected: local?.selected ?? true,
+      duplicate: remote.duplicate,
+    }
+  })
 }
 
 export function SmartImportSheet({
@@ -39,17 +78,76 @@ export function SmartImportSheet({
 }) {
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const pollTimerRef = useRef<number | null>(null)
   const [stage, setStage] = useState<'pick' | 'analyzing' | 'review'>('pick')
   const [sessionId, setSessionId] = useState<string | undefined>(undefined)
   const [analyzeMode, setAnalyzeMode] = useState<string>('fallback')
   const [drafts, setDrafts] = useState<DraftRow[]>([])
   const [committing, setCommitting] = useState(false)
+  const [standardizing, setStandardizing] = useState(false)
+  const [stdProgress, setStdProgress] = useState<{ total: number; completed: number; failed: number; running: number } | null>(null)
   const [statusHint, setStatusHint] = useState('')
 
   // Quick manual upload fallback state if user wants a single direct item
   const [quickFile, setQuickFile] = useState<File | null>(null)
 
+  const stopPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    return () => stopPolling()
+  }, [])
+
+  useEffect(() => {
+    if (!open) stopPolling()
+  }, [open])
+
   if (!open) return null
+
+  const startSessionPolling = (sid: string) => {
+    stopPolling()
+    setStandardizing(true)
+    pollTimerRef.current = window.setInterval(async () => {
+      try {
+        const session = await getWardrobeImportSession(sid)
+        setDrafts((prev) => mergeRemoteDrafts(prev, session.drafts))
+        setStdProgress(session.progress)
+        if (session.progress.running === 0) {
+          stopPolling()
+          setStandardizing(false)
+          if (session.progress.failed > 0 && session.progress.completed === 0) {
+            toast.error(t('AI 白底拆件优化失败，请检查 ComfyUI 连接后重试'))
+          } else if (session.progress.completed > 0) {
+            toast.success(t('已完成 {n} 件单品白底标准化与精抠', { n: session.progress.completed }))
+          }
+        }
+      } catch {
+        stopPolling()
+        setStandardizing(false)
+      }
+    }, 2000)
+  }
+
+  const handleTriggerStandardize = async (targetDraftIds?: string[]) => {
+    if (!sessionId) {
+      toast.error(t('当前为离线兜底草稿，无法调用 AI 拆件优化'))
+      return
+    }
+    try {
+      const session = await startImportStandardize(sessionId, targetDraftIds)
+      setDrafts((prev) => mergeRemoteDrafts(prev, session.drafts))
+      setStdProgress(session.progress)
+      if (session.progress.running > 0) {
+        startSessionPolling(sessionId)
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('启动 AI 拆件优化失败'))
+    }
+  }
 
   const handleFilesSelected = async (files: FileList | null) => {
     if (!files || files.length === 0) return
@@ -60,6 +158,9 @@ export function SmartImportSheet({
       return
     }
 
+    stopPolling()
+    setStandardizing(false)
+    setStdProgress(null)
     setStage('analyzing')
     setStatusHint(t('正在上传图片至本地资产库…'))
     try {
@@ -83,7 +184,12 @@ export function SmartImportSheet({
             id: d.id,
             assetId: d.assetId,
             cutoutAssetId: d.cutoutAssetId,
+            standardizedAssetId: d.standardizedAssetId ?? null,
+            standardizedImageUrl: d.standardizedImageUrl ?? null,
+            standardizeStatus: d.standardizeStatus ?? 'idle',
+            standardizeError: d.standardizeError ?? null,
             imageUrl: d.imageUrl,
+            previewMode: 'cutout',
             name: d.name,
             category: normalizeCategoryToZh(d.category),
             season: d.season || '四季',
@@ -107,6 +213,8 @@ export function SmartImportSheet({
             id: `draft-${idx}-${asset.id}`,
             assetId: asset.id,
             imageUrl: asset.contentUrl,
+            previewMode: 'cutout',
+            standardizeStatus: 'idle',
             name: file.name.replace(/\.[^.]+$/, '') || t('新衣物 {n}', { n: idx + 1 }),
             category:
               defaultCategory && defaultCategory !== '全部' && defaultCategory !== '套装'
@@ -128,6 +236,8 @@ export function SmartImportSheet({
   const handleCommit = async () => {
     const chosen = drafts.filter((d) => d.selected)
     if (chosen.length === 0) return
+    stopPolling()
+    setStandardizing(false)
     setCommitting(true)
     try {
       await commitWardrobeImport({
@@ -138,6 +248,7 @@ export function SmartImportSheet({
           season: d.season,
           assetId: d.assetId,
           cutoutAssetId: d.cutoutAssetId ?? undefined,
+          standardizedAssetId: d.standardizedAssetId ?? undefined,
           colorHex: d.colorHex,
           colorName: d.colorName,
           material: d.material,
@@ -153,6 +264,7 @@ export function SmartImportSheet({
       toast.success(t('已成功入库 {n} 件单品', { n: chosen.length }))
       setStage('pick')
       setDrafts([])
+      setStdProgress(null)
       setQuickFile(null)
       onClose()
     } catch (error) {
@@ -164,11 +276,18 @@ export function SmartImportSheet({
 
   const resetAndClose = () => {
     if (stage === 'analyzing' || committing) return
+    stopPolling()
+    setStandardizing(false)
     setStage('pick')
     setDrafts([])
+    setStdProgress(null)
     setQuickFile(null)
     onClose()
   }
+
+  const unstandardizedIds = drafts
+    .filter((d) => d.selected && d.standardizeStatus !== 'done' && d.standardizeStatus !== 'queued' && d.standardizeStatus !== 'processing')
+    .map((d) => d.id)
 
   return (
     <div className="sheet-backdrop" onClick={resetAndClose}>
@@ -177,7 +296,7 @@ export function SmartImportSheet({
         <div className="sheet-head">
           <div>
             <h3>{t('智能录入衣橱')}</h3>
-            <p>{t('自动检测多件单品、透明抠图、元数据打标与重复提醒')}</p>
+            <p>{t('自动检测多件单品、透明抠图、白底拆件美化与重复提醒')}</p>
           </div>
           <button
             type="button"
@@ -230,89 +349,170 @@ export function SmartImportSheet({
 
         {stage === 'review' && (
           <>
+            {sessionId && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200/80 bg-stone-50/70 px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1 text-stone-600">
+                  {standardizing && stdProgress ? (
+                    <span>
+                      {t('正在串行拆件并优化白底图 ({done}/{total})…', {
+                        done: stdProgress.completed + stdProgress.failed,
+                        total: stdProgress.total,
+                      })}
+                    </span>
+                  ) : stdProgress && stdProgress.completed > 0 ? (
+                    <span>
+                      {t('已完成 {n} 件单品白底标准化与精抠', { n: stdProgress.completed })}
+                    </span>
+                  ) : (
+                    <span>
+                      {t('全身照或褶皱拍摄可逐件提取并生成去皱纯白底标准图')}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="chip-btn sm is-active"
+                  disabled={standardizing || committing || unstandardizedIds.length === 0}
+                  onClick={() => void handleTriggerStandardize(unstandardizedIds)}
+                >
+                  <Icon name="spark" size={12} />
+                  {standardizing
+                    ? t('AI 拆件美化中…')
+                    : t('AI 拆件并优化白底图')}
+                </button>
+              </div>
+            )}
+
             <div className="import-review-list">
-              {drafts.map((d) => (
-                <div key={d.id} className="import-review-row">
-                  <input
-                    type="checkbox"
-                    checked={d.selected}
-                    onChange={() =>
-                      setDrafts((prev) =>
-                        prev.map((x) => (x.id === d.id ? { ...x, selected: !x.selected } : x)),
-                      )
-                    }
-                  />
-                  <div className="import-thumb">
-                    <img src={d.imageUrl} alt={d.name} />
-                  </div>
-                  <div className="import-meta">
+              {drafts.map((d) => {
+                const showWhite = d.previewMode === 'white' && Boolean(d.standardizedImageUrl)
+                const thumbSrc = showWhite ? d.standardizedImageUrl! : d.imageUrl
+                const isBusy = d.standardizeStatus === 'queued' || d.standardizeStatus === 'processing'
+                return (
+                  <div key={d.id} className="import-review-row">
                     <input
-                      className="field-input sm"
-                      value={d.name}
-                      onChange={(e) =>
+                      type="checkbox"
+                      checked={d.selected}
+                      onChange={() =>
                         setDrafts((prev) =>
-                          prev.map((x) => (x.id === d.id ? { ...x, name: e.target.value } : x)),
+                          prev.map((x) => (x.id === d.id ? { ...x, selected: !x.selected } : x)),
                         )
                       }
                     />
-                    <div className="import-badges">
-                      <select
-                        className="field-select compact"
-                        style={{ height: 24, fontSize: 11, padding: '0 6px' }}
-                        value={d.category}
+                    <div
+                      className="import-thumb relative"
+                      style={showWhite ? { background: '#ffffff' } : undefined}
+                    >
+                      <img src={thumbSrc} alt={d.name} />
+                      {d.standardizedImageUrl && (
+                        <button
+                          type="button"
+                          className="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1 py-0.5 text-[9px] text-white"
+                          onClick={() =>
+                            setDrafts((prev) =>
+                              prev.map((x) =>
+                                x.id === d.id
+                                  ? { ...x, previewMode: x.previewMode === 'white' ? 'cutout' : 'white' }
+                                  : x,
+                              ),
+                            )
+                          }
+                        >
+                          {showWhite ? t('白底') : t('精抠')}
+                        </button>
+                      )}
+                    </div>
+                    <div className="import-meta">
+                      <input
+                        className="field-input sm"
+                        value={d.name}
                         onChange={(e) =>
                           setDrafts((prev) =>
-                            prev.map((x) => (x.id === d.id ? { ...x, category: e.target.value } : x)),
+                            prev.map((x) => (x.id === d.id ? { ...x, name: e.target.value } : x)),
                           )
                         }
-                      >
-                        {Array.from(new Set([...categories, d.category])).map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        className="field-select compact"
-                        style={{ height: 24, fontSize: 11, padding: '0 6px' }}
-                        value={d.season}
-                        onChange={(e) =>
-                          setDrafts((prev) =>
-                            prev.map((x) =>
-                              x.id === d.id ? { ...x, season: e.target.value as WardrobeSeason } : x,
-                            ),
-                          )
-                        }
-                      >
-                        {(['春秋', '夏季', '冬季', '四季'] as WardrobeSeason[]).map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
-                      <span className={d.confidence < 80 ? 'is-warn' : 'is-ok'}>
-                        {t('置信度 {n}%', { n: d.confidence })}
-                      </span>
-                      {d.duplicate && <span className="is-warn">{t('疑似重复')}</span>}
-                      {analyzeMode === 'fallback' && <span>{t('待确认')}</span>}
+                      />
+                      <div className="import-badges">
+                        <select
+                          className="field-select compact"
+                          style={{ height: 24, fontSize: 11, padding: '0 6px' }}
+                          value={d.category}
+                          onChange={(e) =>
+                            setDrafts((prev) =>
+                              prev.map((x) => (x.id === d.id ? { ...x, category: e.target.value } : x)),
+                            )
+                          }
+                        >
+                          {Array.from(new Set([...categories, d.category])).map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          className="field-select compact"
+                          style={{ height: 24, fontSize: 11, padding: '0 6px' }}
+                          value={d.season}
+                          onChange={(e) =>
+                            setDrafts((prev) =>
+                              prev.map((x) =>
+                                x.id === d.id ? { ...x, season: e.target.value as WardrobeSeason } : x,
+                              ),
+                            )
+                          }
+                        >
+                          {(['春秋', '夏季', '冬季', '四季'] as WardrobeSeason[]).map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                        <span className={d.confidence < 80 ? 'is-warn' : 'is-ok'}>
+                          {t('置信度 {n}%', { n: d.confidence })}
+                        </span>
+                        {d.duplicate && <span className="is-warn">{t('疑似重复')}</span>}
+                        {analyzeMode === 'fallback' && <span>{t('待确认')}</span>}
+                        {d.standardizeStatus === 'queued' && <span>{t('排队中')}</span>}
+                        {d.standardizeStatus === 'processing' && <span>{t('AI 拆件美化中…')}</span>}
+                        {d.standardizeStatus === 'done' && <span className="is-ok">{t('已优化白底')}</span>}
+                        {d.standardizeStatus === 'failed' && (
+                          <span className="is-warn" title={d.standardizeError ?? undefined}>
+                            {t('优化失败')}
+                          </span>
+                        )}
+                        {sessionId && !isBusy && d.standardizeStatus !== 'done' && (
+                          <button
+                            type="button"
+                            className="chip-btn sm"
+                            style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                            disabled={committing}
+                            onClick={() => void handleTriggerStandardize([d.id])}
+                          >
+                            {d.standardizeStatus === 'failed' ? t('重试') : t('优化白底')}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
             <div className="sheet-actions">
               <button
                 type="button"
                 className="btn-ghost"
-                disabled={committing}
-                onClick={() => setStage('pick')}
+                disabled={committing || standardizing}
+                onClick={() => {
+                  stopPolling()
+                  setStage('pick')
+                }}
               >
                 {t('重选')}
               </button>
               <button
                 type="button"
                 className="btn-obsidian"
-                disabled={committing || drafts.filter((d) => d.selected).length === 0}
+                disabled={committing || standardizing || drafts.filter((d) => d.selected).length === 0}
                 onClick={() => void handleCommit()}
               >
                 {committing

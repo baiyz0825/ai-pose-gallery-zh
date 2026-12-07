@@ -1,14 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { upsertCalendarEntry } from '@/api/atelier'
 import { deleteOutfit, outfitsQuery, patchOutfit, type Outfit } from '@/api/outfits'
 import {
   archiveWardrobeItem,
   createWardrobeCategory,
+  getWardrobeStandardizeJob,
   patchWardrobeItem,
   restoreWardrobeItem,
+  startWardrobeItemStandardize,
   wardrobeHealthQuery,
   wardrobeItemsQuery,
   wearWardrobeItem,
@@ -140,6 +142,9 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
   const [query, setQuery] = useState('')
   const [detailItem, setDetailItem] = useState<WardrobeItem | null>(null)
   const [detailNameDraft, setDetailNameDraft] = useState('')
+  const [detailViewMode, setDetailViewMode] = useState<'cutout' | 'white' | 'original'>('cutout')
+  const [standardizingItemId, setStandardizingItemId] = useState<string | null>(null)
+  const stdTimerRef = useRef<number | null>(null)
   const [detailOutfit, setDetailOutfit] = useState<Outfit | null>(null)
   const [confirmDeleteOutfitId, setConfirmDeleteOutfitId] = useState<string | null>(null)
   const [outfitViewMode, setOutfitViewMode] = useState<'mannequin' | 'tryon'>('mannequin')
@@ -162,8 +167,24 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
   useEffect(() => {
     if (detailItem) {
       setDetailNameDraft(detailItem.currentVersion.name)
+      setDetailViewMode(
+        detailItem.currentVersion.cutoutContentUrl
+          ? 'cutout'
+          : detailItem.currentVersion.standardizedContentUrl
+            ? 'white'
+            : 'original',
+      )
     }
   }, [detailItem])
+
+  useEffect(() => {
+    return () => {
+      if (stdTimerRef.current !== null) {
+        window.clearInterval(stdTimerRef.current)
+        stdTimerRef.current = null
+      }
+    }
+  }, [])
 
   const includeArchived = statusFilter === 'archived'
   const itemsQueryRes = useQuery({ ...wardrobeItemsQuery(includeArchived), retry: false })
@@ -1060,8 +1081,105 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                 <Icon name="x" size={16} />
               </button>
             </div>
-            <div className="detail-hero-box">
-              <img src={getWardrobeItemImage(detailItem)} alt={detailItem.currentVersion.name} />
+            {(detailItem.currentVersion.cutoutContentUrl || detailItem.currentVersion.standardizedContentUrl) && (
+              <div className="dual-visual-switch">
+                {detailItem.currentVersion.cutoutContentUrl && (
+                  <button
+                    type="button"
+                    className={detailViewMode === 'cutout' ? 'is-active' : ''}
+                    onClick={() => setDetailViewMode('cutout')}
+                  >
+                    {t('透明精抠')}
+                  </button>
+                )}
+                {detailItem.currentVersion.standardizedContentUrl && (
+                  <button
+                    type="button"
+                    className={detailViewMode === 'white' ? 'is-active' : ''}
+                    onClick={() => setDetailViewMode('white')}
+                  >
+                    {t('标准白底')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={detailViewMode === 'original' ? 'is-active' : ''}
+                  onClick={() => setDetailViewMode('original')}
+                >
+                  {t('原图')}
+                </button>
+              </div>
+            )}
+            <div
+              className="detail-hero-box"
+              style={detailViewMode === 'white' ? { background: '#ffffff' } : undefined}
+            >
+              <img
+                src={
+                  detailViewMode === 'white' && detailItem.currentVersion.standardizedContentUrl
+                    ? detailItem.currentVersion.standardizedContentUrl
+                    : detailViewMode === 'original'
+                      ? detailItem.currentVersion.assetContentUrl
+                      : getWardrobeItemImage(detailItem)
+                }
+                alt={detailItem.currentVersion.name}
+              />
+            </div>
+            <div className="mb-3 flex justify-end">
+              <button
+                type="button"
+                className="chip-btn sm"
+                disabled={standardizingItemId === detailItem.id}
+                onClick={async () => {
+                  const targetId = detailItem.id
+                  try {
+                    setStandardizingItemId(targetId)
+                    const job = await startWardrobeItemStandardize(targetId)
+                    if (stdTimerRef.current !== null) {
+                      window.clearInterval(stdTimerRef.current)
+                    }
+                    stdTimerRef.current = window.setInterval(async () => {
+                      try {
+                        const latest = await getWardrobeStandardizeJob(job.jobId)
+                        if (latest.status === 'done') {
+                          if (stdTimerRef.current !== null) {
+                            window.clearInterval(stdTimerRef.current)
+                            stdTimerRef.current = null
+                          }
+                          setStandardizingItemId(null)
+                          if (latest.item) {
+                            setDetailItem(latest.item)
+                            setDetailViewMode('white')
+                          }
+                          await invalidateWardrobe()
+                          toast.success(t('已生成标准白底图与精抠图'))
+                        } else if (latest.status === 'failed') {
+                          if (stdTimerRef.current !== null) {
+                            window.clearInterval(stdTimerRef.current)
+                            stdTimerRef.current = null
+                          }
+                          setStandardizingItemId(null)
+                          toast.error(latest.error || t('优化白底标准图失败'))
+                        }
+                      } catch {
+                        if (stdTimerRef.current !== null) {
+                          window.clearInterval(stdTimerRef.current)
+                          stdTimerRef.current = null
+                        }
+                        setStandardizingItemId(null)
+                      }
+                    }, 2000)
+                  } catch (error) {
+                    setStandardizingItemId(null)
+                    toast.error(error instanceof Error ? error.message : t('启动白底优化失败'))
+                  }
+                }}
+              >
+                <Icon name="spark" size={12} />
+                {standardizingItemId === detailItem.id
+                  ? t('AI 拆件美化中…')
+                  : t('AI 优化白底标准图')}
+              </button>
             </div>
             <div className="detail-form">
               <div className="form-row">
