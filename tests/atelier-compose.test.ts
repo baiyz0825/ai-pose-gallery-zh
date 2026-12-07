@@ -21,6 +21,7 @@ import {
   aggregateOutfitMetaClient,
   buildGarmentZhPrompt,
   buildTryOnPromptClient,
+  computeBmiSummary,
 } from '../src/lib/garmentMeta'
 import type { WardrobeCategoryRecord, WardrobeItem } from '../src/types/wardrobe'
 
@@ -207,4 +208,27 @@ test('garmentMeta client aggregates multi-item layering, deduplicates zhPrompt, 
   assert.ok(tryOn.includes('165cm'))
   assert.ok(tryOn.includes('沙漏身材'))
   assert.ok(tryOn.includes('日常通勤'))
+
+  const bmi = computeBmiSummary(160, 58)
+  assert.equal(bmi.bmi, 22.7)
+  assert.equal(bmi.label, '微肉匀称')
+
+  const tryOnCustom = buildTryOnPromptClient(items, {
+    scenePreset: '城市街拍',
+    poseMode: 'dwpose',
+    userProfile: {
+      gender: '女',
+      heightCm: 160,
+      weightKg: 58,
+      bodyType: '梨形',
+      shoulderWidth: '窄肩',
+      waistCurve: '收腰明显',
+      legRatio: '长腿比例',
+    },
+  })
+  assert.ok(tryOnCustom.includes('160cm'))
+  assert.ok(tryOnCustom.includes('58kg'))
+  assert.ok(tryOnCustom.includes('梨形身材'))
+  assert.ok(tryOnCustom.includes('质感城市街头石板步道自然日光街拍氛围'))
+  assert.ok(tryOnCustom.includes('彩色骨骼关键点'))
 })

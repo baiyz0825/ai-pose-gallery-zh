@@ -928,3 +928,95 @@ test('regression(gate2): concurrent POST /api/render/tasks with same Idempotency
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('poseMode dwpose injects Node 30 DWPreprocessor and preserves Node 10 scaling without breaking default graph', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'render-dwpose-'));
+  const database = createDatabase(':memory:');
+  const contentStore = new ContentAddressedStore(root);
+  const assets = new AssetsRepository(database);
+  const stored = await contentStore.put(PNG, 'pose.png');
+  const asset = assets.create({
+    kind: 'reference',
+    source: 'test',
+    sha256: stored.sha256,
+    mime: stored.mime,
+    extension: stored.extension,
+    byteSize: stored.byteSize,
+    width: 1,
+    height: 1,
+    storageKey: stored.storageKey,
+    metadataStatus: 'confirmed',
+  });
+
+  const submittedWorkflows: Array<Record<string, any>> = [];
+  const comfyClient = new ComfyClient({
+    baseUrl: 'http://127.0.0.1:8188',
+    fetch: async (url, init) => {
+      const target = String(url);
+      if (target.endsWith('/upload/image')) {
+        return new Response(JSON.stringify({ name: 'uploaded.png', subfolder: '', type: 'input' }), { status: 200 });
+      }
+      if (target.endsWith('/prompt')) {
+        submittedWorkflows.push(JSON.parse(String(init?.body ?? '{}')).prompt);
+        return new Response(JSON.stringify({ prompt_id: `job-${submittedWorkflows.length}` }), { status: 200 });
+      }
+      if (target.endsWith('/interrupt')) {
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      if (target.endsWith('/queue')) {
+        return new Response(JSON.stringify({ queue_running: [], queue_pending: [] }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+
+  const server = createBusinessServer({ database, contentStore, comfyClient });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const dwRes = await jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'dwpose-key-1' },
+      body: JSON.stringify({
+        assetId: asset.id,
+        poseAssetId: asset.id,
+        wardrobeAssetId: asset.id,
+        poseMode: 'dwpose',
+        quality: 'standard',
+      }),
+    });
+    assert.equal(dwRes.status, 201);
+    const wf = submittedWorkflows[0]!;
+    assert.equal(wf['30']?.class_type, 'DWPreprocessor');
+    assert.deepEqual(wf['30']?.inputs?.image, ['3', 0]);
+    assert.deepEqual(wf['12']?.inputs?.image3, ['30', 0]);
+    assert.deepEqual(wf['13']?.inputs?.image3, ['30', 0]);
+    assert.deepEqual(wf['10']?.inputs?.image, ['3', 0]);
+
+    const cancelRes = await jsonReq(baseUrl, `/api/render/tasks/${dwRes.body.data.task.id}/cancel`, { method: 'POST' });
+    assert.equal(cancelRes.status, 200);
+
+    const origRes = await jsonReq(baseUrl, '/api/render/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'orig-key-1' },
+      body: JSON.stringify({
+        assetId: asset.id,
+        poseAssetId: asset.id,
+        wardrobeAssetId: asset.id,
+        poseMode: 'original',
+        quality: 'standard',
+      }),
+    });
+    assert.equal(origRes.status, 201);
+    const origWf = submittedWorkflows[1]!;
+    assert.equal(origWf['30'], undefined);
+    assert.deepEqual(origWf['12']?.inputs?.image3, ['3', 0]);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

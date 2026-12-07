@@ -43,7 +43,8 @@ export async function resolveReferenceAssetId(
     throw new Error(`未找到用户参考图资产：${ref.refKey}`)
   }
 
-  const cached = builtinAssetIdCache.get(ref.refKey) ?? builtinAssetIdCache.get(parsed.id)
+  const cacheKey = `${ref.refKey}|${ref.imageUrl ?? ''}`
+  const cached = builtinAssetIdCache.get(cacheKey)
   if (cached) return cached
 
   if (!ref.imageUrl) {
@@ -62,8 +63,7 @@ export async function resolveReferenceAssetId(
     source: 'builtin_gallery',
     filename: `builtin-${parsed.id}.${ext}`,
   })
-  builtinAssetIdCache.set(ref.refKey, uploaded.id)
-  builtinAssetIdCache.set(parsed.id, uploaded.id)
+  builtinAssetIdCache.set(cacheKey, uploaded.id)
   if (options?.queryClient) {
     void options.queryClient.invalidateQueries({ queryKey: wardrobeAssetsQuery.queryKey })
   }

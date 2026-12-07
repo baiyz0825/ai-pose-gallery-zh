@@ -6,8 +6,9 @@ import { createInspiration, upsertCalendarEntry } from '@/api/atelier'
 import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
-import { buildTryOnPromptClient } from '@/lib/garmentMeta'
+import { buildTryOnPromptClient, TRYON_SCENE_PRESETS } from '@/lib/garmentMeta'
 import { QUALITY_META, useAtelier } from '@/store/atelierStore'
+import type { TryOnPoseMode } from '@/types/atelier'
 import type { RenderQualityTier } from '@/types/render'
 
 export const Route = createFileRoute('/studio')({
@@ -28,6 +29,8 @@ function StudioPage() {
   const queryClient = useQueryClient()
   const {
     activeItems,
+    outfits,
+    sourceOutfitId,
     settings,
     portraitChoices,
     poseChoices,
@@ -37,6 +40,10 @@ function StudioPage() {
     setOverridePoseRefKey,
     selectedQuality,
     setSelectedQuality,
+    selectedScenePreset,
+    setSelectedScenePreset,
+    selectedPoseMode,
+    setSelectedPoseMode,
     remainingCredits,
     studioRun,
     setStudioRun,
@@ -46,12 +53,28 @@ function StudioPage() {
     resumeLatestRenderTask,
   } = useAtelier()
 
+  const matchedOutfit = useMemo(
+    () => (sourceOutfitId ? outfits.find((o) => o.id === sourceOutfitId) : undefined),
+    [outfits, sourceOutfitId],
+  )
+
   const defaultPrompt = useMemo(
     () =>
       buildTryOnPromptClient(activeItems, {
+        scene: matchedOutfit?.scene,
+        scenePreset: selectedScenePreset,
         userProfile: settings.userProfile,
+        outfitPrompt: matchedOutfit?.aggregatedMeta?.outfitPrompt,
+        poseMode: selectedPoseMode,
       }),
-    [activeItems, settings.userProfile],
+    [
+      activeItems,
+      matchedOutfit?.scene,
+      matchedOutfit?.aggregatedMeta?.outfitPrompt,
+      selectedScenePreset,
+      selectedPoseMode,
+      settings.userProfile,
+    ],
   )
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [promptEdited, setPromptEdited] = useState(false)
@@ -322,6 +345,22 @@ function StudioPage() {
               </div>
 
               <div className="studio-section">
+                <label className="sheet-label">{t('场景氛围与光影预设')}</label>
+                <div className="pill-scroll-row tight">
+                  {TRYON_SCENE_PRESETS.map((sc) => (
+                    <button
+                      key={sc.key}
+                      type="button"
+                      className={`chip-btn sm ${selectedScenePreset === sc.key ? 'is-active' : ''}`}
+                      onClick={() => setSelectedScenePreset(sc.key)}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="studio-section">
                 <label className="sheet-label">{t('画质与算力消耗')}</label>
                 <div className="tier-picker">
                   {(['fast', 'standard', 'hd'] as RenderQualityTier[]).map((tier) => (
@@ -376,6 +415,26 @@ function StudioPage() {
                       setPromptExtra(e.target.value)
                     }}
                   />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-[var(--ink-secondary)]">{t('姿势控制模式：')}</span>
+                    <div className="flex gap-1.5">
+                      {(
+                        [
+                          { id: 'dwpose', label: t('DWPose 骨骼（不拉瘦身材）') },
+                          { id: 'original', label: t('原始线稿图') },
+                        ] as Array<{ id: TryOnPoseMode; label: string }>
+                      ).map((pm) => (
+                        <button
+                          key={pm.id}
+                          type="button"
+                          className={`chip-btn sm ${selectedPoseMode === pm.id ? 'is-active' : ''}`}
+                          onClick={() => setSelectedPoseMode(pm.id)}
+                        >
+                          {pm.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <input
                     className="field-input"
                     value={studioRun.seed}

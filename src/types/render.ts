@@ -41,6 +41,7 @@ export interface CreateRenderTaskRequest {
   wardrobeAssetId?: string
   poseAssetId?: string
   poseVariant?: string
+  poseMode?: 'dwpose' | 'original'
   quality?: RenderQualityTier
   outfitId?: string
   bindToOutfit?: boolean

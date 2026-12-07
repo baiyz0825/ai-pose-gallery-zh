@@ -162,3 +162,27 @@
 - **实测耗时**：`117.84s`（通过 `ComfySerialQueue` 单任务串行执行，冷热换入无 OOM）
 - **合成输出（Node `16`）**：`896 × 1120` RGB PNG（`396,574 bytes`），拼贴接缝与杂乱边缘完全融合为自然立体隐形人台叠穿造型，无人物五官/颈部皮肤/四肢暴露，暖米灰棚拍背景干净均匀
 - **资产升级策略**：完成后后端保留原始 `collageAssetId` 供回看拼图，并将 `synthesizedAssetId` 与 `canonicalAssetId` 同步升级为该 3D 合成成片，供后续真人 AI 试穿直接作为高保真参考图 2 使用。
+
+---
+
+## 7. 个人捏人全身底图生成标定（`src/workflows/atelier_avatar_generate.api.json`）
+
+- **目标问题**：预置人脸库（1,499 张）全部为锁骨以上特写，不含身高、胖瘦、肩宽与腰臀曲线信息；直接试穿时模型只能盲猜或被姿势模特身材覆盖。
+- **工作流与画幅**：复用 `Qwen-Image-Edit-2509-Q4_K_M.gguf` + `Lightning-4steps-V1.0` + `Qwen2.5-VL-7B`，`EmptySD3LatentImage` 设定为 `832 × 1248`（`2:3` 全身竖构图）。
+- **串行实测结果**（输入 `img/portrait/f71f980dde3.webp`，档案设定 `女性 · 160cm · 58kg 微胖丰满梨形身材 · 适中肩宽 · 丰满腰臀曲线 · 自然冷白肤色`）：
+  - **耗时**：`120.90s`（`seed: 20261208`，无 OOM）
+  - **输出质量**：`832 × 1248` 从头顶到小白鞋完整入镜，面部五官与短发发型 100% 保持原人特征；腰臀比与大腿围度真实符合 160cm/58kg 梨形体态，极简浅灰圆领打底与深灰七分紧身裤干净自然。
+
+---
+
+## 8. 姿势提取方式对比标定（DWPose 深度提取 vs 原始线稿人台）
+
+针对同一份梨形全身底图（`832 × 1248`）+ 预置 `SPR-0001` 套装 + 姿势 `full_single_P015_front`，在 `<COMFYUI_HOST>:8188` 上执行严格串行对比：
+
+1. **前置节点兼容性测试（`DWPreprocessor` / `OpenposePreprocessor`）**：
+   - 黑白线条人台图（`img/full_single_P015_front.png`）在 `DWPreprocessor` 与 `OpenposePreprocessor` 下均返回全黑空白（`extrema: (0, 0)`），无法直接提取关键点；
+   - **3D 深度灰模图（`img/depth/full_single_P015_front.webp`，即前端 `?depth=1`）**：经 `DWPreprocessor`（`yolox_l.onnx` + `dw-ll_ucoco_384.onnx`）在 **`2.49s`** 内即准确输出完整人体 + 手指骨骼关键点图，且彻底剥离灰模胖瘦轮廓。
+2. **完整三图试穿端到端对比**（`seed: 20261209`）：
+   - **方案 A（`poseMode: 'dwpose'`，图 3 深度图经 `Node 30 DWPreprocessor` 注入编码器 `image3`）**：耗时 `120.87s`，输出 `880 × 1184` **从头到脚完整入镜**，忠实保留图 1 梨形下半身与真实腿围，手部与衣服边缘清晰自然。
+   - **方案 B（`poseMode: 'original'`，图 3 直接传原始黑白线稿）**：耗时 `126.82s`，输出虽保真服装纹理但容易受黑白线稿构图影响裁剪膝盖以下区域。
+- **默认策略定档**：内置姿势在试穿时默认开启 **`poseMode = 'dwpose'`**（内置库自动传 `?depth=1` 深度图、用户自传真人姿势图直接过 `DWPreprocessor`），同时保留 `'original'` 切换开关以兼顾纯线条抽象姿势或特殊双人动作。

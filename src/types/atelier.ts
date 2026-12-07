@@ -198,3 +198,14 @@ export interface RecommendationChatResponse {
     formalityDelta?: number
   }
 }
+
+export type TryOnPoseMode = 'dwpose' | 'original'
+
+export interface AvatarGenerateJobView {
+  jobId: string
+  status: 'queued' | 'processing' | 'done' | 'failed'
+  assetId?: string | null
+  imageUrl?: string | null
+  reference?: UserReferenceItem
+  error?: string | null
+}

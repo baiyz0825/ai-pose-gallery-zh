@@ -203,12 +203,12 @@
   "18": {
     "class_type": "EmptySD3LatentImage",
     "inputs": {
-      "width": 896,
-      "height": 1120,
+      "width": 832,
+      "height": 1248,
       "batch_size": 1
     },
     "_meta": {
-      "title": "4:5 标准隐形立体套装画布"
+      "title": "2:3 标准隐形立体套装画布（对齐预置套装比例）"
     }
   },
   "24": {

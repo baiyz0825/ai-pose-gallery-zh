@@ -52,9 +52,12 @@ const ALLOWED_UPDATE_FIELDS = new Set([
 ]);
 
 const VALID_GENDERS = new Set(['女', '男', '中性']);
-const VALID_BODY_TYPES = new Set(['标准', '梨形', '沙漏', '苹果', 'H型', '偏瘦', '微胖']);
+const VALID_BODY_TYPES = new Set(['标准', '梨形', '沙漏', '苹果', 'H型', '倒三角', '偏瘦', '微胖']);
 const VALID_SKIN_TONES = new Set(['冷白', '自然中性', '暖黄', '小麦']);
 const VALID_THERMAL_PREFS = new Set(['偏怕冷', '正常', '偏怕热']);
+const VALID_SHOULDER_WIDTHS = new Set(['窄肩', '适中', '宽肩']);
+const VALID_WAIST_CURVES = new Set(['平直', '适中', '丰满曲线']);
+const VALID_LEG_RATIOS = new Set(['五五分', '常规', '修长']);
 
 function normalizeUserProfile(raw: unknown): UserProfile {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -66,14 +69,31 @@ function normalizeUserProfile(raw: unknown): UserProfile {
   if (typeof obj.heightCm === 'number' && Number.isFinite(obj.heightCm) && obj.heightCm >= 120 && obj.heightCm <= 220) {
     out.heightCm = Math.round(obj.heightCm);
   }
+  if (typeof obj.weightKg === 'number' && Number.isFinite(obj.weightKg) && obj.weightKg >= 35 && obj.weightKg <= 160) {
+    out.weightKg = Math.round(obj.weightKg * 10) / 10;
+  }
   if (typeof obj.bodyType === 'string' && VALID_BODY_TYPES.has(obj.bodyType)) {
     out.bodyType = obj.bodyType as UserProfile['bodyType'];
+  }
+  if (typeof obj.shoulderWidth === 'string' && VALID_SHOULDER_WIDTHS.has(obj.shoulderWidth)) {
+    out.shoulderWidth = obj.shoulderWidth as UserProfile['shoulderWidth'];
+  }
+  if (typeof obj.waistCurve === 'string' && VALID_WAIST_CURVES.has(obj.waistCurve)) {
+    out.waistCurve = obj.waistCurve as UserProfile['waistCurve'];
+  }
+  if (typeof obj.legRatio === 'string' && VALID_LEG_RATIOS.has(obj.legRatio)) {
+    out.legRatio = obj.legRatio as UserProfile['legRatio'];
   }
   if (typeof obj.skinTone === 'string' && VALID_SKIN_TONES.has(obj.skinTone)) {
     out.skinTone = obj.skinTone as UserProfile['skinTone'];
   }
   if (typeof obj.thermalPref === 'string' && VALID_THERMAL_PREFS.has(obj.thermalPref)) {
     out.thermalPref = obj.thermalPref as UserProfile['thermalPref'];
+  }
+  if (typeof obj.avatarAssetId === 'string' && obj.avatarAssetId.trim() !== '') {
+    out.avatarAssetId = obj.avatarAssetId.trim().slice(0, 120);
+  } else if (obj.avatarAssetId === null) {
+    out.avatarAssetId = null;
   }
   if (obj.defaultSizes && typeof obj.defaultSizes === 'object' && !Array.isArray(obj.defaultSizes)) {
     const s = obj.defaultSizes as Record<string, unknown>;

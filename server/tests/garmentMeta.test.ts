@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   aggregateOutfitMeta,
+  buildAvatarGeneratePrompt,
   buildGarmentZhPrompt,
   buildOutfitSynthesizePrompt,
   buildTryOnPrompt,
+  computeBmiSummary,
   computeColorHarmony,
+  describeUserBodyProfile,
   extractGarmentAttributes,
 } from '../src/wardrobe/garmentMeta.js';
 import { WeatherService } from '../src/weather/weatherService.js';
@@ -88,12 +91,48 @@ test('garmentMeta extracts 6D attributes, avoids duplicate words in zhPrompt, an
     [{ name: '丝绒短袖', category: '上衣', colorHex: '#1F2024' }],
     {
       scene: '约会出游',
-      userProfile: { gender: '女', heightCm: 168, bodyType: '梨形', portraitNote: '自然肩线' },
+      scenePreset: '咖啡馆午后',
+      poseMode: 'dwpose',
+      userProfile: {
+        gender: '女',
+        heightCm: 168,
+        weightKg: 62,
+        bodyType: '梨形',
+        shoulderWidth: '适中',
+        waistCurve: '丰满曲线',
+        portraitNote: '自然肩线',
+      },
     },
   );
   assert.ok(tryOn.includes('168cm'));
+  assert.ok(tryOn.includes('62kg'));
   assert.ok(tryOn.includes('梨形身材'));
-  assert.ok(tryOn.includes('约会出游'));
+  assert.ok(tryOn.includes('咖啡馆午后'));
+  assert.ok(tryOn.includes('骨骼关键点'));
+
+  assert.ok(synthPrompt.includes('禁止凭空新增'));
+
+  const bmi = computeBmiSummary(160, 58);
+  assert.ok(bmi && bmi.bmi === 22.7 && bmi.label === '微肉匀称');
+
+  const bodyText = describeUserBodyProfile({
+    gender: '女',
+    heightCm: 160,
+    weightKg: 58,
+    bodyType: '梨形',
+    shoulderWidth: '窄肩',
+    waistCurve: '丰满曲线',
+    legRatio: '修长',
+  });
+  assert.ok(bodyText.includes('窄肩') && bodyText.includes('修长'));
+
+  const avatarPrompt = buildAvatarGeneratePrompt({
+    gender: '女',
+    heightCm: 160,
+    weightKg: 58,
+    bodyType: '梨形',
+  });
+  assert.ok(avatarPrompt.includes('160cm') && avatarPrompt.includes('绝对不要瘦成纸片'));
 });
 
 test('WeatherService maps Open-Meteo response, caches hits, and falls back gracefully offline', async () => {

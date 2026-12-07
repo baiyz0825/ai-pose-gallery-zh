@@ -2,6 +2,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { requestJson, requestNoContent } from '@/api/wardrobe'
 import type {
   AppSettings,
+  AvatarGenerateJobView,
   CalendarEntry,
   CreditsOverview,
   InspirationItem,
@@ -213,4 +214,24 @@ export async function chatRecommendations(payload: {
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),
   })).data
+}
+
+/* -------------------- Personalized Body Avatar -------------------- */
+export async function startAvatarGenerate(payload: {
+  faceAssetId?: string
+  facePortraitRef?: string
+  userProfile?: import('@/lib/garmentMeta').UserProfile
+  setAsDefault?: boolean
+}): Promise<AvatarGenerateJobView> {
+  return (await requestJson<{ data: AvatarGenerateJobView }>('/api/avatar/generate', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  })).data
+}
+
+export async function getAvatarGenerateJob(jobId: string): Promise<AvatarGenerateJobView> {
+  return (await requestJson<{ data: AvatarGenerateJobView }>(
+    `/api/avatar/jobs/${encodeURIComponent(jobId)}`,
+  )).data
 }

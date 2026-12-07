@@ -73,6 +73,7 @@ export function createBusinessServer({ database, contentStore, catalog, comfyCli
   const extraRouters = createAtelierRouters({
     database,
     contentStore,
+    catalog,
     getComfyClient,
     comfyQueue,
   });
@@ -639,7 +640,7 @@ function validateTaskBody(value: unknown): asserts value is Record<string, unkno
   if (Object.hasOwn(value, 'inputs')) throw httpError(422, 'RENDER_UNSUPPORTED_INPUT', 'Task inputs must use persisted business references');
   const allowed = new Set([
     'recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId',
-    'wardrobeAssetId', 'poseAssetId', 'poseVariant', 'prompt', 'seed', 'idempotencyKey',
+    'wardrobeAssetId', 'poseAssetId', 'poseVariant', 'poseMode', 'prompt', 'seed', 'idempotencyKey',
     'quality', 'outfitId', 'bindToOutfit',
   ]);
   for (const field of Object.keys(value)) if (!allowed.has(field)) throw httpError(422, 'INVALID_TASK_BODY', `Unsupported render task input: ${field}`);
@@ -664,6 +665,7 @@ function validateTaskBody(value: unknown): asserts value is Record<string, unkno
   if (value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 32_000)) throw httpError(422, 'INVALID_TASK_BODY', 'prompt must be a string of at most 32000 characters');
   if (value.seed !== undefined && (!Number.isSafeInteger(value.seed) || (value.seed as number) < 0)) throw httpError(422, 'INVALID_TASK_BODY', 'seed must be a non-negative safe integer');
   if (value.poseVariant !== undefined && value.poseVariant !== 'original' && value.poseVariant !== 'depth') throw httpError(422, 'INVALID_TASK_BODY', 'poseVariant must be original or depth');
+  if (value.poseMode !== undefined && value.poseMode !== 'dwpose' && value.poseMode !== 'original') throw httpError(422, 'INVALID_TASK_BODY', 'poseMode must be dwpose or original');
   if (value.idempotencyKey !== undefined && typeof value.idempotencyKey !== 'string') throw httpError(422, 'INVALID_TASK_BODY', 'idempotencyKey must be a string');
   if (value.quality !== undefined && value.quality !== 'fast' && value.quality !== 'standard' && value.quality !== 'hd') throw httpError(422, 'INVALID_TASK_BODY', 'quality must be fast, standard, or hd');
   if (value.bindToOutfit !== undefined && typeof value.bindToOutfit !== 'boolean') throw httpError(422, 'INVALID_TASK_BODY', 'bindToOutfit must be a boolean');

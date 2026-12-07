@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ContentAddressedStore } from '../assets/contentAddressedStore.js';
+import type { CatalogRepository } from '../catalog/catalogStore.js';
 import type { SqliteDatabase } from '../db/database.js';
 import type { ComfyClient } from '../render/comfyClient.js';
 import type { ComfySerialQueue } from '../render/comfyQueue.js';
@@ -15,6 +16,7 @@ export type HttpError = {
 export type SubRouterContext = {
   database: SqliteDatabase;
   contentStore: ContentAddressedStore;
+  catalog?: CatalogRepository;
   getComfyClient: () => ComfyClient | undefined;
   comfyQueue: ComfySerialQueue;
 };

@@ -129,6 +129,18 @@ function PortraitsPage() {
 
   return (
     <GallerySubheader kind="portraits">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[rgba(40,36,30,0.08)] bg-[rgba(40,36,30,0.03)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
+        <span>
+          {t('内置人像库仅提供脸部与发型特写，不包含身高胖瘦。建议在设置中按身高体重捏人，一键生成你的 2:3 专属全身底图。')}
+        </span>
+        <button
+          type="button"
+          className="chip-btn sm shrink-0 is-active"
+          onClick={() => void navigate({ to: '/settings' })}
+        >
+          {t('去捏人生成全身底图')}
+        </button>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="eyebrow">{t('内置人像颜值库 ({n})', { n: portraits.length })}</span>
         <Button

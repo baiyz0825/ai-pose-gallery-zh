@@ -54,7 +54,7 @@ const FALLBACK_SYNTHESIZE_WORKFLOW: Record<string, unknown> = {
   },
   '15': { class_type: 'VAEDecode', inputs: { samples: ['14', 0], vae: ['9', 0] } },
   '16': { class_type: 'SaveImage', inputs: { images: ['15', 0], filename_prefix: 'atelier/outfit_synth' } },
-  '18': { class_type: 'EmptySD3LatentImage', inputs: { width: 896, height: 1120, batch_size: 1 } },
+  '18': { class_type: 'EmptySD3LatentImage', inputs: { width: 832, height: 1248, batch_size: 1 } },
   '24': { class_type: 'ReferenceLatent', inputs: { conditioning: ['12', 0], latent: ['11', 0] } },
   '26': { class_type: 'ReferenceLatent', inputs: { conditioning: ['13', 0], latent: ['11', 0] } },
 };

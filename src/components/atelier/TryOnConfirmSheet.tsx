@@ -1,6 +1,7 @@
 import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
+import { TRYON_SCENE_PRESETS } from '@/lib/garmentMeta'
 import { QUALITY_META, useAtelier } from '@/store/atelierStore'
 import type { RenderQualityTier } from '@/types/render'
 
@@ -11,8 +12,14 @@ export function TryOnConfirmSheet() {
     tweakTryOnInStudio,
     pendingTryOn,
     activeItems,
+    portraitChoices,
+    poseChoices,
     activePortraitRef,
     activePoseRef,
+    setOverridePortraitRefKey,
+    setOverridePoseRefKey,
+    selectedScenePreset,
+    setSelectedScenePreset,
     selectedQuality,
     setSelectedQuality,
     remainingCredits,
@@ -65,6 +72,48 @@ export function TryOnConfirmSheet() {
                 {t('姿势：{name}', { name: activePoseRef?.title || t('未选择') })}
               </span>
             </div>
+          </div>
+        </div>
+
+        <div className="mb-3 space-y-2 rounded-xl border border-[rgba(40,36,30,0.08)] bg-[rgba(40,36,30,0.03)] p-2.5 text-xs">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <span className="shrink-0 text-[var(--ink-secondary)]">{t('换底图：')}</span>
+            {portraitChoices.slice(0, 6).map((p) => (
+              <button
+                key={p.refKey}
+                type="button"
+                className={`chip-btn sm shrink-0 ${activePortraitRef?.refKey === p.refKey ? 'is-active' : ''}`}
+                onClick={() => setOverridePortraitRefKey(p.refKey)}
+              >
+                {p.title.split('·')[1] || p.title}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <span className="shrink-0 text-[var(--ink-secondary)]">{t('换姿势：')}</span>
+            {poseChoices.slice(0, 6).map((p) => (
+              <button
+                key={p.refKey}
+                type="button"
+                className={`chip-btn sm shrink-0 ${activePoseRef?.refKey === p.refKey ? 'is-active' : ''}`}
+                onClick={() => setOverridePoseRefKey(p.refKey)}
+              >
+                {p.title}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <span className="shrink-0 text-[var(--ink-secondary)]">{t('场景光影：')}</span>
+            {TRYON_SCENE_PRESETS.map((sc) => (
+              <button
+                key={sc.key}
+                type="button"
+                className={`chip-btn sm shrink-0 ${selectedScenePreset === sc.key ? 'is-active' : ''}`}
+                onClick={() => setSelectedScenePreset(sc.key)}
+              >
+                {sc.label}
+              </button>
+            ))}
           </div>
         </div>
 

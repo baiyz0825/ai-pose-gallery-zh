@@ -18,7 +18,11 @@ export type GarmentAttributes = {
 export type UserProfile = {
   gender?: '女' | '男' | '中性';
   heightCm?: number | null;
-  bodyType?: '标准' | '梨形' | '沙漏' | '苹果' | 'H型' | '偏瘦' | '微胖';
+  weightKg?: number | null;
+  bodyType?: '标准' | '梨形' | '沙漏' | '苹果' | 'H型' | '倒三角' | '偏瘦' | '微胖';
+  shoulderWidth?: '窄肩' | '适中' | '宽肩';
+  waistCurve?: '平直' | '适中' | '丰满曲线';
+  legRatio?: '五五分' | '常规' | '修长';
   skinTone?: '冷白' | '自然中性' | '暖黄' | '小麦';
   thermalPref?: '偏怕冷' | '正常' | '偏怕热';
   defaultSizes?: {
@@ -29,7 +33,95 @@ export type UserProfile = {
   preferredStyles?: string[];
   avoidTags?: string[];
   portraitNote?: string;
+  avatarAssetId?: string | null;
 };
+
+export type TryOnScenePresetKey =
+  | '极简棚拍'
+  | '城市街拍'
+  | '咖啡馆午后'
+  | '写字楼通勤'
+  | '美术馆柔光'
+  | '公园自然光';
+
+export const TRYON_SCENE_PRESETS: ReadonlyArray<{
+  key: TryOnScenePresetKey;
+  label: string;
+  promptCue: string;
+}> = [
+  { key: '极简棚拍', label: '极简棚拍', promptCue: '高级极简暖米灰影棚纯色背景，柔和棚拍漫反射光影' },
+  { key: '城市街拍', label: '城市街拍', promptCue: '质感城市街头石板步道自然日光街拍氛围，背景街景轻微浅景深虚化' },
+  { key: '咖啡馆午后', label: '咖啡馆午后', promptCue: '温暖法式复古咖啡馆午后窗边柔和自然侧光氛围' },
+  { key: '写字楼通勤', label: '写字楼通勤', promptCue: '现代明亮商务写字楼石材大堂与自然玻璃日间光影' },
+  { key: '美术馆柔光', label: '美术馆柔光', promptCue: '极简现代美术馆纯净墙面与天窗柔和散射光氛围' },
+  { key: '公园自然光', label: '公园自然光', promptCue: '城市绿荫公园清新柔和户外自然光，轻微斑驳日光质感' },
+];
+
+export function computeBmiSummary(
+  heightCm?: number | null,
+  weightKg?: number | null,
+): { bmi: number; label: string } | null {
+  if (!heightCm || !weightKg || heightCm < 120 || weightKg < 30) return null;
+  const hM = heightCm / 100;
+  const bmi = Math.round((weightKg / (hM * hM)) * 10) / 10;
+  let label = '标准匀称';
+  if (bmi < 18.5) label = '纤瘦轻盈';
+  else if (bmi < 22.0) label = '标准匀称';
+  else if (bmi < 24.5) label = '微肉匀称';
+  else if (bmi < 27.5) label = '微胖丰满';
+  else label = '大码丰润';
+  return { bmi, label };
+}
+
+export function describeUserBodyProfile(profile?: UserProfile): string {
+  if (!profile) return '';
+  const parts: string[] = [];
+  if (profile.gender) {
+    parts.push(profile.gender === '女' ? '女性身形' : profile.gender === '男' ? '男性身形' : '中性利落身形');
+  }
+  if (profile.heightCm) parts.push(`身高约${profile.heightCm}cm比例`);
+  const bmiInfo = computeBmiSummary(profile.heightCm, profile.weightKg);
+  if (profile.weightKg && bmiInfo) {
+    parts.push(`体重${profile.weightKg}kg（${bmiInfo.label}体态，真实肩背手臂及腿围肉感）`);
+  } else if (profile.weightKg) {
+    parts.push(`体重约${profile.weightKg}kg真实体态`);
+  }
+  if (profile.bodyType && profile.bodyType !== '标准') {
+    parts.push(`${profile.bodyType}身材轮廓`);
+  }
+  if (profile.shoulderWidth && profile.shoulderWidth !== '适中') {
+    parts.push(`${profile.shoulderWidth}肩线`);
+  }
+  if (profile.waistCurve && profile.waistCurve !== '适中') {
+    parts.push(`${profile.waistCurve}腰臀比例`);
+  }
+  if (profile.legRatio && profile.legRatio !== '常规') {
+    parts.push(`${profile.legRatio}下身比例`);
+  }
+  if (profile.skinTone) {
+    parts.push(`${profile.skinTone}肤色`);
+  }
+  if (profile.portraitNote?.trim()) {
+    parts.push(profile.portraitNote.trim());
+  }
+  return parts.join('、');
+}
+
+export function buildAvatarGeneratePrompt(profile?: UserProfile): string {
+  const bodyDesc =
+    describeUserBodyProfile(profile) || '女性标准匀称身高165cm身材，真实健康自然四肢比例';
+  const leanGuard =
+    (profile?.weightKg && profile.weightKg >= 56) || profile?.bodyType === '微胖' || profile?.bodyType === '梨形'
+      ? '，绝对不要瘦成纸片超模身材，保留真实的腰胯肉感与腿围'
+      : '';
+  return (
+    `严格保持图1人物的面部五官特征、神态、发型与肤色（100%还原同一人），` +
+    `将其完整扩展补全为一张正面自然站立的全身棚拍素体参考底图（从头顶到脚尖完整入镜，四周留白均匀）：` +
+    `身材特征为「${bodyDesc}」${leanGuard}；` +
+    '统一穿着极简合身的浅灰纯色短袖T恤、深灰修身九分打底裤与极简小白鞋，双手自然垂落身体两侧。' +
+    '纯净均匀浅暖米灰棚拍纯色背景（#F4F2EE），柔和影棚漫反射光影，写实皮肤纹理，画质清晰。'
+  );
+}
 
 export type OutfitAggregatedMeta = {
   tempMin: number;
@@ -581,41 +673,49 @@ export function buildOutfitSynthesizePrompt(
 
   return (
     `将图1中平铺拼贴的所有服装单品融合重绘为一张高定电商无头隐形人台立体穿搭成品图（${outfitDesc}）。` +
-    '严格保留每一件单品的颜色、面料纹理、图案、版型剪裁与所在穿搭比例，按照真实人体站立穿着的立体层次自然叠穿与自然重力垂坠：' +
-    '外套与内搭、上装与下装贴合自然，鞋履落地摆正，包袋与帽饰位于自然手腕/头部悬空佩戴位置。' +
+    '严格以图1中实际出现的服装单品为准，绝对禁止凭空新增图1中不存在的外套、内搭、裙装、裤装或包鞋配饰；' +
+    '忠实保留每一件单品的颜色、面料纹理、图案、版型剪裁与所在穿搭比例，按照真实人体站立穿着的立体层次自然叠穿与自然重力垂坠，' +
+    '外套与内搭贴合自然、鞋履落地并带有淡淡自然脚底阴影、包袋帽饰悬空置于真实穿戴位置。' +
     `统一${sceneCue}的柔和棚拍漫反射光影，抚平多余折痕并消除拼贴边缘与生硬贴纸投影，` +
-    '绝对不要出现真实人物头脸、五官、颈部皮肤、手臂或双腿，仅以纯净高级暖米灰棚拍纯色背景（#F4F2EE）完整居中呈现整套服装廓形。'
+    '绝对不要出现真实人物头脸、五官、颈部皮肤、手臂或双腿，仅以纯净高级浅暖米灰棚拍纯色背景（#F4F2EE）完整2:3全身居中呈现。'
   );
 }
 
 export function buildTryOnPrompt(
   items: MetaGarmentInput[],
-  options?: { scene?: string; userProfile?: UserProfile; outfitPrompt?: string },
+  options?: {
+    scene?: string;
+    scenePreset?: string;
+    userProfile?: UserProfile;
+    outfitPrompt?: string;
+    poseMode?: 'dwpose' | 'original';
+  },
 ): string {
   const agg = aggregateOutfitMeta(items, options);
   const desc = options?.outfitPrompt?.trim() || agg.outfitPrompt;
 
-  const profileParts: string[] = [];
-  const p = options?.userProfile;
-  if (p?.gender) profileParts.push(p.gender === '女' ? '女性身形' : p.gender === '男' ? '男性身形' : '中性利落身形');
-  if (p?.heightCm) profileParts.push(`约${p.heightCm}cm比例`);
-  if (p?.bodyType && p.bodyType !== '标准') profileParts.push(`${p.bodyType}身材自然修饰`);
-  if (p?.portraitNote?.trim()) profileParts.push(p.portraitNote.trim());
-  const profileClause = profileParts.length > 0 ? `（贴合${profileParts.join('、')}）` : '';
+  const bodyText = describeUserBodyProfile(options?.userProfile);
+  const profileClause = bodyText ? `（严格按「${bodyText}」控制身高比例、肩宽与腰臀腿围，禁止拉瘦或照搬图3模特体型）` : '（身材胖瘦与比例严格遵循图1，禁止被图3带偏体态）';
 
   const hasLowerOrDress = items.some((i) => {
     const c = normalizeCategoryZh(i.category);
     return c === '下装' || c === '连衣裙';
   });
   const lowerFallback = !hasLowerOrDress && items.length > 0 ? '，未指定下装部分搭配简约协调的日常基础下装' : '';
-  const sceneText = options?.scene?.trim() ? `${options.scene.trim()}氛围` : '自然棚拍柔光';
+
+  const presetCue = TRYON_SCENE_PRESETS.find((s) => s.key === options?.scenePreset)?.promptCue;
+  const sceneText = presetCue || (options?.scene?.trim() ? `${options.scene.trim()}氛围` : '极简棚拍柔和漫反射光');
+  const poseClause =
+    options?.poseMode === 'dwpose'
+      ? '严格按照图3彩色骨骼关键点所示的肢体角度、手部动作与站姿构图生成（忽略图3黑底与线条本身）'
+      : '仅提取并严格保持图3的身体动作朝向与全身构图比例（禁止复制图3人台原有身材胖瘦与服饰）';
 
   if (!desc) {
-    return `保持图1人物面部特征与身份${profileClause}，将图2中的整套服装自然真实地穿在图1人物身上，严格保持图3的身体动作与构图，${sceneText}，还原织物垂感与细节。`;
+    return `保持图1人物面部特征、发型与真实全身身材体态${profileClause}，将图2中的整套服装自然真实地穿在图1人物身上，${poseClause}，${sceneText}，还原织物垂感与细节。`;
   }
 
   return (
-    `保持图1人物面部特征、发型与身份${profileClause}，忽略图2的无头背景与拼贴阴影，仅将图2中的整套搭配（${desc}${lowerFallback}）按真实穿戴层次自然合身地穿戴在图1人物身上，` +
-    `严格保持图3的身体动作、视线方向与构图比例，${sceneText}，还原各面料真实垂感、厚度与五金细节。`
+    `保持图1人物面部特征、发型与真实全身身材体态${profileClause}，忽略图2的无头背景与拼贴阴影，仅将图2中的整套搭配（${desc}${lowerFallback}）按真实穿戴层次自然合身地穿戴在图1人物身上，` +
+    `${poseClause}，${sceneText}，还原各面料真实垂感、厚度与五金细节。`
   );
 }

@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { AvatarGeneratorError, AvatarGeneratorService } from '../avatar/avatarGeneratorService.js';
 import { CalendarService, CalendarServiceError } from '../calendar/calendarService.js';
 import { CreditsService } from '../credits/creditsService.js';
 import { InspirationService, InspirationServiceError } from '../inspiration/inspirationService.js';
@@ -109,6 +110,18 @@ function mapAtelierError(error: unknown): never {
         throw httpError(422, 'SYNTHESIZE_VALIDATION_ERROR', error.message);
     }
   }
+  if (error instanceof AvatarGeneratorError) {
+    switch (error.code) {
+      case 'JOB_NOT_FOUND':
+        throw httpError(404, 'AVATAR_JOB_NOT_FOUND', error.message);
+      case 'CONFIGURATION_REQUIRED':
+        throw httpError(503, 'CONFIGURATION_REQUIRED', error.message);
+      case 'ASSET_NOT_FOUND':
+        throw httpError(422, 'ASSET_NOT_FOUND', error.message);
+      case 'VALIDATION_ERROR':
+        throw httpError(422, 'AVATAR_VALIDATION_ERROR', error.message);
+    }
+  }
   if (error instanceof RecommendationServiceError) {
     throw httpError(422, 'RECOMMENDATION_VALIDATION_ERROR', error.message);
   }
@@ -130,6 +143,13 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
   const outfitSynth = new OutfitSynthesizerService({
     database: ctx.database,
     contentStore: ctx.contentStore,
+    getComfyClient: ctx.getComfyClient,
+    comfyQueue: ctx.comfyQueue,
+  });
+  const avatarGen = new AvatarGeneratorService({
+    database: ctx.database,
+    contentStore: ctx.contentStore,
+    catalog: ctx.catalog,
     getComfyClient: ctx.getComfyClient,
     comfyQueue: ctx.comfyQueue,
   });
@@ -304,6 +324,19 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
         const body = await readJsonBody(request);
         const result = await recommendations.chat(body);
         sendJson(response, 200, { data: result });
+        return true;
+      }
+
+      // 7. Personalized Body Avatar Generation
+      if (method === 'POST' && path === '/api/avatar/generate') {
+        const body = await readOptionalJsonBody(request);
+        sendJson(response, 202, { data: avatarGen.startGenerate(body ?? {}) });
+        return true;
+      }
+      const avatarJobMatch = /^\/api\/avatar\/jobs\/([^/]+)$/.exec(path);
+      if (method === 'GET' && avatarJobMatch) {
+        const jobId = decodePathPart(avatarJobMatch[1]!);
+        sendJson(response, 200, { data: avatarGen.getJob(jobId) });
         return true;
       }
 

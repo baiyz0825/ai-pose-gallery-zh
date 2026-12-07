@@ -8,10 +8,17 @@ import {
   RotateCcwIcon,
   ScanSearchIcon,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import { testEngineConnection } from '@/api/atelier'
+import {
+  getAvatarGenerateJob,
+  referencesQuery,
+  startAvatarGenerate,
+  testEngineConnection,
+} from '@/api/atelier'
+import { uploadAsset } from '@/api/wardrobe'
 import { renderQueueQuery } from '@/api/render'
+import { BodySilhouettePreview } from '@/components/atelier/BodySilhouettePreview'
 import { Icon } from '@/components/atelier/Icons'
 import { Field, Section } from '@/components/common/FormSection'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
@@ -72,6 +79,24 @@ function SettingsPage() {
     (settings.userProfile?.avoidTags ?? []).join('、'),
   )
   const [savingProfile, setSavingProfile] = useState(false)
+  const [avatarFaceRef, setAvatarFaceRef] = useState(settings.defaultPortraitRef)
+  const [uploadedFaceAssetId, setUploadedFaceAssetId] = useState<string | null>(null)
+  const [uploadedFacePreviewUrl, setUploadedFacePreviewUrl] = useState<string | null>(null)
+  const [generatingAvatar, setGeneratingAvatar] = useState(false)
+  const [generatedAvatar, setGeneratedAvatar] = useState<{
+    assetId: string
+    imageUrl: string
+    refKey?: string
+  } | null>(
+    settings.userProfile?.avatarAssetId
+      ? {
+          assetId: settings.userProfile.avatarAssetId,
+          imageUrl: `/api/assets/${encodeURIComponent(settings.userProfile.avatarAssetId)}/content`,
+        }
+      : null,
+  )
+  const avatarTimerRef = useRef<number | null>(null)
+  const avatarFaceInputRef = useRef<HTMLInputElement | null>(null)
   const [budgetDraft, setBudgetDraft] = useState(settings.weeklyBudget)
   const [testingTarget, setTestingTarget] = useState<'vlm' | 'comfyui' | null>(null)
   const [showAdvancedCompat, setShowAdvancedCompat] = useState(false)
@@ -95,6 +120,7 @@ function SettingsPage() {
     setProfileDraft(settings.userProfile ?? {})
     setAvoidTagsText((settings.userProfile?.avoidTags ?? []).join('、'))
     setBudgetDraft(settings.weeklyBudget)
+    setAvatarFaceRef(settings.defaultPortraitRef)
   }, [
     settings.vlmEndpoint,
     settings.vlmModel,
@@ -102,7 +128,17 @@ function SettingsPage() {
     settings.weatherCity,
     settings.userProfile,
     settings.weeklyBudget,
+    settings.defaultPortraitRef,
   ])
+
+  useEffect(() => {
+    return () => {
+      if (avatarTimerRef.current !== null) {
+        window.clearInterval(avatarTimerRef.current)
+        avatarTimerRef.current = null
+      }
+    }
+  }, [])
 
   const queueStatus = queueRes.data ?? {
     online: false,
@@ -184,6 +220,84 @@ function SettingsPage() {
       toast.error(error instanceof Error ? error.message : t('保存档案失败'))
     } finally {
       setSavingProfile(false)
+    }
+  }
+
+  const handleUploadAvatarFace = async (file: File | undefined) => {
+    if (!file) return
+    try {
+      const asset = await uploadAsset(file, {
+        kind: 'reference',
+        source: 'upload',
+        filename: file.name,
+      })
+      setUploadedFaceAssetId(asset.id)
+      setUploadedFacePreviewUrl(asset.contentUrl)
+      toast.success(t('人脸参考照已上传，可点击下方按钮生成全身底图'))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('上传人脸照失败'))
+    }
+  }
+
+  const handleGenerateAvatar = async () => {
+    if (generatingAvatar) return
+    setGeneratingAvatar(true)
+    try {
+      const parsedAvoid = avoidTagsText
+        .split(/[,，、\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const nextProfile: UserProfile = {
+        ...profileDraft,
+        avoidTags: parsedAvoid,
+      }
+      await updateAtelierSettings({ userProfile: nextProfile })
+      const job = await startAvatarGenerate({
+        ...(uploadedFaceAssetId ? { faceAssetId: uploadedFaceAssetId } : { facePortraitRef: avatarFaceRef }),
+        userProfile: nextProfile,
+        setAsDefault: true,
+      })
+      if (avatarTimerRef.current !== null) window.clearInterval(avatarTimerRef.current)
+      avatarTimerRef.current = window.setInterval(async () => {
+        try {
+          const latest = await getAvatarGenerateJob(job.jobId)
+          if (latest.status === 'done') {
+            if (avatarTimerRef.current !== null) {
+              window.clearInterval(avatarTimerRef.current)
+              avatarTimerRef.current = null
+            }
+            setGeneratingAvatar(false)
+            if (latest.assetId && latest.imageUrl) {
+              setGeneratedAvatar({
+                assetId: latest.assetId,
+                imageUrl: latest.imageUrl,
+                refKey: latest.reference ? `user:${latest.reference.id}` : undefined,
+              })
+            }
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: referencesQuery().queryKey }),
+              queryClient.invalidateQueries({ queryKey: ['atelier', 'settings'] }),
+            ])
+            toast.success(t('已生成专属全身身材底图，并设为默认试穿底图'))
+          } else if (latest.status === 'failed') {
+            if (avatarTimerRef.current !== null) {
+              window.clearInterval(avatarTimerRef.current)
+              avatarTimerRef.current = null
+            }
+            setGeneratingAvatar(false)
+            toast.error(latest.error || t('生成全身底图失败'))
+          }
+        } catch {
+          if (avatarTimerRef.current !== null) {
+            window.clearInterval(avatarTimerRef.current)
+            avatarTimerRef.current = null
+          }
+          setGeneratingAvatar(false)
+        }
+      }, 2500)
+    } catch (err) {
+      setGeneratingAvatar(false)
+      toast.error(err instanceof Error ? err.message : t('启动全身底图生成失败'))
     }
   }
 
@@ -455,100 +569,182 @@ function SettingsPage() {
           </div>
         </div>
 
-        {/* Group 3.5: Personal Body & Styling Profile */}
+        {/* Group 3.5: Personal Body & Styling Profile ("动态捏人") */}
         <div className="settings-group">
-          <span className="settings-group-title">{t('个人身材与穿搭档案')}</span>
+          <span className="settings-group-title">{t('个人身材捏人与穿搭档案')}</span>
           <div className="settings-card">
             <div className="setting-row is-stack">
-              <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-3">
-                <div>
-                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('身形倾向')}</small>
-                  <select
-                    className="field-select"
-                    value={profileDraft.gender ?? '女'}
-                    onChange={(e) =>
-                      setProfileDraft((p) => ({
-                        ...p,
-                        gender: e.target.value as UserProfile['gender'],
-                      }))
-                    }
-                  >
-                    {(['女', '男', '中性'] as const).map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('身高 (cm)')}</small>
-                  <input
-                    className="field-input sm"
-                    type="number"
-                    placeholder="168"
-                    value={profileDraft.heightCm ?? ''}
-                    onChange={(e) =>
-                      setProfileDraft((p) => ({
-                        ...p,
-                        heightCm: e.target.value ? Number(e.target.value) : null,
-                      }))
-                    }
-                  />
-                </div>
-                <div>
-                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('体型轮廓')}</small>
-                  <select
-                    className="field-select"
-                    value={profileDraft.bodyType ?? '标准'}
-                    onChange={(e) =>
-                      setProfileDraft((p) => ({
-                        ...p,
-                        bodyType: e.target.value as UserProfile['bodyType'],
-                      }))
-                    }
-                  >
-                    {(['标准', '梨形', '沙漏', '苹果', 'H型', '偏瘦', '微胖'] as const).map((bt) => (
-                      <option key={bt} value={bt}>
-                        {bt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+              <div className="grid w-full grid-cols-1 gap-4 md:grid-cols-[176px_1fr]">
+                <BodySilhouettePreview profile={profileDraft} />
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div>
+                      <div className="mb-1 flex items-center justify-between text-xs text-[var(--ink-secondary)]">
+                        <span>{t('身高 (cm)')}</span>
+                        <strong className="text-[var(--ink-primary)]">{profileDraft.heightCm ?? 165} cm</strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={145}
+                        max={195}
+                        step={1}
+                        className="w-full accent-[#1C1B19]"
+                        value={profileDraft.heightCm ?? 165}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({ ...p, heightCm: Number(e.target.value) }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between text-xs text-[var(--ink-secondary)]">
+                        <span>{t('体重 (kg)')}</span>
+                        <strong className="text-[var(--ink-primary)]">{profileDraft.weightKg ?? 54} kg</strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={38}
+                        max={120}
+                        step={1}
+                        className="w-full accent-[#1C1B19]"
+                        value={profileDraft.weightKg ?? 54}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({ ...p, weightKg: Number(e.target.value) }))
+                        }
+                      />
+                    </div>
+                  </div>
 
-              <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-                <div>
-                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('肤色参考')}</small>
-                  <select
-                    className="field-select"
-                    value={profileDraft.skinTone ?? '自然中性'}
-                    onChange={(e) =>
-                      setProfileDraft((p) => ({
-                        ...p,
-                        skinTone: e.target.value as UserProfile['skinTone'],
-                      }))
-                    }
-                  >
-                    {(['冷白', '自然中性', '暖黄', '小麦'] as const).map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('体感冷暖偏好')}</small>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(['偏怕冷', '正常', '偏怕热'] as const).map((tp) => (
-                      <button
-                        key={tp}
-                        type="button"
-                        className={`chip-btn sm ${(profileDraft.thermalPref ?? '正常') === tp ? 'is-active' : ''}`}
-                        onClick={() => setProfileDraft((p) => ({ ...p, thermalPref: tp }))}
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <div>
+                      <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('身形倾向')}</small>
+                      <select
+                        className="field-select"
+                        value={profileDraft.gender ?? '女'}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({
+                            ...p,
+                            gender: e.target.value as UserProfile['gender'],
+                          }))
+                        }
                       >
-                        {tp}
-                      </button>
-                    ))}
+                        {(['女', '男', '中性'] as const).map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('体型轮廓')}</small>
+                      <select
+                        className="field-select"
+                        value={profileDraft.bodyType ?? '标准'}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({
+                            ...p,
+                            bodyType: e.target.value as UserProfile['bodyType'],
+                          }))
+                        }
+                      >
+                        {(['标准', '梨形', '沙漏', '苹果', 'H型', '倒三角', '偏瘦', '微胖'] as const).map((bt) => (
+                          <option key={bt} value={bt}>
+                            {bt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('肩宽')}</small>
+                      <select
+                        className="field-select"
+                        value={profileDraft.shoulderWidth ?? '适中'}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({
+                            ...p,
+                            shoulderWidth: e.target.value as UserProfile['shoulderWidth'],
+                          }))
+                        }
+                      >
+                        {(['窄肩', '适中', '宽肩'] as const).map((sw) => (
+                          <option key={sw} value={sw}>
+                            {sw}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('腰臀曲线')}</small>
+                      <select
+                        className="field-select"
+                        value={profileDraft.waistCurve ?? '适中'}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({
+                            ...p,
+                            waistCurve: e.target.value as UserProfile['waistCurve'],
+                          }))
+                        }
+                      >
+                        {(['平直', '适中', '丰满曲线'] as const).map((wc) => (
+                          <option key={wc} value={wc}>
+                            {wc}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('腿长比例')}</small>
+                      <select
+                        className="field-select"
+                        value={profileDraft.legRatio ?? '常规'}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({
+                            ...p,
+                            legRatio: e.target.value as UserProfile['legRatio'],
+                          }))
+                        }
+                      >
+                        {(['五五分', '常规', '修长'] as const).map((lr) => (
+                          <option key={lr} value={lr}>
+                            {lr}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('肤色参考')}</small>
+                      <select
+                        className="field-select"
+                        value={profileDraft.skinTone ?? '自然中性'}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({
+                            ...p,
+                            skinTone: e.target.value as UserProfile['skinTone'],
+                          }))
+                        }
+                      >
+                        {(['冷白', '自然中性', '暖黄', '小麦'] as const).map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <small className="mb-1 block text-xs text-[var(--ink-secondary)]">{t('体感冷暖偏好')}</small>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(['偏怕冷', '正常', '偏怕热'] as const).map((tp) => (
+                        <button
+                          key={tp}
+                          type="button"
+                          className={`chip-btn sm ${(profileDraft.thermalPref ?? '正常') === tp ? 'is-active' : ''}`}
+                          onClick={() => setProfileDraft((p) => ({ ...p, thermalPref: tp }))}
+                        >
+                          {tp}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -646,7 +842,10 @@ function SettingsPage() {
                 </div>
               </div>
 
-              <div className="flex justify-end pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-xs text-[var(--ink-secondary)]">
+                  {t('提示：预置人脸库不含身材，建议下方生成专属全身底图，试穿才能精确还原你的真实体态')}
+                </span>
                 <button
                   type="button"
                   className="btn-obsidian sm"
@@ -655,6 +854,96 @@ function SettingsPage() {
                 >
                   {savingProfile ? t('保存中…') : t('保存身材档案')}
                 </button>
+              </div>
+
+              <div className="mt-2 w-full rounded-xl border border-[rgba(40,36,30,0.08)] bg-[rgba(40,36,30,0.03)] p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <strong className="text-sm text-[var(--ink-primary)]">{t('AI 生成专属全身身材底图')}</strong>
+                    <p className="text-xs text-[var(--ink-secondary)]">
+                      {t('选一张自拍正脸或预置人脸，按上方捏人参数生成穿着素色基础款的 2:3 全身底图并设为默认')}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={avatarFaceInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      hidden
+                      onChange={(e) => {
+                        void handleUploadAvatarFace(e.target.files?.[0])
+                        e.target.value = ''
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="chip-btn sm"
+                      onClick={() => avatarFaceInputRef.current?.click()}
+                    >
+                      {uploadedFaceAssetId ? t('更换自拍人脸') : t('上传正脸自拍')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-obsidian sm"
+                      disabled={generatingAvatar}
+                      onClick={() => void handleGenerateAvatar()}
+                    >
+                      <Icon name="spark" size={13} />
+                      {generatingAvatar ? t('全身底图生成中…') : t('生成全身身材底图')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  {!uploadedFaceAssetId && (
+                    <div className="min-w-[200px] flex-1">
+                      <small className="mb-1 block text-[11px] text-[var(--ink-secondary)]">{t('或选用人脸参考')}</small>
+                      <select
+                        className="field-select"
+                        value={avatarFaceRef}
+                        onChange={(e) => setAvatarFaceRef(e.target.value)}
+                      >
+                        {portraitChoices.slice(0, 12).map((p) => (
+                          <option key={p.refKey} value={p.refKey}>
+                            {p.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {uploadedFacePreviewUrl && (
+                    <div className="flex items-center gap-2 text-xs">
+                      <img
+                        src={uploadedFacePreviewUrl}
+                        alt="face"
+                        className="h-12 w-10 rounded-lg object-cover border border-[rgba(40,36,30,0.12)]"
+                      />
+                      <button
+                        type="button"
+                        className="chip-btn sm"
+                        onClick={() => {
+                          setUploadedFaceAssetId(null)
+                          setUploadedFacePreviewUrl(null)
+                        }}
+                      >
+                        {t('恢复预置人脸')}
+                      </button>
+                    </div>
+                  )}
+                  {generatedAvatar && (
+                    <div className="flex items-center gap-2.5 rounded-lg bg-white/80 p-2 border border-[rgba(40,36,30,0.08)]">
+                      <img
+                        src={generatedAvatar.imageUrl}
+                        alt="avatar"
+                        className="h-16 w-11 rounded object-cover"
+                      />
+                      <div className="text-xs">
+                        <strong className="block text-[var(--ink-primary)]">{t('专属全身底图已就绪')}</strong>
+                        <span className="text-[var(--ink-secondary)]">{t('已在「参考图库 → 我的底图」存档')}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>

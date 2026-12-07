@@ -115,6 +115,8 @@ export type CreateRecipeRequest = {
   inputs?: RecipeInputRequest[];
 };
 
+export type PoseMode = 'dwpose' | 'original';
+
 export type CreateTaskRequest = Omit<RenderSnapshotRequest, 'recipeId' | 'recipeVersion'> & {
   recipeId?: string;
   recipeVersion?: number;
@@ -122,6 +124,7 @@ export type CreateTaskRequest = Omit<RenderSnapshotRequest, 'recipeId' | 'recipe
   workflow?: unknown;
   idempotencyKey?: string;
   quality?: RenderQuality;
+  poseMode?: PoseMode;
   outfitId?: string;
   bindToOutfit?: boolean;
 };
@@ -276,7 +279,7 @@ function rewriteLoadImageNodes(recipe: unknown, filenames: readonly string[], po
 
 export function rewriteWorkflowParameters(
   workflowInput: Record<string, unknown>,
-  params: { prompt?: string; seed?: number; quality: RenderQuality },
+  params: { prompt?: string; seed?: number; quality: RenderQuality; poseMode?: PoseMode },
 ): { workflow: Record<string, unknown>; resolvedSeed?: number } {
   const workflow = cloneJson(workflowInput);
   const preset = QUALITY_PRESETS[params.quality];
@@ -289,6 +292,27 @@ export function rewriteWorkflowParameters(
   const node12 = workflow['12'];
   if (isObject(node12) && node12.class_type === 'TextEncodeQwenImageEditPlus' && isObject(node12.inputs) && Object.hasOwn(node12.inputs, 'prompt')) {
     node12.inputs.prompt = params.prompt && params.prompt.trim() !== '' ? params.prompt : DEFAULT_TRYON_PROMPT;
+  }
+
+  // Empirical DWPose mode: extract pose skeleton from 3D depth mannequin or real photo (Node 3 -> Node 30 DWPreprocessor -> image3)
+  if (params.poseMode === 'dwpose' && isObject(workflow['3']) && isObject(node12) && isObject(node12.inputs) && Object.hasOwn(node12.inputs, 'image3')) {
+    workflow['30'] = {
+      class_type: 'DWPreprocessor',
+      inputs: {
+        image: ['3', 0],
+        detect_hand: 'enable',
+        detect_body: 'enable',
+        detect_face: 'disable',
+        resolution: 768,
+        bbox_detector: 'yolox_l.onnx',
+        pose_estimator: 'dw-ll_ucoco_384.onnx',
+      },
+    };
+    node12.inputs.image3 = ['30', 0];
+    const node13 = workflow['13'];
+    if (isObject(node13) && isObject(node13.inputs) && Object.hasOwn(node13.inputs, 'image3')) {
+      node13.inputs.image3 = ['30', 0];
+    }
   }
 
   let resolvedSeed = params.seed;
@@ -482,7 +506,7 @@ export class RenderService {
     comfyClient: ComfyClient,
     snapshot: BusinessRenderSnapshot,
     fingerprint: string,
-    params: { prompt?: string; seed?: number; quality: RenderQuality },
+    params: { prompt?: string; seed?: number; quality: RenderQuality; poseMode?: PoseMode },
   ): Promise<{ workflow: Record<string, unknown>; resolvedSeed?: number }> {
     const sources = [snapshot.portrait, snapshot.wardrobeAsset, snapshot.pose] as const;
     const validationFilenames = snapshot.poseVariant === 'depth' ? ['', '', '', ''] : ['', '', ''];
@@ -504,7 +528,7 @@ export class RenderService {
     comfyClient: ComfyClient,
     snapshot: BusinessRenderSnapshot,
     fingerprint: string,
-    params: { prompt?: string; seed?: number; quality: RenderQuality },
+    params: { prompt?: string; seed?: number; quality: RenderQuality; poseMode?: PoseMode },
   ): Promise<Record<string, unknown>> {
     const existing = this.businessPreparations.get(key);
     if (existing) return existing;
@@ -530,11 +554,16 @@ export class RenderService {
     }
     const allowedFields = new Set([
       'recipeId', 'recipeVersion', 'assetId', 'wardrobeItemVersionId', 'outfitVersionId',
-      'wardrobeAssetId', 'poseAssetId', 'poseVariant', 'prompt', 'seed', 'idempotencyKey',
+      'wardrobeAssetId', 'poseAssetId', 'poseVariant', 'poseMode', 'prompt', 'seed', 'idempotencyKey',
       'quality', 'outfitId', 'bindToOutfit',
     ]);
     for (const field of Object.keys(input)) {
       if (!allowedFields.has(field)) throw new RenderServiceError('UNSUPPORTED_INPUT', `Unsupported render task input: ${field}`, 422);
+    }
+
+    const poseMode: PoseMode | undefined = input.poseMode;
+    if (poseMode !== undefined && poseMode !== 'dwpose' && poseMode !== 'original') {
+      throw new RenderServiceError('VALIDATION_ERROR', 'poseMode must be dwpose or original');
     }
 
     let recipeId: string;
@@ -635,6 +664,7 @@ export class RenderService {
       wardrobeAssetId: input.wardrobeAssetId,
       poseAssetId: input.poseAssetId,
       poseVariant: input.poseVariant,
+      ...(poseMode ? { poseMode } : {}),
       prompt: input.prompt,
       seed: input.seed,
       quality,
@@ -648,6 +678,7 @@ export class RenderService {
       persisted,
       requestFingerprint: fingerprint,
       quality,
+      ...(poseMode ? { poseMode } : {}),
       creditCost,
       outfitId: resolvedOutfitId,
       bindToOutfit,
@@ -687,7 +718,7 @@ export class RenderService {
             comfyClient,
             persisted as BusinessRenderSnapshot,
             fingerprint,
-            { prompt: input.prompt, seed: input.seed, quality },
+            { prompt: input.prompt, seed: input.seed, quality, poseMode },
           );
         } catch (error) {
           if (error instanceof RenderServiceError) throw error;
@@ -704,6 +735,7 @@ export class RenderService {
           prompt: input.prompt,
           seed: input.seed,
           quality,
+          poseMode,
         }).workflow;
       }
     } else {
@@ -711,6 +743,7 @@ export class RenderService {
         prompt: input.prompt,
         seed: input.seed,
         quality,
+        poseMode,
       }).workflow;
     }
 
@@ -784,6 +817,7 @@ export class RenderService {
           prompt: input.prompt,
           seed: input.seed,
           quality,
+          poseMode,
         }, business);
       });
       return this.view(task.id);
@@ -823,7 +857,7 @@ export class RenderService {
     jobId: string,
     persisted: RenderSnapshot,
     fingerprint: string,
-    params: { prompt?: string; seed?: number; quality: RenderQuality },
+    params: { prompt?: string; seed?: number; quality: RenderQuality; poseMode?: PoseMode },
     business: boolean,
   ): Promise<void> {
     try {

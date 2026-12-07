@@ -32,7 +32,10 @@ import {
   isItemArchived,
 } from '@/lib/composeRules'
 import { exportAndUploadOutfitComposite } from '@/lib/outfitCanvasExport'
-import { buildTryOnPromptClient } from '@/lib/garmentMeta'
+import {
+  buildTryOnPromptClient,
+  type TryOnScenePresetKey,
+} from '@/lib/garmentMeta'
 import { portraitStyle, portraitTitle, poseName } from '@/i18n'
 import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
 import { resolveReferenceAssetId } from '@/lib/referenceAssets'
@@ -43,7 +46,8 @@ import {
   type ResolvedReferenceSummary,
   resolvePendingTryOnContext,
 } from '@/lib/tryOnHelpers'
-import type { AppSettings, CreditsOverview, UserReferenceItem } from '@/types/atelier'
+import type { Outfit } from '@/api/outfits'
+import type { AppSettings, CreditsOverview, TryOnPoseMode, UserReferenceItem } from '@/types/atelier'
 import type { RenderQualityTier, RenderTaskView } from '@/types/render'
 import type { WardrobeItem } from '@/types/wardrobe'
 
@@ -112,6 +116,11 @@ interface AtelierContextValue {
   setOverridePoseRefKey: (refKey: string | null) => void
   selectedQuality: RenderQualityTier
   setSelectedQuality: (q: RenderQualityTier) => void
+  selectedScenePreset: TryOnScenePresetKey
+  setSelectedScenePreset: (preset: TryOnScenePresetKey) => void
+  selectedPoseMode: TryOnPoseMode
+  setSelectedPoseMode: (mode: TryOnPoseMode) => void
+  outfits: Outfit[]
   selectedIds: string[]
   activeItems: WardrobeItem[]
   lockedIds: string[]
@@ -339,6 +348,10 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     overridePortraitRefKey,
   ])
 
+  const [selectedQuality, setSelectedQuality] = useState<RenderQualityTier>(settings.quality)
+  const [selectedScenePreset, setSelectedScenePreset] = useState<TryOnScenePresetKey>('极简棚拍')
+  const [selectedPoseMode, setSelectedPoseMode] = useState<TryOnPoseMode>('dwpose')
+
   const poseChoices = useMemo<ResolvedReferenceSummary[]>(() => {
     const userItems = userReferences
       .filter((r) => r.kind === 'poses')
@@ -358,14 +371,12 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       mapBuiltin: (p) => ({
         refKey: `builtin:${p.id}`,
         title: `${poseName(p)} · ${p.角度}`,
-        imageUrl: referenceImageUrl(poseImagePath(p, false)),
+        imageUrl: referenceImageUrl(poseImagePath(p, selectedPoseMode === 'dwpose')),
       }),
       defaultRefKey: settings.defaultPoseRef,
       overrideRefKey: overridePoseRefKey,
     })
-  }, [userReferences, builtinPosesRes.data, settings.defaultPoseRef, overridePoseRefKey])
-
-  const [selectedQuality, setSelectedQuality] = useState<RenderQualityTier>(settings.quality)
+  }, [userReferences, builtinPosesRes.data, settings.defaultPoseRef, overridePoseRefKey, selectedPoseMode])
 
   useEffect(() => {
     setSelectedQuality(settings.quality)
@@ -660,8 +671,10 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
           options?.prompt?.trim() ||
           buildTryOnPromptClient(items, {
             scene: matchedOutfit?.scene,
+            scenePreset: selectedScenePreset,
             userProfile: settings.userProfile,
             outfitPrompt: matchedOutfit?.aggregatedMeta?.outfitPrompt,
+            poseMode: selectedPoseMode,
           })
         const seedNumber =
           options?.seed ??
@@ -672,6 +685,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         const basePayload = {
           assetId: portraitAssetId,
           poseAssetId,
+          poseMode: selectedPoseMode,
           quality: q,
           seed: seedNumber,
           prompt: resolvedPrompt,
@@ -746,7 +760,9 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       pendingTryOn,
       queryClient,
       remainingCredits,
+      selectedPoseMode,
       selectedQuality,
+      selectedScenePreset,
       settings.userProfile,
       sourceOutfitId,
       sourceOutfitVersionId,
@@ -803,6 +819,11 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     setOverridePoseRefKey,
     selectedQuality,
     setSelectedQuality,
+    selectedScenePreset,
+    setSelectedScenePreset,
+    selectedPoseMode,
+    setSelectedPoseMode,
+    outfits: outfitsQueryRes.data ?? [],
     selectedIds,
     activeItems,
     lockedIds,
