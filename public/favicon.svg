@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="36%" r="68%">
+      <stop offset="0%" stop-color="#27241E"/>
+      <stop offset="58%" stop-color="#181714"/>
+      <stop offset="100%" stop-color="#12110F"/>
+    </radialGradient>
+    <linearGradient id="ivoryStroke" gradientUnits="userSpaceOnUse" x1="120" y1="145" x2="392" y2="340">
+      <stop offset="0%" stop-color="#FAF6EE"/>
+      <stop offset="100%" stop-color="#E5DCCE"/>
+    </linearGradient>
+    <linearGradient id="goldSpark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E6BD97"/>
+      <stop offset="55%" stop-color="#C99674"/>
+      <stop offset="100%" stop-color="#A87552"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bgGlow)"/>
+  <g fill="none" stroke="url(#ivoryStroke)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 226 172 C 226 138, 286 138, 286 172 C 286 196, 256 202, 256 226"/>
+    <path d="M 256 226 L 122 308 C 108 317, 114 338, 131 338 L 381 338 C 398 338, 404 317, 390 308 L 256 226 Z"/>
+  </g>
+  <path d="M 256 266 Q 259 289 282 292 Q 259 295 256 318 Q 253 295 230 292 Q 253 289 256 266 Z" fill="url(#goldSpark)"/>
+  <path d="M 342 160 Q 344 172 356 174 Q 344 176 342 188 Q 340 176 328 174 Q 340 172 342 160 Z" fill="url(#goldSpark)" opacity="0.9"/>
+</svg>
