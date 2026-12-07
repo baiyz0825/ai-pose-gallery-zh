@@ -1,7 +1,7 @@
 # ATELIER ComfyUI 工作流与节点实测标定报告
 
 > **标定日期**：2026-12-06  
-> **目标节点**：`http://192.168.9.205:8188/`（ComfyUI `0.44.0` / PyTorch `2.9.1+cu126`）  
+> **目标节点**：`http://<COMFYUI_HOST>:8188/`（ComfyUI `0.44.0` / PyTorch `2.9.1+cu126`）  
 > **硬件环境**：`Tesla V100-SXM2-16GB`（VRAM `16.93 GB`，主机 RAM `17.18 GB`）  
 > **调度约束**：所有测试严格**单任务串行**执行，前序任务进入 `/history/{prompt_id}` 终态后才提交下一任务。
 
@@ -63,7 +63,7 @@
 - **Node `3`** (`SaveImage`)：`inputs.images = ["2", 0]`，`inputs.filename_prefix = "atelier/rembg"`
 
 实测记录（输入 `1366 × 2048` 服装拼图 `SPR-0001`）：
-- **权重状态**：`192.168.9.205:8188` 已缓存 `InspyrenetRembg` 所需模型权重，无需额外下载即可直接执行。
+- **权重状态**：`<COMFYUI_HOST>:8188` 已缓存 `InspyrenetRembg` 所需模型权重，无需额外下载即可直接执行。
 - **耗时**：`12.19s – 12.30s`（两次独立串行验证）。
 - **输出**：`/history/{prompt_id}.outputs["3"].images[0]` 返回 `subfolder: "atelier"`, `type: "output"`；下载 PNG 后经 Pillow 验证为 **`1366 × 2048` `RGBA` 真透明通道图像**（Alpha 极值 `(0, 255)`，帽檐/风衣/鞋袜边缘干净）。
 - **显存**：执行后 `vram_free` 保持 `16.49 GB`。

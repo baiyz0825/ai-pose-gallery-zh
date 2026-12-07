@@ -360,7 +360,7 @@ function SettingsPage() {
                 className="field-input sm"
                 value={comfyEndpoint}
                 onChange={(e) => setComfyEndpoint(e.target.value)}
-                placeholder="http://192.168.9.205:8188"
+                placeholder="http://127.0.0.1:8188"
               />
               <div className="flex justify-end">
                 <button

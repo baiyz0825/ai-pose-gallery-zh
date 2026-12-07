@@ -79,15 +79,15 @@ docker compose up -d pose-gallery
 docker compose ps
 ```
 
-如果宿主机的 80 端口已被占用，可以设置 `PORT=5173` 或其他未占用端口。若继续使用当前 FNOS 配置的 `5173:80`，访问地址是 `http://192.168.9.205:5173`。
+如果宿主机的 80 端口已被占用，可以设置 `PORT=5173` 或其他未占用端口。若继续使用当前 FNOS 配置的 `5173:80`，访问地址是 `http://<NAS_IP>:5173`。
 
 ## 检查部署
 
 ```bash
-curl -fsS http://192.168.9.205:5173/healthz
-curl -fsS http://192.168.9.205:5173/api/wardrobe/items
-curl -fsS http://192.168.9.205:5173/api/catalog/manifest
-curl -fsS http://192.168.9.205:5173/comfy/system_stats
+curl -fsS http://<NAS_IP>:5173/healthz
+curl -fsS http://<NAS_IP>:5173/api/wardrobe/items
+curl -fsS http://<NAS_IP>:5173/api/catalog/manifest
+curl -fsS http://<NAS_IP>:5173/comfy/system_stats
 ```
 
 浏览器检查 `/wardrobe` 和 `/studio`，同时确认 DevTools Console 没有错误、Network 中 `/api/*` 与 `/comfy/*` 没有 4xx/5xx。HTTP 200 或拿到 `prompt_id` 只表示接口连通；Qwen 生成仍需检查人像身份、服装迁移、姿势、全身结构、手部、腿部连续性、文字和水印。
@@ -105,7 +105,7 @@ UI 与 business 之前可以拆成两个镜像，优点是进程隔离、独立�
 - [画廊总览](preview.jpg)：姿势、服装、人像入口和统一检索；
 - [合成台](studio.jpg)：三图参考、业务渲染和 ComfyUI 配置入口；
 - [移动端](mobile.jpg)：小屏幕下的导航与卡片布局；
-- [FNOS 合成台](fnos-studio.png)：实际 `192.168.9.205:5173/studio` 验收截图；
-- [FNOS 衣橱](fnos-wardrobe.png)：实际 `192.168.9.205:5173/wardrobe` 验收截图。
+- [FNOS 合成台](fnos-studio.png)：实际 `<NAS_IP>:5173/studio` 验收截图；
+- [FNOS 衣橱](fnos-wardrobe.png)：实际 `<NAS_IP>:5173/wardrobe` 验收截图。
 
 FNOS 验收时 `/wardrobe` 的业务衣橱为空是正常状态，表示持久化数据目录尚未导入 wardrobe 资产；页面与 `/api/wardrobe/items` 仍应正常返回。截图是 UI 参考，不替代后续部署的浏览器级验收。
