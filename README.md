@@ -1,346 +1,150 @@
-# AI 角色参考与合成工作台 · 中文版（3合1）
+# ATELIER · 个人智能衣橱与 AI 试穿工作台（3合1中文图库增强版）
 
-> **姿势库（1,439 张素体白模 + 1,439 张深度图 Depth） + 服装库（3,224 套：ギア写实 1,407 + Shisei 中国历代 57 套/227 视角 + ギア动漫 1,320 + CharaDB 二次元 440） + 人像库（1,499 位） = 6,162 条全中文参考数据 / 12,022 张本地高清图，另有 1,760 张来源站点参考图**。项目同时提供图库前端、持久化 business API、六类 AI 生成适配器、Qwen Image Edit 2509 工作流和 ComfyUI 原生自定义节点。
-
-![画廊总览预览](docs/preview.jpg)
-
-_图库、Outfit 和业务渲染界面截图见 [部署与截图说明](docs/deployment-fnos.md)。截图用于说明交互布局，部署后仍需按文档执行浏览器级验收。_
-
-![AI 角色合成台预览](docs/studio.jpg)
-
-<details><summary>手机端预览</summary>
-
-![手机端预览](docs/mobile.jpg)
-
-</details>
-
-**在线演示：** <https://ai-pose-gallery.anhao.app/>
-**原始站点：**
-- 姿势库（白模）：<https://ai-pose-gallery.pages.dev/>
-- 姿势深度图库（Depth）：<https://ai-pose-depth-gallery.pages.dev/>
-- 服装库：<https://ai-costume-gallery.pages.dev/>
-- 人像库：<https://ai-portrait-gallery.pages.dev/>
-
-**原有图库作者：** ギア（@giaaibusi）；二次元服装作者：たき AI（[@taki_auto](https://x.com/taki_auto) · [CharaDB](https://charadb-2fi.pages.dev/)）。
-**中文版维护：** Anhao · [X @anhao_ai](https://x.com/anhao_ai)
-**GitHub：** <https://github.com/anhao/ai-pose-gallery-zh>
-
-> ⚠️ **免责声明（必读）**：
-> 1. **学习与创作限定**：本项目及配套插件/工作流**仅供个人学习、人体动态研究、合法艺术创作与技术交流使用**，严禁用于任何违反法律法规、生成违法违规/淫秽色情内容或侵害他人合法权益（如未经授权的真人肖像换脸）的用途。
-> 2. **NSFW 敏感内容提示**：图库包含部分 18+ 成人向人体素体姿势与内衣/性感穿搭参考，系统默认开启「安全模式 (SFW)」隐藏，**未成年人严禁解锁或访问**。
-> 3. **来源与版权声明**：原有姿势、现实服装、人像参考图源自原作者 **ギア（@giaaibusi）** 公开站点；440 套二次元服装源自 **たき AI（@taki_auto）** 的 [CharaDB](https://charadb-2fi.pages.dev/)（详见其 [LICENSE](https://github.com/taki-ttt/charadb/blob/main/LICENSE)），版权归各自原作者所有；本仓库仅为中文翻译整理与工程学习存档，禁止将图库图片打包倒卖。使用者因违规使用产生的一切法律责任由使用者本人独立承担。
+> **ATELIER 个人智能衣橱 + 真人 AI 试穿工作台 + 三合一中文图库（6,162 条全中文参考数据 / 12,022+ 张本地高清图）**。
+> 在原有 ギア 三大参考图库、CharaDB 二次元服装与 Shisei 中国历代服饰之上，全面升级为完整的 **「拍照入柜 → 零算力搭配 → 身材捏人 → 真人后台试穿 → 穿搭日历」** 自托管 AI 衣橱系统，支持 PC 端、手机端沉浸式 PWA（iOS / Android）以及浅色白天 / 深色暖黑 / 跟随系统三档主题。
 
 ---
 
-## 这是什么
+## 界面总览（桌面端 & 移动端 · 浅色 & 深色）
 
-原站是ギア（@giaaibusi）发布的三大 AI 绘画参考图库（姿势、服装、人像），元数据全部为日文，且分散在三个独立站点。本仓库（v2.0）完成了**三站合一、全量中文化、AI 角色合成工作台、持久化业务服务与 ComfyUI 原生插件升级**：
+| 桌面端 · 零算力无头人台搭配台（浅色） | 桌面端 · AI 试穿室与场景预设（浅色） |
+| :---: | :---: |
+| ![桌面端搭配台](docs/screenshots/pc-compose-light.png) | ![桌面端 AI 试穿室](docs/screenshots/pc-studio-light.png) |
 
-1. **三库四站全量本地镜像（11,568 张图）** —— 完整收录姿势库（素体白模 2,878 张 + 深度图 Depth 2,878 张 WebP）、服装库（2,814 张 WebP）、人像库（2,998 张，全尺寸 `1600×2000` 高清 WebP）的全部缩略图与高清原图，支持纯离线浏览与静态托管。
-2. **原有图库全中文元数据** —— 动作体系、姿势分类、服装款式、穿搭标签、人像分区、发长与 51 种细分发型全部译为地道中文，自动组装的生图提示词纯净无日文干扰。
-3. **三合一 AI 角色合成工作台（Web Studio）** —— 基于 **React 19 + Tailwind CSS 4 + TypeScript 7 + shadcn/ui + TanStack Router** 构建的响应式多页面应用（兼容 PC / 平板 / 手机）：
-   - 从三大图库任意挑选 **人像 + 服装 + 姿势（支持素体白模 / 深度图一键切换）** 组合配方，或一键随机捏人；
-   - 支持拖拽、剪贴板粘贴（`Cmd+V` / `Ctrl+V`）或 URL 添加多张自定义附加参考图；
-   - 支持持久化业务 Outfit/wardrobe、版本、推荐、render task/result provenance 和 preview satisfaction 记录；
-   - 支持 CPU-only 的 BGE Small 中文语义重排，结合 SQLite FTS5/BM25 为服装与 Outfit 提供全局搜索。
-4. **六类 AI 生成适配器与独立 ComfyUI 后端** —— 支持 Gemini、OpenAI GPT Image、阿里云 Qwen、火山方舟 Doubao、PixAI 和 ComfyUI。业务模式调用 `/api/render`，直接模式用于显式的浏览器端流程；ComfyUI 不会由应用自动启动或安装。
-5. **原生 ComfyUI 自定义节点插件（`custom_nodes`）** —— 直接安装到 `ComfyUI/custom_nodes/` 后，可在画布中使用姿势、服装、人像和三合一角色配方节点，并切换深度图。
-6. **Docker 单镜像部署** —— 一个应用镜像同时包含静态 UI、Nginx 代理和 business Node 服务；ComfyUI 仍作为独立 GPU 容器接入同一网络。部署、数据目录和截图说明见 [FNOS/Docker 部署](docs/deployment-fnos.md)。
+| 桌面端 · 身材捏人与系统设置（深色） | 手机端 · 衣橱 / 搭配台 / 灵感（浅色 & 深色） |
+| :---: | :---: |
+| ![桌面端身材捏人](docs/screenshots/pc-settings-dark.png) | <img src="docs/screenshots/mob-wardrobe-light.png" width="31%" alt="手机端我的衣橱" /> <img src="docs/screenshots/mob-compose-dark.png" width="31%" alt="手机端深色搭配台" /> <img src="docs/screenshots/mob-inspiration-dark.png" width="31%" alt="手机端灵感日历" /> |
+
+> 完整图文使用教程见 [docs/USER-GUIDE.md](docs/USER-GUIDE.md)，NAS / Docker 部署指南见 [docs/deployment-fnos.md](docs/deployment-fnos.md)，ComfyUI 工作流实机标定记录见 [docs/comfyui-atelier-calibration.md](docs/comfyui-atelier-calibration.md)。
 
 ---
 
-## 核心功能
+## 核心功能亮点
 
-### 1. 三大参考图库（姿势 / 服装 / 人像）
-- **姿势参考库（`/poses`）**：4 大体系（全身单人・标准系 / 全身单人・性感系 / 上半身单人 / 双人缠绵）、26 个动作分类、288 组姿势、5 种视角（正面 / 斜前 / 侧面 / 背面 / 俯视），支持**按姿势分组 / 逐张浏览**双模式、卡片内多角度切换，以及 **`[ 素体白模 | 深度图 (Depth) ]` 一键切换预览与下载**。
-- **服装参考库（`/costumes`）**：8 大穿搭分类（春季 / 夏季 / 秋季 / 冬季 / 内衣・睡衣 / 性感穿搭 / 泳装・度假 / 派对・礼服）、86 个中文细节标签与英文 Prompt 关键词。
-- **人像参考库（`/portraits`）**：2 大分区（正脸参考 893 / 造型氛围 606）、4 种发长（短发 / 中发 / 中长发 / 长发）、51 种细分发型，支持**精选题集**与**热门榜单**一键筛选。
-- **统一交互体验**：中文关键词实时检索、灯箱高清原图预览与下载、一键「加入合成配方」。
+### 1. 零算力搭配台（`/compose`）与 3D 套装立体合成
+- **三种实时零算力组合模式**：内置 **人台组合**（多品类分区错位叠穿）、**杂志平铺**、**自由画板**（拖拽、缩放、旋转、锁定单品，智能随机「换一套」保留已锁定单品）。
+- **单品自动聚合 Meta**：实时汇总整套衣服的穿搭场景、适穿温区、色彩和谐度标签，以及用于生图的中英文聚合提示词。
+- **3D 隐形人台立体合成（`/outfits`）**：一键将多件 2D 单品合成 832×1248（`2:3`）高级隐形人台穿衣立体套装图，支持防幻觉约束与落地阴影渲染，直接作为高一致性试穿参考底图。
 
-### 2. AI 角色合成台（`/studio`）
-- **3+N 参考图组合**：3 个核心槽位（人像 / 服装 / 姿势，姿势槽位内置 `[ 白模 | 深度 ]` 实时切换）+ 任意张自定义附加参考图（点击上传、拖拽文件、剪贴板粘贴、填写图片 URL）。
-- **参考拼图预览与导出**：弹窗查看三合一高清参考拼图（`1800×1200` Canvas 实时合成），支持一键下载拼图 PNG。
-- **12 种画风预设 & 纯中文结构化提示词**：内置「无预设（跟随参考图）」、写实人像写真、日韩杂志画报、复古胶片写真、2.5D 游戏原画立绘、日系二次元插画、新海诚感动画电影、日式黑白漫画网点、3D 次世代角色渲染、3D 潮玩手办质感、赛博朋克霓虹、角色设定集立绘（纯白底）共 12 种画风，根据已选素材自动组装提示词。
-- **6 类 AI 图像协议与高级参数**：
-  - **Google Gemini**：`gemini-3.1-flash-image-preview`、`gemini-3-pro-image-preview`、`gemini-2.5-flash-image`（支持宽高比 `aspectRatio`、分辨率 `1K/2K/4K`）
-  - **OpenAI GPT Image**：`gpt-image-2.5`、`gpt-image-2`、`gpt-image-1.5`、`gpt-image-1`（支持 `/v1/images/edits` JSON URL 直传 / Multipart 上传、尺寸、质量、背景透明度）
-  - **阿里云百炼 Qwen**：`qwen-image-3.0-pro`、`qwen-image-2.1-pro`、`qwen-image-2.0-pro`、`qwen-image-edit-plus`（支持 `multimodal-generation` 多图参考输入、智能改写 `prompt_extend`、水印开关）
-  - **字节火山方舟 Doubao**：`doubao-seedream-5-0`、`doubao-seedream-4-5-251128`、`doubao-seedream-4-0-250828`、`doubao-seededit-3-0-i2i-250628`（支持多图融合 `image: [...]`、2K/4K 分辨率）
-  - **PixAI**：通过用户配置的 PixAI API 调用云端生成。
-  - **独立 ComfyUI 工作流引擎**：用户配置远程或同网络 ComfyUI 地址后，支持上传三合一拼图及单张参考图、提交 `/prompt` 队列并轮询取回成品图；支持导入/导出通用 `.api.json` 工作流模板。业务服务不会自动启动 ComfyUI 或安装模型、节点、工作流。
-  - **业务渲染模式**：默认由 business API 记录 recipe、task、result 和 provenance，并把用户资产保存到应用 `/data`；未配置 ComfyUI 时返回 `503 CONFIGURATION_REQUIRED`。
-- **跨页面后台生图 & IndexedDB 历史记录**：切换页面不会中断正在进行的生图请求；生成结果自动存入浏览器 IndexedDB（避免 `localStorage` 容量限制），支持复用提示词与原图下载。
+### 2. 智能衣橱（`/wardrobe`）· 手机拍照 / HEIC 自动转码 / 3 层精细 Meta
+- **相机直拍 & 相册批量上传**：针对手机与桌面优化双重入口——手机端支持直呼后置相机拍照录入与图库多选，桌面 HTTPS / `localhost` 环境下自动启用实时摄像头窗口，非安全上下文下优雅回退为本地文件选择与拖拽。
+- **客户端无感预处理**：自动识别 iPhone `HEIC` / `AVIF` / 超大图（48MP+ 等），在浏览器内自动等比缩放（`≤ 2560px`）并转码压缩至 PNG/JPEG（`≤ 8MB`），杜绝手机原图上传失败。
+- **AI 自动拆件与 3 层精细打标**：支持透明精确抠图（`InspyrenetRembg`）、串行白底去皱标准化，以及视觉大模型（VLM）3 层细粒度属性识别（品类 / 颜色 / 面料 / 版型 / 领型袖型 / 适穿季节 / 中文生图描述），支持无 VLM 时的本地像素兜底与相似单品重复检测。
 
-> 本地 ComfyUI 三图合成（Qwen Image Edit 2509）的模型清单、工作流说明和本地运行方法见 [docs/comfyui-local.md](docs/comfyui-local.md)。
+### 3. 动态身材「捏人」与 2:3 专属全身底图（`/settings`）
+- **实时参数化体型预览**：内置 SVG 身材轮廓即时预览与 BMI 换算，可自由调节 **身高（cm）、体重（kg）、身形倾向、体型轮廓（标准 / 梨形 / 沙漏 / 苹果 / H型 / 倒三角 / 偏瘦 / 微胖）、肩宽、腰臀曲线、腿长比例、肤色参考** 与体感冷暖偏好。
+- **2:3 专属全身底图生成**：结合你上传的自拍正脸或内置人像库，按捏好的身材比例自动生成穿素色基础款的 `832×1248`（`2:3`）全身照并设为默认试穿底图。**预置人像库仅含大头/半身特写（不含身材），生成专属全身底图后试穿身材还原更稳定**。
 
-> 导入 API 后的动态高级参数、设定集参考上传与可选显示声明见 [ComfyUI 工作流高级参数](docs/comfyui-workflow-parameters.md)。
+### 4. 真人 AI 试穿室（`/studio`）· DWPose 骨架锁定 & 可配置前/后台排队
+- **DWPose 姿态骨架锁定（默认开启）**：对 3D 深度姿势图提取彩色骨骼关键点送入生图模型，精准还原动作朝向与头脚全身构图，彻底摆脱原姿势人台胖瘦对试穿人物身材的干扰；仍可随时一键切回原始线稿模式。
+- **5 组场景光影预设 + 提示词实时同步**：支持「极简棚拍 / 城市街拍 / 咖啡馆午后 / 写字楼通勤 / 美术馆柔光」一键切换，并实时联动生成试穿提示词与快捷底图/姿势切换。
+- **可配置前台 / 后台排队渲染与任务中心**：
+  - 在「偏好设置」中支持设置默认方式为 **后台排队（推荐）** 或 **前台实时查看**，并在试穿确认弹窗里支持单次临时切换；
+  - 全局多任务串行追踪（同时兼容试穿任务与全身底图任务）、PC 侧栏队列入口 + 手机悬浮底栏上方「灵动状态胶囊」；
+  - 渲染完成自动弹出带「**立即查看**」按钮的应用内通知（页面后台时自动辅以系统通知），点击提醒或任务抽屉任意记录即可直接跳转并回显该次完整试穿预览、算力消耗与种子。
 
-> WebSocket 实时进度、HTTP 保底与刷新恢复见 [ComfyUI 任务连接与恢复](docs/comfyui-task-tracking.md)。
+### 5. 天气联动推荐、多轮 AI 穿搭顾问与穿搭日历（`/inspiration`）
+- **实时天气 RAG 推荐**：根据设置城市拉取天气与降水概率，结合衣橱真实在柜单品与闲置天数生成可落地的今日搭配（支持「降温 -5°C / 雨天避怕水 / 更正式 +1 / 更休闲 -1 / 优先唤醒 90 天闲置」即时微调）。
+- **多轮 AI 穿搭顾问对话**：可配置接入云端 OpenAI 兼容接口（Qwen / GPT / DeepSeek 等）或本地 vLLM / Ollama（无配置时自动降级本地规则顾问）。
+- **成片画册 & 穿搭日历**：试穿满意后一键存入灵感画册或记入当日日历，事务级自动累加单品与套装的 `wearCount`（穿着次数）。
 
-### 3. ComfyUI 原生自定义节点插件（`comfyui_plugin/`）
-将本仓库克隆到 `ComfyUI/custom_nodes/ai-pose-gallery-zh` 后，ComfyUI 画布右键菜单 **「AI角色三合一参考图集」** 下自动提供 4 个节点：
-- **AI 姿势参考图 (`PoseGalleryNode`)**：输出 `姿势图 (IMAGE)`、`图片ID`、`姿势提示词`（支持 `use_depth` 开关一键切换输出素体白模或深度图）
-- **AI 服装参考图 (`CostumeGalleryNode`)**：输出 `服装图 (IMAGE)`、`图片ID`、`中文服装描述`、`英文服装Prompt`
-- **AI 人像参考图 (`PortraitGalleryNode`)**：输出 `人像图 (IMAGE)`、`图片ID`、`人像发型描述`
-- **AI 角色三合一合成配方 (`CharacterRecipeNode`)**：单节点同时输出 `人像图`、`服装图`、`姿势图（支持 use_depth 深度图切换）`、`三合一拼图` 以及自动组装的 `中文合成Prompt` 与 `英文合成Prompt`，并内置 **6,162 条中文可视化弹窗选图器（含 🌗 深度图预览开关）**与节点内实时缩略图预览。
-
-
-### 4. 界面语言：中文（默认）/ English / ไทย
-- 页面右上角的国旗按钮可切换 **中文 / English / ไทย**，选择会保存在浏览器 `localStorage`；首次访问按浏览器语言自动选择（`th*` → 泰文，`en*` → 英文，其余一律中文）。
-- 中文为默认语言且数据不变：英文 / 泰文只是附加的显示层，界面文案在 `src/i18n/locales/`，数据标签（姿势名称、服装名称、分类、标签、发型等）在 `data/i18n/<lang>/`，按原有 id 索引；未翻译的内容自动回退为中文。
-- 发送给图像模型的提示词始终使用原始数据，与界面语言无关；安全模式（SFW）规则不变。
+### 6. 三合一参考图库（`/poses` `/costumes` `/portraits`）、PWA 与主题系统
+- **三合一参考库**：1,439 组姿势（素体白模 + 深度图 Depth）+ 3,224 套服装 + 1,499 张高清人像，全部提供中/英/泰三语界面切换。
+- **沉浸式 iOS / Android PWA**：完整 `manifest.webmanifest`、定制静奢风多尺寸应用图标、防路由弹出地址栏，并统一移动端顶栏与状态栏配色，消除状态栏断层色差。
+- **浅色白天 / 深色暖黑 / 跟随系统**：支持 3 档外观切换与首屏零闪烁注入，18+ 安全模式开关统一收敛于「偏好设置」单处控制。
 
 ---
 
-## 数据规模
+## 系统架构与技术栈
 
-| 图库 | 分类 / 体系划分 | 记录数 | 本地图片文件数 |
-| --- | --- | ---: | ---: |
-| **姿势库（Pose 白模）** | 全身标准 (365) · 全身性感 (399) · 上半身 (400) · 双人缠绵 (275) | 1,439 | 2,878 张（缩略图 `.jpg` + 原图 `.png`） |
-| **姿势深度图（Pose Depth）** | 与 1,439 条姿势 ID 一一对应（`POSE-DB-02`） | 1,439（共享索引） | 2,878 张（缩略图 `.webp` + 原图 `.webp`） |
-| **服装库（ギア写实）** | 春季 (215) · 夏季 (254) · 秋季 (244) · 冬季 (253) · 内衣睡衣 (199) · 性感 (140) · 泳装 (54) · 礼服 (48) | 1,407 | 2,814 张（缩略图 `.webp` + 原图 `.webp`） |
-| **中国历代服装（Shisei）** | 商至清代历代服装（正面 / 斜侧 / 侧面 / 背面多视角） | 57（227 视角） | 454 张（缩略图 `.webp` + 原图 `.png`） |
-| **动漫服装（ギア动漫）** | 春季 · 夏季 · 秋季 · 冬季 · 内衣睡衣 · 性感 · 泳装 · 礼服 | 1,320 | 原站热链，仓库与发布包不存图 |
-| **二次元服装（CharaDB）** | 15类，中文名称与原始Danbooru标签 | 440 | 原站热链，仓库与发布包不存图 |
-| **人像库（Portrait）** | 正脸参考 (893) · 造型氛围 (606) / 短发 (727) · 中发 (376) · 中长发 (260) · 长发 (136) | 1,499 | 2,998 张（缩略图 `.webp` + `1600×2000` 原图 `.webp`） |
-| **合计** | **3 大图库全中文索引（含白模 + 深度双视图）** | **6,162** | **12,022 张** |
+| 层级 | 技术选型与核心模块 |
+| --- | --- |
+| **前端工作台** | React 19 + TypeScript + Tailwind CSS 4 + shadcn/ui + TanStack Router / Query，全局队列状态托管于 `AtelierProvider` |
+| **后端业务服务** | Node.js 22 原生 HTTP 服务（`server/`）+ SQLite（WAL）+ 内容寻址本地资产库 `/data/assets` + 算力账本 + 任务协调引擎 `RenderService` |
+| **AI 渲染与视觉** | 独立 ComfyUI 服务（通过 `/comfy/` 同源反代接入）+ 可选 OpenAI 兼容视觉/对话模型（支持云端 API / 本地 vLLM） |
+| **工作流资产** | 试穿工作流 `qwen_image_edit_2509_3img*.api.json`、全身底图生成 `atelier_avatar_generate.api.json`、3D 套装合成 `atelier_outfit_synthesize.api.json` |
+| **部署交付** | Docker 单镜像（Nginx + `dumb-init` + Node 业务服务），ComfyUI 独立 GPU 容器共网互联 |
 
 ---
 
-## 在 ComfyUI 中使用（双模式支持）
+## 快速开始
 
-### 模式 A：作为 ComfyUI 原生插件安装（在 ComfyUI 画布内选图）
+### 方式一：Docker / FNOS 一键部署（推荐）
 
-无需安装额外 Python 依赖（直接复用 ComfyUI 自带的 `torch`、`numpy`、`Pillow`、`aiohttp`）：
+本项目发布为单一 Docker 镜像 `ghcr.io/baiyz0825/ai-pose-gallery-zh:latest`，可与已有的独立 ComfyUI 容器加入同一 Docker 网络运行（详细排障、端口及目录说明见 [docs/deployment-fnos.md](docs/deployment-fnos.md)）：
 
 ```bash
-cd /path/to/ComfyUI/custom_nodes
-git clone --depth 1 https://github.com/anhao/ai-pose-gallery-zh.git
-```
-
-重启 ComfyUI 后：
-1. 在画布空白处右键 → **新建节点** → **AI角色三合一参考图集**；
-2. 选择 **「AI 角色三合一合成配方 (3-in-1 Recipe)」** 或单个姿势 / 服装 / 人像节点；
-3. 点击节点上的 **「🎨 打开三合一选图器 (6,162张)」** 按钮（或直接点击节点上的缩略图），即可在弹窗中按分类、视角、发长筛选或中文搜索，一键填入节点并输出 `IMAGE` 张量与中英文 Prompt。
-
-### 模式 B：从 Web 合成台连接用户配置的 ComfyUI API
-
-ComfyUI 是独立计算节点，需要用户先自行运行并准备模型、节点和工作流。打开本工作台 **「接口配置」** 页面，切换到 **「独立 ComfyUI」**，填写用户提供的远程地址；Docker Compose 中推荐把应用和 ComfyUI 接入同一网络，并设置：
-
-```env
-COMFYUI_URL=http://comfyui:8188
-VITE_COMFYUI_BASE_URL=/comfy
-```
-
-`VITE_COMFYUI_BASE_URL` 是构建期值，`COMFYUI_URL` 是应用容器的运行期值。浏览器访问应用的同源 `/comfy`，Nginx 再转发到 ComfyUI。未填写地址时页面显示未配置，业务渲染接口返回 `503 CONFIGURATION_REQUIRED`。
-
-直连地址按 ComfyUI 部署方式配置 CORS。可直接导入您在 ComfyUI 中通过 `工作流 -> 导出 (API)` 保存的 `.json` 文件（支持 `{{prompt}}`、`{{seed}}`、`{{width}}`、`{{height}}`、`{{composite_image}}`、`{{portrait_image}}`、`{{costume_image}}`、`{{pose_image}}` 占位符，或由系统自动匹配 `CLIPTextEncode` / `KSampler` / `LoadImage` 节点）。
-
-完整的单镜像 Docker/FNOS 配置和持久化目录说明见 [docs/deployment-fnos.md](docs/deployment-fnos.md)。
-
----
-
-## 技术栈与目录结构
-
-- **前端框架**：React 19.3 + TypeScript 7.0 + Vite 8 (Rolldown)
-- **路由与状态**：TanStack Router + TanStack Query + IndexedDB 本地存储
-- **样式与组件**：Tailwind CSS 4.3 + shadcn/ui (Radix UI) + Lucide Icons
-- **ComfyUI 插件**：Python (`aiohttp` + `Pillow` + `torch`) + LiteGraph Frontend Extension
-- **代码质量**：Oxlint + Oxfmt
-
-```text
-.
-├── __init__.py             # ComfyUI 自定义节点插件根入口 (NODE_CLASS_MAPPINGS / WEB_DIRECTORY)
-├── comfyui_plugin/         # ComfyUI 原生插件模块
-│   ├── nodes.py            # 姿势 / 服装 / 人像 / 三合一角色配方 4 个 ComfyUI 节点实现
-│   ├── routes.py           # ComfyUI PromptServer 本地目录与图片静态服务路由
-│   └── web/                # ComfyUI 画布节点缩略图预览与 6,162 条可视化弹窗选图器 (extension.js / style.css)
-├── src/
-│   ├── components/         # 通用组件、AppLayout 响应式导航、GalleryLightbox 灯箱、RecipeDock
-│   ├── routes/             # 页面路由：概览(index)、姿势(poses)、服装(costumes)、人像(portraits)、合成台(studio)、配置(settings)、指南(guide)
-│   ├── i18n/               # 界面多语言（中文默认，附加 en / th；locales/ 为界面文案）
-│   ├── services/           # 6 类 AI 图像协议客户端 (aiGenerator.ts) 与 Canvas 拼图合成 (canvasComposer.ts)
-│   ├── store/              # 全局配方、生图状态与 IndexedDB 历史管理 (studioStore.tsx)
-│   ├── lib/                # 数据加载器 (dataLoader.ts) 与 IndexedDB 工具 (idbStorage.ts)
-│   └── types/              # 三库数据结构与 6 类 AI 协议类型定义 (gallery.ts)
-├── functions/api/proxy.ts  # Cloudflare Pages Functions / Workers 同源 CORS 代理 (/api/proxy)
-├── worker.ts               # Cloudflare Workers 入口（静态资源 ASSETS + /api/proxy 路由）
-├── wrangler.jsonc          # Cloudflare Workers 配置文件
-├── data/
-│   ├── pose.json / pose-zh.json                 # 姿势库原始数据 & 中文数据（1,439 条）
-│   ├── costume.json / costume-zh.json           # 服装库原始数据 & 中文数据（1,407 条）
-│   ├── portrait.json / portrait-zh.json         # 人像库原始数据 & 中文数据（1,499 条）
-│   ├── meta-zh.json / *-meta-zh.json            # 三库中文体系分类元数据与热门榜单
-│   ├── i18n/en/ · i18n/th/                      # 英文 / 泰文数据标签（按原有 id 索引，仅用于界面显示）
-│   └── translations.csv                         # 日⇄中翻译对照表
-├── thumbs/                 # 缩略图目录（姿势根目录 + depth/ + costume/ + portrait/）
-├── img/                    # 高清原图目录（姿势根目录 + depth/ + costume/ + portrait/）
-├── scripts/
-│   ├── download.py         # 四站并发下载器（支持 DATASET=all|pose|depth|costume|portrait）
-│   ├── i18n.py             # 日译中词典与人像发型/服装标签映射
-│   ├── apply_translation.py# 生成三库 *-zh.json 纯中文数据与检索索引
-│   ├── verify.py           # 校验本地图片完整性（存在性 / 大小 / 文件头）
-│   └── build.sh            # 构建 Cloudflare 发布目录 dist/
-├── skills/                 # Claude Code / Agent 姿势・服装・人像检索技能包
-└── README.md
-```
-
----
-
-## Docker 与 GHCR 部署
-
-当前发布采用一个应用镜像：
-
-```text
-ghcr.io/baiyz0825/ai-pose-gallery-zh:latest
-```
-
-镜像内包含 React 静态文件、Nginx、business Node API 和随版本发布的只读 `/app/catalog`。运行时 `/data` 保存 SQLite 与用户资产。ComfyUI 仍由用户单独管理，应用不会自动启动 ComfyUI、安装模型、安装 custom nodes 或下载 workflow。
-
-```bash
-cp .env.example .env
-# Docker Compose 中默认使用同网络服务名：
-# COMFYUI_URL=http://comfyui:8188
-# VITE_COMFYUI_BASE_URL=/comfy
 mkdir -p ai-pose-gallery/data
-docker compose pull
-docker compose up -d
-docker compose ps
+export COMFYUI_URL=http://comfyui:8188
+export COMFYUI_NETWORK=comfyui_default
+docker compose pull pose-gallery
+docker compose up -d pose-gallery
 ```
 
-根目录 `docker-compose.yml` 面向已有 `comfyui_default` 网络的部署；本地 ComfyUI 位于宿主机时可参考 `docker-compose.local.yml`。FNOS 的完整步骤、健康检查、截图说明和 `/vol2/1000/DockerData/comfyui` 数据映射见 [docs/deployment-fnos.md](docs/deployment-fnos.md)。
-
-`/api/catalog/*` 是业务镜像提供的只读 release catalog 接口；图库页面使用 ComfyUI 自定义节点提供的 `/comfy/pose_character_atlas/*` 资源。两者都需要文档中所述的对应服务，不能把业务 catalog 当作 ComfyUI 图片目录。
-
----
-
-## 本地开发与构建
-
-需要 **Node.js 20+** 与 **pnpm**：
+仅升级应用自身而不重启 ComfyUI GPU 容器：
 
 ```bash
-# 1. 安装依赖
+docker compose pull pose-gallery && docker compose up -d --no-deps pose-gallery
+```
+
+### 方式二：本地源码开发与测试
+
+需要 **Node.js 22+** 与 **pnpm**（`corepack enable`）：
+
+```bash
+# 1. 安装前端与后端依赖
 pnpm install
+pnpm --dir server install
 
-# 2. 启动本地开发服务器（默认 http://localhost:5173）
-pnpm dev
+# 2. 启动后端业务服务（示例使用本地临时数据目录）
+BUSINESS_PORT=8787 \
+BUSINESS_DB_PATH=./.local-data/business.sqlite \
+BUSINESS_ASSETS_ROOT=./.local-data/assets \
+BUSINESS_CATALOG_ROOT=. \
+COMFYUI_URL=http://127.0.0.1:8188 \
+pnpm --dir server start
 
-# 3. 类型检查 + 生产构建 + 代码规范检查
-pnpm build && pnpm lint
+# 3. 另开终端启动前端 Vite 开发服务器（自动代理 /api 与 /comfy）
+COMFYUI_URL=http://127.0.0.1:8188 pnpm dev
 ```
 
-### ComfyUI workflow 检查与导入
-
-`scripts/check_comfyui_workflow.py` 是无依赖、只读的 API workflow 检查器；它验证节点结构、三张 `LoadImage` 输入、Qwen 编码器、采样器、模型文件名和保存节点，但不会调用 ComfyUI、上传文件、安装节点或下载模型。`scripts/import_comfyui_workflow.py` 只会在显式指定源文件和目标文件后，校验并原子复制 JSON；`scripts/test_comfyui_workflow.py` 提供本地回归测试。
+运行全套前后端测试与构建校验：
 
 ```bash
-python3 scripts/check_comfyui_workflow.py src/workflows/qwen_image_edit_2509_3img.api.json
-python3 scripts/check_comfyui_workflow.py src/workflows/qwen_image_edit_2509_3img_gguf.api.json
-python3 -I scripts/test_comfyui_workflow.py
+pnpm --dir server typecheck && pnpm --dir server test
+pnpm lint && pnpm test && pnpm build
 ```
 
-工具不会自动安装 external nodes、模型或 workflow。Qwen workflow 仍需由用户在已准备好的 ComfyUI 中逐项确认。
+### ComfyUI 环境依赖
 
-### 数据与图片维护脚本（Python 3）
-
-```bash
-# 拉取/补全三站图片（已存在的文件自动跳过，支持断点续传）
-python3 scripts/download.py
-WORKERS=64 python3 scripts/download.py   # 调整并发线程数
-
-# 修改 scripts/i18n.py 词典后，重新生成三库中文 JSON
-python3 scripts/apply_translation.py
-
-# 校验全部图片文件是否完整
-python3 scripts/verify.py
-```
+ATELIER 渲染与拆件功能依赖独立运行的 ComfyUI 中已就绪以下节点与模型（本地三图试穿模型清单详见 [docs/comfyui-local.md](docs/comfyui-local.md)）：
+- **生图主工作流**：`Qwen-Image-Edit`（GGUF / FP8）+ 4-step Lightning LoRA（试穿 / 3D 套装 / 全身底图共用底座）
+- **抠图拆件**：`InspyrenetRembg`（用于服装透明抠图与白底标准化）
+- **姿态骨骼锁定**：`comfyui_controlnet_aux` 中的 `DWPreprocessor`（用于对 3D 深度图提取彩色人体骨架）
 
 ---
 
-## 部署到 Cloudflare（Workers / Pages）
+## 文档导航
 
-本项目自带 [wrangler.jsonc](wrangler.jsonc) 与 [worker.ts](worker.ts)，同时支持 **Cloudflare Workers（含静态 Assets + `/api/proxy` 同源代理）** 与 **Cloudflare Pages** 部署。仓库总体积约 `1.1 GB`、总文件数约 `11,600` 个、单文件全部 `< 2 MB`，完全符合 Cloudflare 免费版限制（单文件 ≤ 25 MiB，文件数 ≤ 20,000）。
-
-> 💡 **自定义代理域名白名单（可选）**：`/api/proxy` 默认放行五大官方 AI 接口域名，并在切换至阿里云百炼（Qwen）或火山方舟（Doubao）时自动开启。若需通过服务端代理转发自定义中转站，可在 Cloudflare 环境变量或 `wrangler.jsonc` 的 `vars.PROXY_ALLOWED_ORIGINS` 中配置逗号分隔的来源白名单（支持精确域名与泛子域名，如 `https://api.example.com,https://*.openai.com`）。
-
-### 方式一：Cloudflare Workers 自动/命令行部署（推荐，内置 `/api/proxy` 解决千问/豆包跨域）
-
-```bash
-# 1. 构建前端与静态资源目录 dist/
-bash scripts/build.sh
-
-# 2. 本地或预览环境验证
-npx wrangler versions upload
-
-# 3. 正式部署到 Cloudflare Workers
-npx wrangler deploy
-```
-
-若使用 Cloudflare Dashboard 连接 GitHub 自动构建 Workers：
-- **Build command**：`bash scripts/build.sh`
-- **Deploy command**：`npx wrangler deploy`
-
-### 方式二：Cloudflare Pages 部署
-
-1. 登录 Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**
-2. 选择本仓库 → 生产分支 `main`
-3. 构建设置：
-
-   | 字段 | 值 |
-   | --- | --- |
-   | Framework preset | `None`（或 `Vite`） |
-   | Build command | `bash scripts/build.sh` |
-   | Build output directory | `dist` |
+| 文档 | 内容说明 |
+| --- | --- |
+| [操作手册 USER-GUIDE.md](docs/USER-GUIDE.md) | 从首次配置、身材捏人、手机拍照录入、搭配合成到后台排队试穿与 PWA 安装的完整使用指南 |
+| [部署指南 deployment-fnos.md](docs/deployment-fnos.md) | Docker Compose / FNOS 单镜像部署、环境变量、PWA / 局域网摄像头权限说明与验收步骤 |
+| [ComfyUI 本地部署](docs/comfyui-local.md) | Qwen Image Edit 2509 模型清单、目录放置与本地调试说明 |
+| [ATELIER 实机标定记录](docs/comfyui-atelier-calibration.md) | ComfyUI 实机标定的 3D 套装、2:3 全身底图与 DWPose 骨骼对比实测记录 |
+| [工作流参数与任务追踪](docs/comfyui-workflow-parameters.md) | [任务追踪与恢复](docs/comfyui-task-tracking.md) · [图库发布清单](docs/catalog-release-plane.md) |
 
 ---
 
-## Agent 技能（Skills）
+## Agent 技能（Skills）与 原生插件
 
-`skills/` 下提供 9 个 `SKILL.md` 格式的 Agent 技能，让 AI Agent 检索姿势、服装、人像参考。原有技能的 `references/catalog.csv` 用**相对路径**（`../../img/…`）指向本仓库 `img/`；二次元技能使用原站URL，不重复存图：
-
-| 技能 | 图片数 | 范围 |
-| --- | ---: | --- |
-| `pose-reference-standard` | 365 | 全身单人・标准系 |
-| `pose-reference-upper` | 400 | 上半身单人 |
-| `pose-reference-sexy` | 399 | 全身单人・性感系（18+） |
-| `pose-reference-couple` | 275 | 双人缠绵（18+） |
-| `pose-reference-all` | 1,439 | 全部姿势 |
-| `costume-reference` | 1,068 | 服装：春夏秋冬・派对礼服・泳装度假（按单品 / 颜色 / 英文关键词检索） |
-| `costume-reference-anime` | 440 | CharaDB 二次元服装，联网参考图，独立来源限制 |
-| `costume-reference-sexy` | 339 | 服装：内衣睡衣・性感穿搭（18+） |
-| `portrait-reference` | 1,499 | 人像：正脸参考・造型氛围，按发长 / 51 种发型检索 |
-
-```bash
-git clone --depth 1 https://github.com/anhao/ai-pose-gallery-zh.git ~/ai-pose-gallery-zh
-mkdir -p ~/.claude/skills
-for d in ~/ai-pose-gallery-zh/skills/*-reference*; do ln -s "$d" ~/.claude/skills/; done
-```
-
-原有技能靠相对路径读取 `img/`，请**软链**而不是复制，并保留整个仓库。`costume-reference-anime` 使用原站URL，不保存图片，且适用独立来源限制。组合参考时须分别遵守各来源条件。
+- **ComfyUI 原生自定义节点（`comfyui_plugin/`）**：克隆本仓库至 `ComfyUI/custom_nodes/ai-pose-gallery-zh` 后，右键菜单「AI角色三合一参考图集」提供 `PoseGalleryNode`、`CostumeGalleryNode`、`PortraitGalleryNode`、`CharacterRecipeNode` 4 个可视化选图节点。
+- **Agent Skills（`skills/`）**：内置 9 套 `SKILL.md` 格式技能目录，方便 AI Agent 检索姿势、现实/二次元服装与人像参考。
 
 ---
 
-## 二次元服装（CharaDB）
+## 免责声明与版权说明
 
-新增 **たき AI（[@taki_auto](https://x.com/taki_auto)）** [CharaDB](https://charadb-2fi.pages.dev/) 公开版 **440 套**二次元服装：服装页与 ComfyUI 选图器均支持按 **`[ 全部 | 现实 | 二次元 ]`** 一级分类、15 个二级分类及单品颜色标签筛选，支持中文名称、英文 Danbooru 标签和编号检索。
-
-- **在线原图加载**：根据[原作者 LICENSE](https://github.com/taki-ttt/charadb/blob/main/LICENSE)（标签为 CC0，图片仅作参考且禁止再分发、禁止用于真人或未成年人用途），本仓库仅收录中文翻译与标签元数据（`data/costume-anime-zh.json`），图片直接从原站在线加载，不随本仓库打包分发。
-- **数据更新脚本**：
-  ```bash
-  python3 scripts/import_charadb.py
-  ```
-
-## 免责声明与版权说明（Disclaimer）
-
-1. **合法合规与学习用途声明（严禁违法）**
-   - 本项目（含前端工作台、ComfyUI 插件、工作流模板及 Agent 技能）**仅供个人学习、人体结构研究、绘画动作参考与技术交流使用**。
-   - **严禁将本项目用于任何违法违规用途**，包括但不限于生成制作传播淫秽色情物品、暴力恐怖内容、虚假违法信息，或未经他人明确授权使用真实人物照片进行换脸/深伪合成（Deepfake）等侵犯他人肖像权、隐私权与名誉权的行为。
-   - 本工作台支持纯前端直接模式，也支持 Docker business 模式。Docker 模式会在用户自行管理的 `/data` 卷中保存业务数据库、上传引用和生成结果；ComfyUI 仍由使用者自行配置。部署者应按实际数据保留策略保护该目录。**使用者对其上传素材及生成内容承担全部法律责任，本仓库作者及贡献者不对使用者的任何不当或违法行为承担责任。**
-2. **NSFW（18+）敏感内容声明**
-   - 图库中包含部分成人向 3D 素体姿势（全身单人・性感系、双人缠绵）及性感/内衣穿搭参考，旨在服务插画师与创作者的人体动态与光影练习。
-   - 站点与插件默认开启 **「安全模式 (SFW)」** 屏蔽上述分类；**未满 18 周岁的未成年人严禁关闭安全模式或访问相关内容**。
-3. **数据来源与版权归属声明**
-   - 本仓库原有姿势（`ai-pose-gallery.pages.dev`）、服装（`ai-costume-gallery.pages.dev`）、人像（`ai-portrait-gallery.pages.dev`，CC0 1.0 协议）图片与原始数据的著作权归原作者 **ギア（@giaaibusi）** 所有。
-   - 本仓库仅为中文本地化翻译与前端工程实践存档，不对原始图片主张任何权利，**严禁任何人将本仓库图片提取后进行商业倒卖或付费分发**。若原作者对镜像存档有任何异议，请联系维护者立即处理。
-4. **开源协议**
-   - 前端应用代码（`src/`）、ComfyUI 插件（`comfyui_plugin/`）与数据处理脚本（`scripts/`）以 [MIT 协议](LICENSE) 开源；该协议**不覆盖** `img/`、`thumbs/` 与 `data/` 中的图片及原始数据。
+1. **合法合规与学习用途**：本项目（前端工作台、后端服务、ComfyUI 插件及工作流）仅限个人学习、人体动态研究与合规创意创作使用，严禁用于任何违法违规内容或未经授权的真人肖像换脸与隐私侵害；使用者对其上传素材与生成内容承担全部责任。
+2. **NSFW（18+）安全模式**：图库内含少量成人向参考分类，系统默认启用安全模式隐藏；安全模式开关已收敛于「偏好设置」，未满 18 周岁严禁开启。
+3. **数据来源归属与开源协议**：原有姿势、现实服装与 CC0 人像数据归原作者 **ギア（@giaaibusi）** 所有；440 套二次元服装源自 **たき AI（@taki_auto）** [CharaDB](https://charadb-2fi.pages.dev/)（[LICENSE](https://github.com/taki-ttt/charadb/blob/main/LICENSE)）；57 套中国历代服饰参考源自 wquguru（CC0）；禁止提取图库图片倒卖。应用代码以 [MIT 协议](LICENSE) 开源（不覆盖 `img/`、`thumbs/`、`data/` 中的原始素材）。
