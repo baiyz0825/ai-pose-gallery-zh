@@ -74,7 +74,7 @@ function SettingsPage() {
   const [testedModels, setTestedModels] = useState<string[]>([])
   const [vlmApiKey, setVlmApiKey] = useState('')
   const [comfyEndpoint, setComfyEndpoint] = useState(settings.comfyEndpoint)
-  const [weatherCity, setWeatherCity] = useState(settings.weatherCity ?? '北京')
+  const [weatherCity, setWeatherCity] = useState(settings.weatherCity ?? '')
   const [profileDraft, setProfileDraft] = useState<UserProfile>(settings.userProfile ?? {})
   const [avoidTagsText, setAvoidTagsText] = useState(
     (settings.userProfile?.avoidTags ?? []).join('、'),
@@ -121,7 +121,7 @@ function SettingsPage() {
     setVlmEndpoint(settings.vlmEndpoint)
     setVlmModel(settings.vlmModel ?? '')
     setComfyEndpoint(settings.comfyEndpoint)
-    setWeatherCity(settings.weatherCity ?? '北京')
+    setWeatherCity(settings.weatherCity ?? '')
     setProfileDraft(settings.userProfile ?? {})
     setAvoidTagsText((settings.userProfile?.avoidTags ?? []).join('、'))
     setBudgetDraft(settings.weeklyBudget)
@@ -184,7 +184,7 @@ function SettingsPage() {
         vlmEndpoint: vlmEndpoint.trim(),
         vlmModel: vlmModel.trim(),
         comfyEndpoint: comfyEndpoint.trim(),
-        weatherCity: weatherCity.trim() || '北京',
+        weatherCity: weatherCity.trim(),
         ...(vlmApiKey.trim() ? { vlmApiKey: vlmApiKey.trim() } : {}),
       })
       setVlmApiKey('')
@@ -508,13 +508,22 @@ function SettingsPage() {
                 placeholder="http://127.0.0.1:8188"
               />
               <div className="setting-flex-between pt-1">
-                <strong>{t('默认天气城市（用于灵感搭配温区参考）')}</strong>
+                <strong>{t('默认天气城市（留空自动定位，用于灵感温区参考）')}</strong>
+                {weatherCity.trim() !== '' && (
+                  <button
+                    type="button"
+                    className="chip-btn sm"
+                    onClick={() => setWeatherCity('')}
+                  >
+                    {t('恢复自动定位')}
+                  </button>
+                )}
               </div>
               <input
                 className="field-input sm"
                 value={weatherCity}
                 onChange={(e) => setWeatherCity(e.target.value)}
-                placeholder={t('如：北京 / 上海 / Tokyo')}
+                placeholder={t('留空自动定位，或输入如：北京 / 上海 / Tokyo')}
               />
               <div className="flex justify-end">
                 <button

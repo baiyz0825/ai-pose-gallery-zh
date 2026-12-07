@@ -127,6 +127,8 @@ export interface TestConnectionResponse {
   models?: string[]
 }
 
+export type WeatherLocationSource = 'gps' | 'ip' | 'manual' | 'fallback'
+
 export interface WeatherSnapshot {
   city: string
   tempC: number
@@ -137,6 +139,7 @@ export interface WeatherSnapshot {
   windKmh: number
   summary: string
   source: 'live' | 'fallback'
+  locationSource?: WeatherLocationSource
   updatedAt: string
 }
 

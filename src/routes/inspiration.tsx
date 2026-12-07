@@ -18,6 +18,14 @@ import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
 import { deriveOutfitMetadata, getWardrobeItemCategory, getWardrobeItemImage } from '@/lib/composeRules'
+import {
+  clearCachedGeoCoords,
+  getCachedGeoCoords,
+  isBrowserGeolocationAvailable,
+  requestBrowserGeoCoords,
+  trySilentBrowserGeoCoords,
+  type CachedGeoCoords,
+} from '@/lib/geolocation'
 import { exportAndUploadOutfitComposite } from '@/lib/outfitCanvasExport'
 import { useAtelier } from '@/store/atelierStore'
 import type {
@@ -61,6 +69,7 @@ function InspirationHubPage() {
     settings,
     applySelection,
     requestTryOn,
+    updateAtelierSettings,
   } = useAtelier()
 
   const [subTab, setSubTab] = useState<'rag' | 'gallery' | 'calendar'>('rag')
@@ -92,10 +101,107 @@ function InspirationHubPage() {
   const [logPickerOpen, setLogPickerOpen] = useState(false)
 
   const monthKey = formatYearMonth(calMonthDate)
-  const weatherRes = useQuery({ ...weatherQuery(settings.weatherCity), retry: false })
+  const manualWeatherCity = settings.weatherCity?.trim() || ''
+  const [geoCoords, setGeoCoords] = useState<CachedGeoCoords | null>(() => getCachedGeoCoords())
+  const [locating, setLocating] = useState(false)
+  const [cityEditorOpen, setCityEditorOpen] = useState(false)
+  const [cityDraft, setCityDraft] = useState('')
+
+  useEffect(() => {
+    if (manualWeatherCity) return
+    let cancelled = false
+
+    const locate = async () => {
+      if (!isBrowserGeolocationAvailable()) return
+      const silent = await trySilentBrowserGeoCoords()
+      if (!cancelled && silent) {
+        setGeoCoords(silent)
+        return
+      }
+      if (!getCachedGeoCoords()) {
+        try {
+          if (typeof window !== 'undefined' && window.sessionStorage.getItem('atelier.geo.prompted') === '1') {
+            return
+          }
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.setItem('atelier.geo.prompted', '1')
+          }
+          const coords = await requestBrowserGeoCoords(7000)
+          if (!cancelled) {
+            setGeoCoords(coords)
+          }
+        } catch {
+          // Denied or unavailable — server IP auto-location seamlessly handles it
+        }
+      }
+    }
+
+    void locate()
+    return () => {
+      cancelled = true
+    }
+  }, [manualWeatherCity])
+
+  const weatherParams = useMemo(() => {
+    if (manualWeatherCity) return { city: manualWeatherCity }
+    if (geoCoords) return { lat: geoCoords.lat, lon: geoCoords.lon }
+    return { auto: true }
+  }, [manualWeatherCity, geoCoords])
+
+  const weatherRes = useQuery({ ...weatherQuery(weatherParams), retry: false })
   const inspirationsRes = useQuery({ ...inspirationsQuery(), retry: false })
   const calendarRes = useQuery({ ...calendarQuery(monthKey), retry: false })
   const outfitsRes = useQuery({ ...outfitsQuery, retry: false })
+
+  const handleApplyManualCity = async () => {
+    const nextCity = cityDraft.trim()
+    try {
+      await updateAtelierSettings({ weatherCity: nextCity })
+      await queryClient.invalidateQueries({ queryKey: ['atelier', 'weather'] })
+      setCityEditorOpen(false)
+      toast.success(nextCity ? t('已切换天气城市：{city}', { city: nextCity }) : t('已恢复自动定位天气'))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('保存失败'))
+    }
+  }
+
+  const handleAutoLocate = async () => {
+    setLocating(true)
+    try {
+      if (manualWeatherCity) {
+        await updateAtelierSettings({ weatherCity: '' })
+      }
+      if (!isBrowserGeolocationAvailable()) {
+        clearCachedGeoCoords()
+        setGeoCoords(null)
+        await queryClient.invalidateQueries({ queryKey: ['atelier', 'weather'] })
+        setCityEditorOpen(false)
+        toast.info(t('当前为非 HTTPS 访问，已自动切换为网络 IP 定位；如需精确城市可手动输入'))
+        return
+      }
+      try {
+        const coords = await requestBrowserGeoCoords(8000)
+        setGeoCoords(coords)
+        await queryClient.invalidateQueries({ queryKey: ['atelier', 'weather'] })
+        setCityEditorOpen(false)
+        toast.success(t('已更新为当前位置实时天气'))
+      } catch (err) {
+        clearCachedGeoCoords()
+        setGeoCoords(null)
+        await queryClient.invalidateQueries({ queryKey: ['atelier', 'weather'] })
+        const code = err instanceof Error ? err.message : ''
+        toast.info(
+          code === 'denied'
+            ? t('定位权限未开启，已使用网络 IP 自动定位')
+            : t('GPS 暂不可用，已切换为网络 IP 自动定位'),
+        )
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('定位失败'))
+    } finally {
+      setLocating(false)
+    }
+  }
 
   const weather = weatherRes.data
   const effectiveWeatherTemp = weather ? weather.tempC + tempOffset : undefined
@@ -311,28 +417,91 @@ function InspirationHubPage() {
       {/* TAB 1: WARDROBE AI RAG SMART RECOMMENDATIONS */}
       {subTab === 'rag' && (
         <div className="page-inner">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
-              <span className="font-medium text-[var(--ink-primary)]">
-                {weather
-                  ? `${weather.city} · ${effectiveWeatherTemp ?? weather.tempC}°C ${effectiveWeatherCondition ?? weather.condition}`
-                  : t('今日穿搭气候')}
-              </span>
-              {weather && (
-                <span>
-                  {t('降水 {p}%', { p: weather.rainProb })} ·{' '}
-                  {weather.source === 'live' ? t('实时天气') : t('离线参考')}
-                </span>
-              )}
+          <div className="mb-3 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)] hover:underline"
+                  onClick={() => {
+                    setCityDraft(manualWeatherCity)
+                    setCityEditorOpen((v) => !v)
+                  }}
+                >
+                  <Icon name="mapPin" size={13} />
+                  {weather
+                    ? `${weather.city} · ${effectiveWeatherTemp ?? weather.tempC}°C ${effectiveWeatherCondition ?? weather.condition}`
+                    : t('今日穿搭气候')}
+                </button>
+                {weather && (
+                  <span>
+                    {t('降水 {p}%', { p: weather.rainProb })} ·{' '}
+                    {weather.source === 'live' ? t('实时天气') : t('离线参考')}
+                  </span>
+                )}
+                {weather?.locationSource && weather.locationSource !== 'fallback' && (
+                  <span className="meta-tag-pill">
+                    {weather.locationSource === 'gps'
+                      ? t('GPS 定位')
+                      : weather.locationSource === 'ip'
+                        ? t('网络定位')
+                        : t('手动城市')}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  className={`chip-btn sm ${cityEditorOpen ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setCityDraft(manualWeatherCity)
+                    setCityEditorOpen((v) => !v)
+                  }}
+                >
+                  {t('切换城市')}
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn sm ${advisorOpen ? 'is-active' : ''}`}
+                  onClick={() => setAdvisorOpen((v) => !v)}
+                >
+                  <Icon name="spark" size={12} />
+                  {advisorOpen ? t('收起穿搭顾问对话') : t('多轮 AI 穿搭顾问')}
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              className={`chip-btn sm ${advisorOpen ? 'is-active' : ''}`}
-              onClick={() => setAdvisorOpen((v) => !v)}
-            >
-              <Icon name="spark" size={12} />
-              {advisorOpen ? t('收起穿搭顾问对话') : t('多轮 AI 穿搭顾问')}
-            </button>
+
+            {cityEditorOpen && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-2.5">
+                <input
+                  className="field-input sm min-w-[180px] flex-1"
+                  value={cityDraft}
+                  onChange={(e) => setCityDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      void handleApplyManualCity()
+                    }
+                  }}
+                  placeholder={t('输入城市名，留空则自动定位')}
+                />
+                <button
+                  type="button"
+                  className="btn-obsidian sm"
+                  onClick={() => void handleApplyManualCity()}
+                >
+                  {t('应用')}
+                </button>
+                <button
+                  type="button"
+                  className="chip-btn sm"
+                  disabled={locating}
+                  onClick={() => void handleAutoLocate()}
+                >
+                  {locating ? t('定位中…') : t('重新定位')}
+                </button>
+              </div>
+            )}
           </div>
 
           {advisorOpen && (
@@ -869,7 +1038,7 @@ function InspirationHubPage() {
                   void handleLogCalendar(selectedDate, {
                     name: t('搭配台当日造型'),
                     itemIds: activeItems.map((i) => i.id),
-                    weather: '19°C 多云',
+                    weather: weather ? `${weather.tempC}°C ${weather.condition}` : '18°C 多云',
                   })
                   setLogPickerOpen(false)
                 }}
@@ -1012,7 +1181,7 @@ function InspirationHubPage() {
                     outfitId: target.outfitId ?? undefined,
                     inspirationId: target.id,
                     tryOnAssetId: target.assetId,
-                    weather: '18°C 多云',
+                    weather: weather ? `${weather.tempC}°C ${weather.condition}` : '18°C 多云',
                   })
                 }}
               >

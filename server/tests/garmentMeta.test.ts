@@ -158,6 +158,7 @@ test('WeatherService maps Open-Meteo response, caches hits, and falls back grace
   const svc = new WeatherService(mockFetch);
   const first = await svc.getCityWeather('上海');
   assert.equal(first.source, 'live');
+  assert.equal(first.locationSource, 'manual');
   assert.equal(first.city, '上海');
   assert.equal(first.tempC, 18);
   assert.equal(first.condition, '雨');
@@ -174,6 +175,103 @@ test('WeatherService maps Open-Meteo response, caches hits, and falls back grace
   });
   const fallback = await offlineSvc.getCityWeather('Hangzhou');
   assert.equal(fallback.source, 'fallback');
+  assert.equal(fallback.locationSource, 'fallback');
   assert.equal(fallback.city, 'Hangzhou');
   assert.ok(typeof fallback.tempC === 'number');
+});
+
+test('WeatherService getWeatherByCoords resolves Chinese city name and caches coordinates', async () => {
+  let fetchCount = 0;
+  const mockFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    fetchCount += 1;
+    const url = String(input);
+    if (url.includes('bigdatacloud.net')) {
+      return new Response(
+        JSON.stringify({ city: '杭州市', principalSubdivision: '浙江省' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        current: { temperature_2m: 22.4, weather_code: 2, wind_speed_10m: 12 },
+        daily: { temperature_2m_min: [16], temperature_2m_max: [25], precipitation_probability_max: [20] },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const svc = new WeatherService(mockFetch);
+  const first = await svc.getWeatherByCoords(30.27, 120.15);
+  assert.equal(first.source, 'live');
+  assert.equal(first.locationSource, 'gps');
+  assert.equal(first.city, '杭州市');
+  assert.equal(first.tempC, 22);
+  assert.equal(fetchCount, 2);
+
+  const second = await svc.getWeatherByCoords(30.27, 120.15);
+  assert.equal(second.city, '杭州市');
+  assert.equal(fetchCount, 2);
+});
+
+test('WeatherService getAutoWeather ignores private IP, falls back to ip-api.com, and handles offline mode', async () => {
+  const seenUrls: string[] = [];
+  const primarySvc = new WeatherService(async (input) => {
+    const url = String(input);
+    seenUrls.push(url);
+    if (url.includes('ipwho.is')) {
+      return new Response(
+        JSON.stringify({ success: true, latitude: 39.9, longitude: 116.4, city: '北京市' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        current: { temperature_2m: 8.2, weather_code: 0, wind_speed_10m: 9 },
+        daily: { temperature_2m_min: [2], temperature_2m_max: [11], precipitation_probability_max: [5] },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  });
+
+  const ipRes = await primarySvc.getAutoWeather('172.16.5.20');
+  assert.equal(ipRes.source, 'live');
+  assert.equal(ipRes.locationSource, 'ip');
+  assert.equal(ipRes.city, '北京市');
+  assert.ok(!seenUrls.some((u) => u.includes('172.16.5.20')));
+
+  const cachedIpRes = await primarySvc.getAutoWeather('10.0.0.2');
+  assert.equal(cachedIpRes.city, '北京市');
+  assert.equal(seenUrls.length, 2);
+
+  const secondarySvc = new WeatherService(async (input) => {
+    const url = String(input);
+    if (url.includes('ipwho.is')) {
+      return new Response('rate limited', { status: 429 });
+    }
+    if (url.includes('ip-api.com')) {
+      return new Response(
+        JSON.stringify({ status: 'success', lat: 30.57, lon: 104.06, city: '成都市' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        current: { temperature_2m: 15, weather_code: 3, wind_speed_10m: 6 },
+        daily: { temperature_2m_min: [11], temperature_2m_max: [18], precipitation_probability_max: [30] },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  });
+  const fallbackIpRes = await secondarySvc.getAutoWeather();
+  assert.equal(fallbackIpRes.source, 'live');
+  assert.equal(fallbackIpRes.locationSource, 'ip');
+  assert.equal(fallbackIpRes.city, '成都市');
+
+  const offlineSvc = new WeatherService(async () => {
+    throw new Error('offline');
+  });
+  const offlineRes = await offlineSvc.getAutoWeather();
+  assert.equal(offlineRes.source, 'fallback');
+  assert.equal(offlineRes.locationSource, 'fallback');
+  assert.equal(offlineRes.city, '当前位置');
 });

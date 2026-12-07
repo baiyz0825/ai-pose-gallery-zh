@@ -208,6 +208,11 @@ test('T4.2 Recommendations filter out washing/ironing/archived items, enforce dr
     assert.equal(weatherRes.status, 200);
     assert.ok(typeof weatherRes.body.data.city === 'string' && weatherRes.body.data.city.length > 0);
     assert.ok(['live', 'fallback'].includes(weatherRes.body.data.source));
+
+    const coordWeatherRes = await jsonReq(baseUrl, '/api/weather?lat=31.23&lon=121.47');
+    assert.equal(coordWeatherRes.status, 200);
+    assert.ok(typeof coordWeatherRes.body.data.city === 'string' && coordWeatherRes.body.data.city.length > 0);
+    assert.ok(['gps', 'fallback'].includes(coordWeatherRes.body.data.locationSource));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     database.close();

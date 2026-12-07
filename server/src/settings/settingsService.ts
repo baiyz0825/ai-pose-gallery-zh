@@ -245,7 +245,7 @@ export class SettingsService {
       weatherCity:
         typeof stored.weatherCity === 'string' && stored.weatherCity.trim() !== ''
           ? stored.weatherCity.trim()
-          : '上海',
+          : '',
       userProfile: normalizeUserProfile(stored.userProfile),
       notifyDone: typeof stored.notifyDone === 'boolean' ? stored.notifyDone : true,
       notifyIdle: typeof stored.notifyIdle === 'boolean' ? stored.notifyIdle : true,

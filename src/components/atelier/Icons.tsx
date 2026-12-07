@@ -40,6 +40,7 @@ export type IconName =
   | 'slot4'
   | 'board'
   | 'wardrobe'
+  | 'mapPin'
 
 const paths: Record<IconName, React.ReactNode> = {
   spark: (
@@ -123,6 +124,12 @@ const paths: Record<IconName, React.ReactNode> = {
     <>
       <path d="M4 7h3l2-3h6l2 3h3v13H4V7Z" />
       <circle cx="12" cy="13" r="4" />
+    </>
+  ),
+  mapPin: (
+    <>
+      <path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z" />
+      <circle cx="12" cy="10" r="2.8" />
     </>
   ),
   more: (

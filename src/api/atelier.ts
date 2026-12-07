@@ -186,15 +186,48 @@ export async function testEngineConnection(payload: {
 }
 
 /* -------------------- Weather -------------------- */
-export const weatherQuery = (city?: string) =>
-  queryOptions({
-    queryKey: ['atelier', 'weather', city ?? 'auto'] as const,
-    queryFn: async () => {
-      const qs = city?.trim() ? `?city=${encodeURIComponent(city.trim())}` : ''
-      return (await requestJson<{ data: WeatherSnapshot }>(`/api/weather${qs}`)).data
-    },
+export type WeatherQueryParams =
+  | string
+  | {
+      city?: string
+      lat?: number
+      lon?: number
+      auto?: boolean
+    }
+
+export const weatherQuery = (params?: WeatherQueryParams) => {
+  const normalized = typeof params === 'string' ? { city: params } : (params ?? {})
+  const hasCoords =
+    typeof normalized.lat === 'number' &&
+    Number.isFinite(normalized.lat) &&
+    typeof normalized.lon === 'number' &&
+    Number.isFinite(normalized.lon)
+  const trimmedCity = normalized.city?.trim() || ''
+
+  let queryKey: readonly unknown[]
+  let path = '/api/weather'
+
+  if (hasCoords) {
+    const lat = normalized.lat!
+    const lon = normalized.lon!
+    queryKey = ['atelier', 'weather', 'coords', lat.toFixed(2), lon.toFixed(2)]
+    path = `/api/weather?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}`
+  } else if (trimmedCity) {
+    queryKey = ['atelier', 'weather', 'city', trimmedCity]
+    path = `/api/weather?city=${encodeURIComponent(trimmedCity)}`
+  } else if (normalized.auto) {
+    queryKey = ['atelier', 'weather', 'auto']
+    path = '/api/weather?mode=auto'
+  } else {
+    queryKey = ['atelier', 'weather', 'default']
+  }
+
+  return queryOptions({
+    queryKey,
+    queryFn: async () => (await requestJson<{ data: WeatherSnapshot }>(path)).data,
     staleTime: 10 * 60_000,
   })
+}
 
 /* -------------------- RAG Recommendations & Multi-turn Chat -------------------- */
 export async function queryRecommendations(payload: RecommendationQueryPayload): Promise<RagRecommendation[]> {

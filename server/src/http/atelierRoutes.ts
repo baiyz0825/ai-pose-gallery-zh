@@ -19,6 +19,21 @@ import {
   type SubRouterContext,
 } from './httpUtils.js';
 
+function extractClientIp(request: IncomingMessage): string | undefined {
+  const forwarded = request.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim() !== '') {
+    return forwarded.split(',')[0]?.trim();
+  }
+  if (Array.isArray(forwarded) && forwarded.length > 0) {
+    return forwarded[0]?.split(',')[0]?.trim();
+  }
+  const realIp = request.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim() !== '') {
+    return realIp.trim();
+  }
+  return request.socket?.remoteAddress;
+}
+
 async function readOptionalJsonBody(request: IncomingMessage): Promise<unknown> {
   const declaredLength = Number(request.headers['content-length']);
   if (Number.isFinite(declaredLength) && declaredLength === 0) {
@@ -294,9 +309,40 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
 
       // 6. RAG Recommendations, Agent Chat, Weather & 3D Outfit Synthesis
       if (method === 'GET' && path === '/api/weather') {
+        const latRaw = url.searchParams.get('lat');
+        const lonRaw = url.searchParams.get('lon');
+        const label = url.searchParams.get('label')?.trim() || undefined;
         const cityParam = url.searchParams.get('city')?.trim();
-        const targetCity = cityParam || settings.get().weatherCity || '上海';
-        const data = await weather.getCityWeather(targetCity);
+        const mode = url.searchParams.get('mode')?.trim();
+
+        const hasLatLon =
+          latRaw !== null &&
+          lonRaw !== null &&
+          latRaw.trim() !== '' &&
+          lonRaw.trim() !== '';
+        const latNum = hasLatLon ? Number(latRaw) : Number.NaN;
+        const lonNum = hasLatLon ? Number(lonRaw) : Number.NaN;
+
+        let data;
+        if (
+          Number.isFinite(latNum) &&
+          Number.isFinite(lonNum) &&
+          latNum >= -90 &&
+          latNum <= 90 &&
+          lonNum >= -180 &&
+          lonNum <= 180
+        ) {
+          data = await weather.getWeatherByCoords(latNum, lonNum, label);
+        } else if (cityParam) {
+          data = await weather.getCityWeather(cityParam);
+        } else if (mode === 'auto') {
+          data = await weather.getAutoWeather(extractClientIp(request));
+        } else {
+          const savedCity = settings.get().weatherCity.trim();
+          data = savedCity
+            ? await weather.getCityWeather(savedCity)
+            : await weather.getAutoWeather(extractClientIp(request));
+        }
         sendJson(response, 200, { data });
         return true;
       }
