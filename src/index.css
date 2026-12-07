@@ -483,7 +483,7 @@
 }
 
 .topbar-pill-btn:hover {
-  background: #2b2926;
+  opacity: 0.88;
   transform: translateY(-1px);
 }
 
@@ -563,7 +563,7 @@
 }
 
 .btn-obsidian:hover {
-  background: #2b2926;
+  opacity: 0.88;
   transform: translateY(-1px);
 }
 
@@ -721,7 +721,7 @@
   min-height: 480px;
   max-height: 700px;
   border-radius: 22px;
-  background: radial-gradient(circle at 50% 35%, #fcfbf9 0%, #efede8 100%);
+  background: radial-gradient(circle at 50% 35%, var(--bg-stage-top) 0%, var(--bg-studio) 100%);
   border: 1px solid rgba(22, 21, 19, 0.06);
   box-shadow: 0 14px 40px rgba(22, 21, 19, 0.05);
   overflow: hidden;
@@ -1866,8 +1866,8 @@
 .cal-day {
   position: relative;
   min-height: 82px;
-  border-right: 1px solid #f2efe9;
-  border-bottom: 1px solid #f2efe9;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   padding: 4px;
   display: flex;
   flex-direction: column;
@@ -1876,7 +1876,7 @@
 }
 
 .cal-day.is-blank {
-  background: #faf8f4;
+  background: var(--bg-surface-soft);
   cursor: default;
 }
 
