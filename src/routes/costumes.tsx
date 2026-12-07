@@ -137,7 +137,7 @@ function CostumesPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: costumes } = useSuspenseQuery(costumesQuery)
-  const { recipe, toggleCostume, safeMode, requestUnlockNsfw } = useStudio()
+  const { recipe, toggleCostume, safeMode } = useStudio()
   const { favoriteRefKeys } = useAtelier()
 
   const [source, setSource] = useState('all')
@@ -161,12 +161,6 @@ function CostumesPage() {
       ),
     [costumes, safeMode, kind, source],
   )
-  const hiddenNsfwCount = costumes.filter(
-    (x) =>
-      (source === 'all' || costumeSourceId(x) === source) &&
-      (kind === '全部' || (x.一级分类 || '现实') === kind) &&
-      isNsfwCostume(x),
-  ).length
   const activeTag =
     tag === 'all' ||
     baseCostumes.some((x) => (!activeCategory || x.分类 === activeCategory) && x.标签.includes(tag))
@@ -328,21 +322,6 @@ function CostumesPage() {
             </button>
           )
         })}
-        {safeMode && hiddenNsfwCount > 0 && (
-          <button
-            type="button"
-            onClick={() =>
-              requestUnlockNsfw(() => {
-                setCategory('')
-                setTag('all')
-                setShown(60)
-              })
-            }
-            className="shrink-0 rounded-full border border-dashed border-rose-500/40 bg-rose-500/5 px-3.5 py-1.5 text-sm font-medium text-rose-600 transition-colors hover:bg-rose-500/10"
-          >
-            🔒 {t('解锁 18+ 敏感服装')} ({hiddenNsfwCount})
-          </button>
-        )}
       </div>
 
       <div className="grid gap-3 rounded-[22px] bg-muted p-4 @xl/main:grid-cols-2 @3xl/main:grid-cols-[minmax(0,1fr)_220px_auto]">

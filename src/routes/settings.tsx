@@ -108,6 +108,8 @@ function SettingsPage() {
     updateProviderConfig,
     updateComfyUiParams,
     comfyConnection,
+    safeMode,
+    toggleSafeMode,
   } = useStudio()
   const [showKey, setShowKey] = useState(false)
   const [testingComfyCompat, setTestingComfyCompat] = useState(false)
@@ -982,6 +984,25 @@ function SettingsPage() {
                   void updateAtelierSettings({ notifyIdle: !settings.notifyIdle })
                 }
                 aria-label={t('闲置衣物唤醒提醒')}
+              >
+                <span />
+              </button>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>{t('显示 18+ 敏感图库内容')}</strong>
+                <small>
+                  {safeMode
+                    ? t('当前已开启安全模式，隐藏敏感姿势与服装分类（未满 18 周岁请勿开启）')
+                    : t('当前已解锁 18+ 完整图库，关闭后将重新隐藏敏感姿势与服装分类')}
+                </small>
+              </div>
+              <button
+                type="button"
+                className={`switch-pill ${!safeMode ? 'is-on' : ''}`}
+                onClick={toggleSafeMode}
+                aria-label={t('显示 18+ 敏感图库内容')}
               >
                 <span />
               </button>

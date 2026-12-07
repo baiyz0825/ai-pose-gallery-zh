@@ -1,5 +1,5 @@
 import { Link, useMatches } from '@tanstack/react-router'
-import { DicesIcon, ShieldCheckIcon, SparklesIcon } from 'lucide-react'
+import { DicesIcon, SparklesIcon } from 'lucide-react'
 import { Fragment } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
@@ -20,7 +20,7 @@ import { t } from '@/i18n'
 import { LanguageMenu, LanguageSwitch } from '@/components/common/LanguageSwitch'
 
 export function AppHeader() {
-  const { recipe, randomizeRecipe, safeMode, toggleSafeMode } = useStudio()
+  const { recipe, randomizeRecipe } = useStudio()
   const qc = useQueryClient()
   const crumbs = useMatches({
     select: (matches) =>
@@ -66,21 +66,6 @@ export function AppHeader() {
       </Breadcrumb>
 
       <div className="ml-auto flex shrink-0 items-center gap-1 @lg/header:gap-2">
-        <Button
-          variant={safeMode ? 'outline' : 'secondary'}
-          size="sm"
-          onClick={toggleSafeMode}
-          title={safeMode ? t('当前已开启安全模式（已隐藏 18+ 敏感内容），点击可解锁完整图库') : t('当前已显示 18+ 完整图库，点击可切回安全模式')}
-          className={
-            safeMode
-              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400'
-              : 'border-rose-500/30 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-400'
-          }
-        >
-          <ShieldCheckIcon className="size-3.5" />
-          <span className="hidden @2xl/header:inline">{safeMode ? t('安全模式 (SFW)') : t('18+ 完整模式')}</span>
-          <span className="@2xl/header:hidden">{safeMode ? 'SFW' : '18+'}</span>
-        </Button>
         <Button variant="outline" size="sm" onClick={handleRandom} className="hidden @3xl/header:inline-flex">
           <DicesIcon className="size-3.5" />
           {t('随机捏人')}

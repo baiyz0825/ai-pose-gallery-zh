@@ -46,6 +46,7 @@ import {
   type ResolvedReferenceSummary,
   resolvePendingTryOnContext,
 } from '@/lib/tryOnHelpers'
+import { useStudio } from '@/store/studioStore'
 import type { Outfit } from '@/api/outfits'
 import type { AppSettings, CreditsOverview, TryOnPoseMode, UserReferenceItem } from '@/types/atelier'
 import type { RenderQualityTier, RenderTaskView } from '@/types/render'
@@ -164,6 +165,7 @@ const AtelierContext = createContext<AtelierContextValue | null>(null)
 export function AtelierProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const { safeMode } = useStudio()
 
   const wardrobeQueryRes = useQuery({ ...wardrobeItemsQuery(false), retry: false })
   const categoriesQueryRes = useQuery({ ...wardrobeCategoriesQuery, retry: false })
@@ -363,10 +365,10 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         userReference: r,
       }))
     const allPoses = builtinPosesRes.data?.items ?? []
-    const sfwPoses = allPoses.filter((p) => !isNsfwPose(p))
+    const visiblePoses = safeMode ? allPoses.filter((p) => !isNsfwPose(p)) : allPoses
     return buildReferenceChoices({
       userChoices: userItems,
-      builtinPool: sfwPoses,
+      builtinPool: visiblePoses,
       overridePool: allPoses,
       mapBuiltin: (p) => ({
         refKey: `builtin:${p.id}`,
@@ -376,7 +378,14 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       defaultRefKey: settings.defaultPoseRef,
       overrideRefKey: overridePoseRefKey,
     })
-  }, [userReferences, builtinPosesRes.data, settings.defaultPoseRef, overridePoseRefKey, selectedPoseMode])
+  }, [
+    userReferences,
+    builtinPosesRes.data,
+    settings.defaultPoseRef,
+    overridePoseRefKey,
+    selectedPoseMode,
+    safeMode,
+  ])
 
   useEffect(() => {
     setSelectedQuality(settings.quality)

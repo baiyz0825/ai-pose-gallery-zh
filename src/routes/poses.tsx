@@ -45,7 +45,7 @@ function PosesPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data } = useSuspenseQuery(posesQuery)
-  const { recipe, togglePose, safeMode, requestUnlockNsfw, poseDepthMode, setPoseDepthMode } =
+  const { recipe, togglePose, safeMode, poseDepthMode, setPoseDepthMode } =
     useStudio()
   const { favoriteRefKeys, settings, updateAtelierSettings, setOverridePoseRefKey } = useAtelier()
 
@@ -73,7 +73,6 @@ function PosesPage() {
     () => (safeMode ? data.lines.filter((l) => !isNsfwPoseSystem(l)) : data.lines),
     [data.lines, safeMode],
   )
-  const hiddenNsfwCount = data.items.length - baseItems.length
 
   const categories = useMemo(() => {
     const filtered = baseItems.filter((x) => !activeLine || x.体系 === activeLine)
@@ -301,21 +300,6 @@ function PosesPage() {
             </button>
           )
         })}
-        {safeMode && hiddenNsfwCount > 0 && (
-          <button
-            type="button"
-            onClick={() =>
-              requestUnlockNsfw(() => {
-                setLine('全身单人・性感系')
-                setCategory('all')
-                setShown(60)
-              })
-            }
-            className="shrink-0 rounded-full border border-dashed border-rose-500/40 bg-rose-500/5 px-3.5 py-1.5 text-sm font-medium text-rose-600 transition-colors hover:bg-rose-500/10"
-          >
-            🔒 {t('解锁 18+ 性感/双人系')} ({hiddenNsfwCount})
-          </button>
-        )}
       </div>
 
       {/* Search & Filter */}

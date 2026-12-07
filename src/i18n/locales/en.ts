@@ -2,6 +2,9 @@
 const dict: Record<string, string> = {
   "当前已开启安全模式（已隐藏 18+ 敏感内容），点击可解锁完整图库": "Safe mode is on (18+ sensitive content hidden). Click to unlock the full gallery",
   "当前已显示 18+ 完整图库，点击可切回安全模式": "18+ full gallery is shown. Click to switch back to safe mode",
+  "显示 18+ 敏感图库内容": "Show 18+ sensitive gallery content",
+  "当前已开启安全模式，隐藏敏感姿势与服装分类（未满 18 周岁请勿开启）": "Safe mode is on, hiding sensitive poses and costume categories (do not enable if under 18)",
+  "当前已解锁 18+ 完整图库，关闭后将重新隐藏敏感姿势与服装分类": "18+ full gallery unlocked; turning off will re-hide sensitive categories",
   "安全模式 (SFW)": "Safe mode (SFW)",
   "18+ 完整模式": "18+ full mode",
   "随机捏人": "Randomize character",
