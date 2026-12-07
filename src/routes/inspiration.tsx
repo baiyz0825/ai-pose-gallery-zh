@@ -311,7 +311,7 @@ function InspirationHubPage() {
       {/* TAB 1: WARDROBE AI RAG SMART RECOMMENDATIONS */}
       {subTab === 'rag' && (
         <div className="page-inner">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[rgba(40,36,30,0.08)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-xs">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
               <span className="font-medium text-[var(--ink-primary)]">
                 {weather
@@ -336,7 +336,7 @@ function InspirationHubPage() {
           </div>
 
           {advisorOpen && (
-            <div className="mb-4 rounded-2xl border border-[rgba(40,36,30,0.1)] bg-[var(--surface-elevated)] p-3.5">
+            <div className="mb-4 rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-3.5">
               <div className="mb-2 flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
                   <strong className="text-[var(--ink-primary)]">{t('多轮智能穿搭顾问')}</strong>
@@ -365,7 +365,7 @@ function InspirationHubPage() {
 
               <div className="mb-2.5 max-h-56 space-y-2 overflow-y-auto pr-1 text-xs">
                 {chatMessages.length === 0 ? (
-                  <p className="rounded-lg bg-[rgba(40,36,30,0.04)] p-2.5 text-[var(--ink-secondary)]">
+                  <p className="rounded-lg bg-[var(--bg-stone)]/60 p-2.5 text-[var(--ink-secondary)]">
                     {t('试试对我说：“明天去见客户但可能下雨，帮我避开白鞋”，或者“我今天降温想穿暖一点”。系统会记住多轮限制并结合衣橱实体推荐。')}
                   </p>
                 ) : (
@@ -374,8 +374,8 @@ function InspirationHubPage() {
                       key={`${msg.role}-${idx}`}
                       className={`rounded-xl px-3 py-2 leading-relaxed ${
                         msg.role === 'user'
-                          ? 'ml-auto max-w-[85%] bg-[#1C1B19] text-[#FAF8F5]'
-                          : 'mr-auto max-w-[92%] bg-[rgba(40,36,30,0.06)] text-[var(--ink-primary)]'
+                          ? 'ml-auto max-w-[85%] bg-[var(--ink)] text-[var(--btn-ink-fg)]'
+                          : 'mr-auto max-w-[92%] bg-[var(--bg-stone)]/70 text-[var(--ink-primary)]'
                       }`}
                     >
                       {msg.content}
@@ -553,7 +553,7 @@ function InspirationHubPage() {
                             <span
                               key={hex}
                               title={hex}
-                              className="inline-block h-3 w-3 rounded-full border border-[rgba(40,36,30,0.18)]"
+                              className="inline-block h-3 w-3 rounded-full border border-[var(--border-strong)]"
                               style={{ backgroundColor: hex }}
                             />
                           ))}

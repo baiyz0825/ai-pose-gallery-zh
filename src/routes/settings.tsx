@@ -22,6 +22,7 @@ import { BodySilhouettePreview } from '@/components/atelier/BodySilhouettePrevie
 import { Icon } from '@/components/atelier/Icons'
 import { Field, Section } from '@/components/common/FormSection'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
+import { useTheme, type Theme } from '@/components/theme/ThemeProvider'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -100,6 +101,8 @@ function SettingsPage() {
   const [budgetDraft, setBudgetDraft] = useState(settings.weeklyBudget)
   const [testingTarget, setTestingTarget] = useState<'vlm' | 'comfyui' | null>(null)
   const [showAdvancedCompat, setShowAdvancedCompat] = useState(false)
+
+  const { theme, setTheme } = useTheme()
 
   // Legacy 6-provider state (compatibility mode)
   const {
@@ -858,7 +861,7 @@ function SettingsPage() {
                 </button>
               </div>
 
-              <div className="mt-2 w-full rounded-xl border border-[rgba(40,36,30,0.08)] bg-[rgba(40,36,30,0.03)] p-3">
+              <div className="mt-2 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-stone)]/60 p-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <strong className="text-sm text-[var(--ink-primary)]">{t('AI 生成专属全身身材底图')}</strong>
@@ -918,7 +921,7 @@ function SettingsPage() {
                       <img
                         src={uploadedFacePreviewUrl}
                         alt="face"
-                        className="h-12 w-10 rounded-lg object-cover border border-[rgba(40,36,30,0.12)]"
+                        className="h-12 w-10 rounded-lg object-cover border border-[var(--border-strong)]"
                       />
                       <button
                         type="button"
@@ -933,7 +936,7 @@ function SettingsPage() {
                     </div>
                   )}
                   {generatedAvatar && (
-                    <div className="flex items-center gap-2.5 rounded-lg bg-white/80 p-2 border border-[rgba(40,36,30,0.08)]">
+                    <div className="flex items-center gap-2.5 rounded-lg bg-[var(--bg-pure)] p-2 border border-[var(--border)]">
                       <img
                         src={generatedAvatar.imageUrl}
                         alt="avatar"
@@ -1024,6 +1027,31 @@ function SettingsPage() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>{t('外观主题')}</strong>
+                <small>{t('支持浅色白天、深色夜间或自动跟随系统')}</small>
+              </div>
+              <div className="flex flex-wrap justify-end gap-1.5">
+                {(
+                  [
+                    { value: 'system', label: t('跟随系统') },
+                    { value: 'light', label: t('浅色白天') },
+                    { value: 'dark', label: t('深色夜间') },
+                  ] as ReadonlyArray<{ value: Theme; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`chip-btn sm ${theme === opt.value ? 'is-active' : ''}`}
+                    onClick={() => setTheme(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <button

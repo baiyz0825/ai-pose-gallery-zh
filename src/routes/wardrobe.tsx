@@ -1015,7 +1015,7 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
             </div>
 
             {detailOutfit.aggregatedMeta?.outfitPrompt && (
-              <details className="mb-3 rounded-lg bg-[rgba(40,36,30,0.04)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+              <details className="mb-3 rounded-lg bg-[var(--bg-stone)]/60 px-3 py-2 text-xs text-[var(--ink-secondary)]">
                 <summary className="cursor-pointer font-medium text-[var(--ink-primary)]">
                   {t('套装动态生成提示词（预览）')}
                 </summary>
@@ -1653,7 +1653,7 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
                   })}
                 </div>
               </div>
-              <details className="rounded-lg bg-[rgba(40,36,30,0.04)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+              <details className="rounded-lg bg-[var(--bg-stone)]/60 px-3 py-2 text-xs text-[var(--ink-secondary)]">
                 <summary className="cursor-pointer font-medium text-[var(--ink-primary)]">
                   {t('单品生成提示词与英文 Meta')}
                 </summary>

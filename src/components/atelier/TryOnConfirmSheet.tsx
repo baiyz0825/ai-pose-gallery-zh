@@ -75,7 +75,7 @@ export function TryOnConfirmSheet() {
           </div>
         </div>
 
-        <div className="mb-3 space-y-2 rounded-xl border border-[rgba(40,36,30,0.08)] bg-[rgba(40,36,30,0.03)] p-2.5 text-xs">
+        <div className="mb-3 space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg-stone)]/60 p-2.5 text-xs">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
             <span className="shrink-0 text-[var(--ink-secondary)]">{t('换底图：')}</span>
             {portraitChoices.slice(0, 6).map((p) => (

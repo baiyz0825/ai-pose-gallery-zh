@@ -533,7 +533,7 @@ export function SmartImportSheet({
                         )}
                       </div>
                       {expandedMetaIds.includes(d.id) && (
-                        <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg bg-[rgba(40,36,30,0.04)] p-2">
+                        <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg bg-[var(--bg-stone)]/60 p-2">
                           <input
                             className="field-input sm"
                             placeholder={t('材质（如：纯棉、羊毛）')}

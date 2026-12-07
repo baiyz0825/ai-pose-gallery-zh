@@ -103,7 +103,7 @@ export function BodySilhouettePreview({ profile }: { profile: UserProfile }) {
   ].join(' ')
 
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-[rgba(40,36,30,0.08)] bg-[#F4F2EE] p-3 text-center">
+    <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg-stone)] p-3 text-center">
       <svg
         viewBox="0 0 144 224"
         className="h-44 w-32 transition-all duration-200"
@@ -132,14 +132,14 @@ export function BodySilhouettePreview({ profile }: { profile: UserProfile }) {
           fill="none"
         />
         {/* Fitted studio bodysuit silhouette */}
-        <path d={torsoPath} fill="#D9D4CC" stroke="rgba(40,36,30,0.16)" strokeWidth="1.2" />
+        <path d={torsoPath} fill="var(--border-strong)" stroke="var(--ink-3)" strokeWidth="1.2" />
         {/* Waistline guideline */}
         <line
           x1={cx - halfWaist}
           y1={waistY}
           x2={cx + halfWaist}
           y2={waistY}
-          stroke="rgba(40,36,30,0.22)"
+          stroke="var(--ink-2)"
           strokeDasharray="2 2"
           strokeWidth="1"
         />
