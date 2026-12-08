@@ -312,6 +312,15 @@ export class ComfyClient {
     }, options, 'query', async () => undefined);
   }
 
+  /** Ask ComfyUI to unload cached models and release memory (safe no-op when unsupported). */
+  async freeMemory(options: ComfyRequestOptions = {}): Promise<void> {
+    await this.request('/free', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ unload_models: true, free_memory: true }),
+    }, options, 'query', async () => undefined);
+  }
+
   async deleteQueueItems(promptIds: string[], options: ComfyRequestOptions = {}): Promise<void> {
     const safeIds = promptIds.map((id) => validatePromptId(id));
     if (safeIds.length === 0) return;

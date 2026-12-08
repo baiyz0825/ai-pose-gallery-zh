@@ -9,7 +9,7 @@ import type { SqliteDatabase } from '../db/database.js';
 import { utcNow } from '../db/database.js';
 import { AssetsRepository, type AssetRecord } from '../db/repositories/assetsRepository.js';
 import type { ComfyClient, ComfyHistoryEntry } from '../render/comfyClient.js';
-import { ComfyUnavailableError } from '../render/comfyClient.js';
+import { ComfyUnavailableError, ComfyClientError } from '../render/comfyClient.js';
 import type { ComfySerialQueue } from '../render/comfyQueue.js';
 import { SettingsService } from '../settings/settingsService.js';
 import { CategoryRepository } from './categoryRepository.js';
@@ -177,6 +177,10 @@ function fail(message: string): never {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function loadWorkflowJson(filename: string, fallback: Record<string, unknown>): Record<string, unknown> {
@@ -1133,6 +1137,9 @@ export class SmartImportService {
       });
 
       if (shouldAutoStandardize) {
+        // Recognition loads Florence2 inside ComfyUI; free it before the heavier Qwen edit passes.
+        const client = this.options.getComfyClient();
+        if (client) await this.releaseComfyMemory(client);
         this.activeSessionLoops.add(sessionId);
         try {
           await this.runSessionStandardizeLoop(sessionId);
@@ -1766,6 +1773,40 @@ export class SmartImportService {
     this.updateSessionEnvelope(sessionId, { drafts });
   }
 
+  /** Best-effort: ask ComfyUI to unload models, but only when the shared queue is idle. */
+  private async releaseComfyMemory(comfyClient: ComfyClient): Promise<void> {
+    try {
+      const queue = await comfyClient.getQueue({ timeoutMs: 8_000 });
+      const busy = (queue.queue_running?.length ?? 0) + (queue.queue_pending?.length ?? 0) > 0;
+      if (busy) return;
+    } catch {
+      return;
+    }
+    try {
+      await comfyClient.freeMemory({ timeoutMs: 15_000 });
+    } catch {
+      // Ignore: older ComfyUI builds or mock servers may not expose /free
+    }
+  }
+
+  /** Wait for ComfyUI to answer before submitting; returns the client when reachable. */
+  private async waitForComfyReady(maxWaitMs: number): Promise<ComfyClient | undefined> {
+    const comfyClient = this.options.getComfyClient();
+    if (!comfyClient) return undefined;
+    const deadline = Date.now() + maxWaitMs;
+    while (true) {
+      try {
+        await comfyClient.getSystemStats({ timeoutMs: 6_000 });
+        return comfyClient;
+      } catch (error) {
+        // A reachable server that rejects /system_stats is still usable.
+        if (error instanceof ComfyClientError && error.code === 'rejected') return comfyClient;
+        if (Date.now() >= deadline) return comfyClient;
+        await sleep(3_000);
+      }
+    }
+  }
+
   private async runSessionStandardizeLoop(sessionId: string): Promise<void> {
     while (true) {
       const session = this.getSession(sessionId);
@@ -1778,7 +1819,7 @@ export class SmartImportService {
       this.saveSessionDrafts(sessionId, processingDrafts);
 
       try {
-        const comfyClient = this.options.getComfyClient();
+        const comfyClient = await this.waitForComfyReady(90_000);
         if (!comfyClient) {
           throw new SmartImportServiceError('CONFIGURATION_REQUIRED', 'ComfyUI endpoint is not configured');
         }
@@ -1787,23 +1828,38 @@ export class SmartImportService {
           throw new SmartImportServiceError('ASSET_NOT_FOUND', `Asset ${nextDraft.assetId} was not found`);
         }
         const assetBytes = await this.readAssetBytes(asset);
-        const res = await standardizeSingleGarment({
-          comfyClient,
-          comfyQueue: this.options.comfyQueue,
-          contentStore: this.options.contentStore,
-          assets: this.assets,
-          asset,
-          assetBytes,
-          spec: {
-            name: nextDraft.name,
-            category: nextDraft.category,
-            colorName: nextDraft.colorName,
-            material: nextDraft.material,
-            attributes: nextDraft.attributes,
-          },
-          pollIntervalMs: this.pollIntervalMs,
-          timeoutMs: this.standardizeTimeoutMs,
-        });
+        let res: Awaited<ReturnType<typeof standardizeSingleGarment>> | undefined;
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            res = await standardizeSingleGarment({
+              comfyClient,
+              comfyQueue: this.options.comfyQueue,
+              contentStore: this.options.contentStore,
+              assets: this.assets,
+              asset,
+              assetBytes,
+              spec: {
+                name: nextDraft.name,
+                category: nextDraft.category,
+                colorName: nextDraft.colorName,
+                material: nextDraft.material,
+                attributes: nextDraft.attributes,
+              },
+              pollIntervalMs: this.pollIntervalMs,
+              timeoutMs: this.standardizeTimeoutMs,
+            });
+            break;
+          } catch (attemptError) {
+            lastError = attemptError;
+            // Release cached models (Qwen edits can exhaust RAM) and wait for ComfyUI to recover.
+            await this.releaseComfyMemory(comfyClient);
+            await sleep(4_000);
+            const revived = await this.waitForComfyReady(120_000);
+            if (!revived) break;
+          }
+        }
+        if (!res) throw lastError instanceof Error ? lastError : new Error('Standardize failed');
         const color = samplePngCentralColor(res.cutoutBytes);
 
         const latest = this.getSession(sessionId);
@@ -1823,6 +1879,8 @@ export class SmartImportService {
             : d,
         );
         this.saveSessionDrafts(sessionId, doneDrafts);
+        // Unload heavy models between items so a batch of several garments does not exhaust RAM.
+        await this.releaseComfyMemory(comfyClient);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Standardize failed';
         const latest = this.getSession(sessionId);
