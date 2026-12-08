@@ -783,3 +783,198 @@ test('T4.1 async session & item standardization produce white-bg + normalized cu
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('parseFlorence2Caption avoids NA hallucinations & dress oversplitting across realistic user photos', () => {
+  // Photo 3: beige knit dress on mannequin with promo text
+  const dressCaption =
+    'A promotional poster for a knit dress with a skater-style skirt, displayed on a mannequin dummy.\n\n' +
+    '1girl, solo, long sleeves, dress, pleated skirt, knit sweater, knit dress\n\n' +
+    'camera_angle: front, clothing: knit dress, pants: NA, accessory: NA, shoes: NA';
+  const dressParsed = parseFlorence2Caption(dressCaption, { colorHex: '#D8C7AE', colorName: '米杏卡其' });
+  assert.equal(dressParsed.length, 1);
+  assert.equal(dressParsed[0]!.category, '连衣裙');
+  assert.ok(!dressParsed.some((d) => d.attributes?.enPrompt?.includes('NA')));
+  assert.ok(!dressParsed.some((d) => d.category === '下装' || d.category === '鞋履'));
+
+  // Photo 4: studio model in white tank top and blue denim shorts, barefoot
+  const outfitCaption =
+    'A photo-realistic full-body shot of a young woman wearing a white tank top and denim shorts, standing barefoot.\n\n' +
+    '1girl, solo, white tank top, denim shorts, jeans, barefoot\n\n' +
+    'camera_angle: front, clothing: white tank top, pants: denim shorts, shoes: NA, accessory: NA';
+  const outfitParsed = parseFlorence2Caption(outfitCaption, { colorHex: '#DDD5C7', colorName: '自然中性' });
+  assert.equal(outfitParsed.length, 2);
+  assert.ok(outfitParsed.some((d) => d.category === '内搭' && d.colorName === '奶白色' && d.name.includes('背心')));
+  assert.ok(outfitParsed.some((d) => d.category === '下装' && d.material === '牛仔' && d.name.includes('牛仔短裤')));
+  assert.ok(!outfitParsed.some((d) => d.category === '鞋履'));
+
+  // Photo 5: faux fur jacket + mini skirt + mid-calf boots + red devil-horn headband
+  const winterCaption =
+    'A casual indoor photo of a woman wearing a brown faux fur coat, brown mini skirt, tan mid-calf boots, and a red headband.\n\n' +
+    '1girl, solo, fur coat, mini skirt, suede boots, red headband\n\n' +
+    'camera_angle: front, clothing: brown faux fur coat, pants: brown mini skirt, shoes: tan mid-calf boots, accessory: red headband';
+  const winterParsed = parseFlorence2Caption(winterCaption, { colorHex: '#8F5A38', colorName: '焦糖棕' });
+  assert.ok(winterParsed.some((d) => d.category === '外套' && d.name.includes('毛绒外套')));
+  assert.ok(winterParsed.some((d) => d.category === '下装' && d.name.includes('短裙')));
+  assert.ok(winterParsed.some((d) => d.category === '鞋履' && d.name.includes('中筒靴')));
+  assert.ok(winterParsed.some((d) => d.category === '配饰' && d.name.includes('发箍')));
+});
+
+test('async smart import queues background rembg + recognition + autoStandardize, lists sessions & deletes', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'atelier-import-async-'));
+  const database = createDatabase(':memory:');
+  const contentStore = new ContentAddressedStore(root);
+  const assets = new AssetsRepository(database);
+
+  const origPng = makeSolidRgbaPng(12, 12, 224, 212, 194);
+  const stdWhitePng = makeSolidRgbaPng(12, 12, 255, 255, 255);
+  const cutoutPng = makeSolidRgbaPng(12, 12, 224, 212, 194);
+
+  const origStored = await contentStore.put(origPng, 'dress.png');
+  const asset = assets.create({
+    kind: 'wardrobe',
+    source: 'import',
+    sha256: origStored.sha256,
+    mime: origStored.mime,
+    extension: origStored.extension,
+    byteSize: origStored.byteSize,
+    width: origStored.width,
+    height: origStored.height,
+    storageKey: origStored.storageKey,
+    metadataStatus: 'confirmed',
+  });
+
+  let promptSeq = 0;
+  const promptKind = new Map<string, 'rembg' | 'fl2' | 'std'>();
+  const mockServer = createServer((req, res) => {
+    const url = req.url ?? '/';
+    if (url === '/upload/image' && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ name: 'uploaded.png', subfolder: '', type: 'input' }));
+      return;
+    }
+    if (url === '/prompt' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { prompt: Record<string, any> };
+        promptSeq += 1;
+        const pid = `job-${promptSeq}`;
+        const classes = Object.values(body.prompt).map((n: any) => n?.class_type);
+        if (classes.includes('Florence2Run')) promptKind.set(pid, 'fl2');
+        else if (classes.includes('KSampler')) promptKind.set(pid, 'std');
+        else promptKind.set(pid, 'rembg');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ prompt_id: pid }));
+      });
+      return;
+    }
+    if (url.startsWith('/history/')) {
+      const pid = url.split('/').at(-1)!;
+      const kind = promptKind.get(pid);
+      if (kind === 'fl2') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            [pid]: {
+              status: { status_str: 'success', completed: true },
+              outputs: {
+                '4': {
+                  text: [
+                    'A knit dress.\n\nkait\n\nclothing: beige knit dress, pants: NA, shoes: NA',
+                  ],
+                },
+              },
+            },
+          }),
+        );
+        return;
+      }
+      if (kind === 'std') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            [pid]: {
+              status: { status_str: 'success', completed: true },
+              outputs: {
+                '16': { images: [{ filename: `${pid}_white.png`, subfolder: 'atelier', type: 'output' }] },
+                '19': { images: [{ filename: `${pid}_cut.png`, subfolder: 'atelier', type: 'output' }] },
+              },
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          [pid]: {
+            status: { status_str: 'success', completed: true },
+            outputs: { '3': { images: [{ filename: `${pid}_rembg.png`, subfolder: 'atelier', type: 'output' }] } },
+          },
+        }),
+      );
+      return;
+    }
+    if (url.startsWith('/view?')) {
+      const isWhite = url.includes('_white.png');
+      res.writeHead(200, { 'content-type': 'image/png' });
+      res.end(isWhite ? stdWhitePng : cutoutPng);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+  const mAddr = mockServer.address();
+  const mockBase = `http://127.0.0.1:${typeof mAddr === 'object' && mAddr ? mAddr.port : 0}`;
+  new SettingsService(database).update({ comfyEndpoint: mockBase });
+
+  const server = createBusinessServer({ database, contentStore });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const sAddr = server.address();
+  const baseUrl = `http://127.0.0.1:${typeof sAddr === 'object' && sAddr ? sAddr.port : 0}`;
+
+  try {
+    const asyncRes = await jsonReq(baseUrl, '/api/wardrobe/import/analyze', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ assetIds: [asset.id], async: true, autoStandardize: true }),
+    });
+    assert.equal(asyncRes.status, 202);
+    const sid = asyncRes.body.data.sessionId as string;
+    assert.ok(sid);
+
+    let sessionView = asyncRes.body.data;
+    for (let i = 0; i < 60; i += 1) {
+      await new Promise((r) => setTimeout(r, 100));
+      const getRes = await jsonReq(baseUrl, `/api/wardrobe/import/sessions/${sid}`);
+      assert.equal(getRes.status, 200);
+      sessionView = getRes.body.data;
+      if (sessionView.status === 'analyzed' && sessionView.progress.running === 0) break;
+    }
+
+    assert.equal(sessionView.status, 'analyzed');
+    assert.equal(sessionView.stage, 'ready');
+    assert.equal(sessionView.mode, 'florence2');
+    assert.equal(sessionView.drafts.length, 1);
+    const draft = sessionView.drafts[0]!;
+    assert.equal(draft.category, '连衣裙');
+    assert.ok(draft.originalImageUrl?.includes(asset.id));
+    assert.ok(draft.cutoutImageUrl);
+    assert.ok(draft.standardizedImageUrl);
+
+    const listRes = await jsonReq(baseUrl, '/api/wardrobe/import/sessions?limit=10');
+    assert.equal(listRes.status, 200);
+    assert.ok(Array.isArray(listRes.body.data));
+    assert.ok(listRes.body.data.some((s: any) => s.sessionId === sid));
+
+    const delRes = await fetch(`${baseUrl}/api/wardrobe/import/sessions/${sid}`, { method: 'DELETE' });
+    assert.equal(delRes.status, 204);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

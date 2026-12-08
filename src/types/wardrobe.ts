@@ -158,11 +158,14 @@ export interface WardrobeHealthSummary {
 }
 
 export type StandardizeStatus = 'idle' | 'queued' | 'processing' | 'done' | 'failed'
+export type SmartImportStage = 'queued' | 'rembg' | 'recognizing' | 'standardizing' | 'ready' | 'failed'
 
 export interface SmartImportDraft {
   id: string
   assetId: string
+  originalImageUrl?: string
   cutoutAssetId?: string | null
+  cutoutImageUrl?: string | null
   standardizedAssetId?: string | null
   standardizedImageUrl?: string | null
   standardizeStatus?: StandardizeStatus
@@ -185,12 +188,21 @@ export interface SmartImportDraft {
 export interface SmartImportAnalyzeResponse {
   sessionId: string
   mode: 'vlm' | 'florence2' | 'fallback'
+  stage?: SmartImportStage
+  status?: string
   drafts: SmartImportDraft[]
 }
 
 export interface SmartImportSessionView {
   sessionId: string
   status: string
+  stage?: SmartImportStage
+  mode?: 'vlm' | 'florence2' | 'fallback'
+  sourceAssetIds?: string[]
+  previewThumbUrl?: string | null
+  autoStandardize?: boolean
+  error?: string | null
+  createdAt?: string
   drafts: SmartImportDraft[]
   progress: {
     total: number

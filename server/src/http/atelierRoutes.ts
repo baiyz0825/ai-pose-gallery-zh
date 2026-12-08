@@ -272,13 +272,25 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
 
       // 5. Smart Import & Garment Standardization (/api/wardrobe/import/*, /api/wardrobe/items/:id/standardize)
       if (method === 'POST' && path === '/api/wardrobe/import/analyze') {
-        const result = await smartImport.analyze(await readJsonBody(request));
-        sendJson(response, 200, { data: result });
+        const body = await readJsonBody(request);
+        const isAsync =
+          typeof body === 'object' &&
+          body !== null &&
+          !Array.isArray(body) &&
+          (body as Record<string, unknown>).async === true;
+        const result = await smartImport.analyze(body);
+        sendJson(response, isAsync ? 202 : 200, { data: result });
         return true;
       }
       if (method === 'POST' && path === '/api/wardrobe/import/commit') {
         const result = smartImport.commit(await readJsonBody(request));
         sendJson(response, 201, { data: result });
+        return true;
+      }
+      if (method === 'GET' && path === '/api/wardrobe/import/sessions') {
+        const limitRaw = Number.parseInt(url.searchParams.get('limit') ?? '20', 10);
+        const limit = Number.isFinite(limitRaw) ? limitRaw : 20;
+        sendJson(response, 200, { data: smartImport.listSessions(limit) });
         return true;
       }
       const importSessionStdMatch = /^\/api\/wardrobe\/import\/sessions\/([^/]+)\/standardize$/.exec(path);
@@ -292,6 +304,13 @@ export function createAtelierRouters(ctx: SubRouterContext): SubRouter[] {
       if (method === 'GET' && importSessionMatch) {
         const sessionId = decodePathPart(importSessionMatch[1]!);
         sendJson(response, 200, { data: smartImport.getSession(sessionId) });
+        return true;
+      }
+      if (method === 'DELETE' && importSessionMatch) {
+        const sessionId = decodePathPart(importSessionMatch[1]!);
+        smartImport.deleteSession(sessionId);
+        response.writeHead(204);
+        response.end();
         return true;
       }
       const itemStdMatch = /^\/api\/wardrobe\/items\/([^/]+)\/standardize$/.exec(path);

@@ -280,7 +280,7 @@ export function extractGarmentAttributes(input: {
   const flags = new Set<GarmentWeatherFlag>(defaults.weatherFlags);
 
   // Thickness detection
-  if (/\b(puffer|down|padded|parka|fleece|heavy|chunky|wool coat|trench coat)\b|羽绒|棉服|大衣|羊绒|毛呢|加厚|摇粒绒|皮草/.test(fullText)) {
+  if (/\b(puffer|down|padded|parka|fleece|heavy|chunky|wool coat|trench coat|faux\s+fur|fur\s+coat|fur\s+jacket|fluffy|shearling)\b|羽绒|棉服|大衣|羊绒|毛呢|加厚|摇粒绒|皮草|毛绒/.test(fullText)) {
     thickness = '加厚';
     tempMin = cat === '外套' ? 0 : 4;
     tempMax = cat === '外套' ? 14 : 17;
@@ -329,7 +329,7 @@ export function extractGarmentAttributes(input: {
     flags.add('防水');
     flags.delete('怕雨');
   }
-  if (/\b(suede|silk|satin|linen|cashmere|white sneakers|canvas)\b|麂皮|绒面|真丝|缎面|羊绒|帆布/.test(fullText) ||
+  if (/\b(suede|silk|satin|linen|cashmere|white sneakers|canvas|faux\s+fur|fur|shearling)\b|麂皮|绒面|真丝|缎面|羊绒|帆布|毛绒|皮草/.test(fullText) ||
       ((cat === '下装' || cat === '鞋履') && /白|象牙|浅粉|米白/.test(input.colorName ?? input.name ?? ''))) {
     flags.add('怕雨');
   }

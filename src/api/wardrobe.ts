@@ -188,12 +188,43 @@ export async function getWardrobeHealth(): Promise<WardrobeHealthSummary> {
   return (await requestJson<{ data: WardrobeHealthSummary }>('/api/wardrobe/health')).data
 }
 
+export const importQueryKeys = {
+  sessions: ['wardrobe', 'import-sessions'] as const,
+}
+
 export async function analyzeWardrobeImport(assetIds: string[]): Promise<SmartImportAnalyzeResponse> {
   return (await requestJson<{ data: SmartImportAnalyzeResponse }>('/api/wardrobe/import/analyze', {
     method: 'POST',
     headers: JSON_HEADERS,
     body: JSON.stringify({ assetIds }),
   })).data
+}
+
+export async function startAsyncWardrobeImport(
+  assetIds: string[],
+  options?: { autoStandardize?: boolean },
+): Promise<SmartImportSessionView> {
+  return (await requestJson<{ data: SmartImportSessionView }>('/api/wardrobe/import/analyze', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      assetIds,
+      async: true,
+      autoStandardize: options?.autoStandardize ?? true,
+    }),
+  })).data
+}
+
+export async function listWardrobeImportSessions(limit = 20): Promise<SmartImportSessionView[]> {
+  return (await requestJson<{ data: SmartImportSessionView[] }>(
+    `/api/wardrobe/import/sessions?limit=${encodeURIComponent(String(limit))}`,
+  )).data
+}
+
+export function deleteWardrobeImportSession(sessionId: string): Promise<void> {
+  return requestNoContent(`/api/wardrobe/import/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  })
 }
 
 export async function commitWardrobeImport(payload: CommitWardrobeImportPayload): Promise<WardrobeItem[]> {

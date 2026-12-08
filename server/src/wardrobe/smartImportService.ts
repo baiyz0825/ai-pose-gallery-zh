@@ -62,11 +62,14 @@ const FALLBACK_FLORENCE2_WORKFLOW: Record<string, unknown> = {
 };
 
 export type StandardizeStatus = 'idle' | 'queued' | 'processing' | 'done' | 'failed';
+export type SmartImportStage = 'queued' | 'rembg' | 'recognizing' | 'standardizing' | 'ready' | 'failed';
 
 export type SmartImportDraft = {
   id: string;
   assetId: string;
+  originalImageUrl?: string;
   cutoutAssetId: string | null;
+  cutoutImageUrl?: string | null;
   standardizedAssetId?: string | null;
   standardizedImageUrl?: string | null;
   standardizeStatus?: StandardizeStatus;
@@ -91,12 +94,21 @@ export type SmartImportAnalyzeMode = 'vlm' | 'florence2' | 'fallback';
 export type SmartImportAnalyzeResponse = {
   sessionId: string;
   mode: SmartImportAnalyzeMode;
+  stage?: SmartImportStage;
+  status?: string;
   drafts: SmartImportDraft[];
 };
 
 export type SmartImportSessionView = {
   sessionId: string;
   status: string;
+  stage: SmartImportStage;
+  mode: SmartImportAnalyzeMode;
+  sourceAssetIds: string[];
+  previewThumbUrl: string | null;
+  autoStandardize: boolean;
+  error: string | null;
+  createdAt: string;
   drafts: SmartImportDraft[];
   progress: {
     total: number;
@@ -104,6 +116,16 @@ export type SmartImportSessionView = {
     failed: number;
     running: number;
   };
+};
+
+type StoredImportSessionPayload = {
+  version: 2;
+  stage: SmartImportStage;
+  mode: SmartImportAnalyzeMode;
+  sourceAssetIds: string[];
+  autoStandardize: boolean;
+  error?: string | null;
+  drafts: SmartImportDraft[];
 };
 
 export type ItemStandardizeJobView = {
@@ -408,12 +430,15 @@ const EN_COLOR_MAP: Array<{ pattern: RegExp; colorName: string; colorHex: string
 const EN_MATERIAL_MAP: Array<{ pattern: RegExp; material: string }> = [
   { pattern: /\b(corduroy)\b/i, material: '灯芯绒' },
   { pattern: /\b(denim|jeans)\b/i, material: '牛仔' },
-  { pattern: /\b(knit|knitted|sweater|cardigan|ribbed)\b/i, material: '针织' },
+  { pattern: /\b(faux\s+fur|fur|fluffy|fuzzy|shearling|plush|shaggy)\b/i, material: '毛绒' },
+  { pattern: /\b(knit|knitted|knitwear|sweater|cardigan|ribbed)\b/i, material: '针织' },
   { pattern: /\b(silk|satin)\b/i, material: '真丝缎面' },
   { pattern: /\b(cashmere|wool|tweed)\b/i, material: '羊毛呢' },
   { pattern: /\b(linen)\b/i, material: '亚麻' },
   { pattern: /\b(cotton)\b/i, material: '纯棉' },
-  { pattern: /\b(leather|suede)\b/i, material: '皮革' },
+  { pattern: /\b(suede)\b/i, material: '麂皮' },
+  { pattern: /\b(velvet|velour)\b/i, material: '丝绒' },
+  { pattern: /\b(leather|faux\s+leather)\b/i, material: '皮革' },
   { pattern: /\b(straw|woven)\b/i, material: '草编' },
   { pattern: /\b(lace|chiffon)\b/i, material: '蕾丝雪纺' },
 ];
@@ -426,20 +451,22 @@ type GarmentRule = {
 };
 
 const GARMENT_RULES: GarmentRule[] = [
+  { pattern: /\b(faux\s+fur\s+(?:coat|jacket)|fur\s+(?:coat|jacket)|fluffy\s+(?:coat|jacket)|shearling\s+(?:coat|jacket)|fur\s+outerwear)\b/i, category: '外套', zhLabel: '毛绒外套', defaultSeason: '冬季' },
   { pattern: /\b(trench coat|overcoat|coat|jacket|blazer|parka|puffer|windbreaker)\b/i, category: '外套', zhLabel: '外套', defaultSeason: '春秋' },
   { pattern: /\b(cardigan)\b/i, category: '外套', zhLabel: '针织开衫', defaultSeason: '春秋' },
-  { pattern: /\b(dress|one-piece|gown|sundress)\b/i, category: '连衣裙', zhLabel: '连衣裙', defaultSeason: '春秋' },
+  { pattern: /\b(knit dress|sweater dress|mini dress|midi dress|maxi dress|sundress|dress|one-piece|gown)\b/i, category: '连衣裙', zhLabel: '连衣裙', defaultSeason: '春秋' },
+  { pattern: /\b(camisole|tank top|sleeveless top|crop top|tube top|vest|inner)\b/i, category: '内搭', zhLabel: '背心', defaultSeason: '夏季' },
   { pattern: /\b(sweater|pullover)\b/i, category: '上衣', zhLabel: '针织毛衣', defaultSeason: '冬季' },
   { pattern: /\b(hoodie|sweatshirt)\b/i, category: '上衣', zhLabel: '卫衣', defaultSeason: '春秋' },
   { pattern: /\b(blouse|shirt|t-shirt|tee|top|polo)\b/i, category: '上衣', zhLabel: '上衣', defaultSeason: '四季' },
-  { pattern: /\b(camisole|tank top|vest|inner)\b/i, category: '内搭', zhLabel: '内搭背心', defaultSeason: '四季' },
-  { pattern: /\b(mini skirt|skirt|pleated skirt)\b/i, category: '下装', zhLabel: '半身裙', defaultSeason: '春秋' },
-  { pattern: /\b(jeans|trousers|pants|slacks|shorts|leggings)\b/i, category: '下装', zhLabel: '长裤', defaultSeason: '四季' },
+  { pattern: /\b(denim shorts|jean shorts|short shorts|shorts)\b/i, category: '下装', zhLabel: '短裤', defaultSeason: '夏季' },
+  { pattern: /\b(mini skirt|midi skirt|maxi skirt|pleated skirt|denim skirt|skirt)\b/i, category: '下装', zhLabel: '半身裙', defaultSeason: '春秋' },
+  { pattern: /\b(jeans|trousers|pants|slacks|leggings)\b/i, category: '下装', zhLabel: '长裤', defaultSeason: '四季' },
   { pattern: /\b(knee-high socks|thighhighs|socks|stockings)\b/i, category: '袜饰', zhLabel: '中筒袜', defaultSeason: '四季' },
-  { pattern: /\b(sneakers|boots|heels|loafers|sandals|shoes)\b/i, category: '鞋履', zhLabel: '鞋履', defaultSeason: '四季' },
+  { pattern: /\b(mid-calf boots|knee-high boots|ankle boots|combat boots|boots|sneakers|heels|loafers|sandals|shoes)\b/i, category: '鞋履', zhLabel: '鞋履', defaultSeason: '四季' },
   { pattern: /\b(handbag|tote|bag|backpack|purse|basket)\b/i, category: '包袋', zhLabel: '手袋', defaultSeason: '四季' },
   { pattern: /\b(straw hat|hat|cap|beret|beanie)\b/i, category: '帽子', zhLabel: '帽饰', defaultSeason: '夏季' },
-  { pattern: /\b(scarf|belt|glasses|sunglasses|necklace|earrings|ribbon)\b/i, category: '配饰', zhLabel: '配饰', defaultSeason: '四季' },
+  { pattern: /\b(headband|hairband|devil horns|horns|hair clip|hairpin|hair ornament|scarf|belt|glasses|sunglasses|necklace|earrings|ribbon)\b/i, category: '配饰', zhLabel: '配饰', defaultSeason: '四季' },
 ];
 
 function extractColorFromPhrase(phrase: string, fallback: { colorHex: string; colorName: string }): { colorHex: string; colorName: string } {
@@ -653,6 +680,111 @@ function normalizeSeason(raw: unknown): WardrobeSeason {
   return '四季';
 }
 
+const STRUCTURED_GARMENT_KEYS = new Set([
+  'clothing',
+  'outerwear',
+  'coat',
+  'jacket',
+  'top',
+  'shirt',
+  'dress',
+  'pants',
+  'bottom',
+  'skirt',
+  'shorts',
+  'shoes',
+  'footwear',
+  'accessory',
+  'accessories',
+  'headwear',
+  'hat',
+  'bag',
+]);
+
+function isNaStructuredValue(val: string): boolean {
+  const clean = val.trim();
+  if (!clean) return true;
+  return /^(n\/?a|none|null|no|unknown|empty|nothing|barefoot|no\s+\w+)$/i.test(clean);
+}
+
+function parseStructuredKeyValues(structuredSection: string): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!structuredSection) return map;
+  const keyRegex = /\b([a-z][a-z0-9_]*)\s*:/gi;
+  const matches: Array<{ key: string; start: number; valueStart: number }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = keyRegex.exec(structuredSection)) !== null) {
+    matches.push({
+      key: match[1]!.toLowerCase(),
+      start: match.index,
+      valueStart: match.index + match[0].length,
+    });
+  }
+  for (let i = 0; i < matches.length; i += 1) {
+    const curr = matches[i]!;
+    const end = i + 1 < matches.length ? matches[i + 1]!.start : structuredSection.length;
+    const rawVal = structuredSection
+      .slice(curr.valueStart, end)
+      .trim()
+      .replace(/,+$/, '')
+      .trim();
+    const prev = map.get(curr.key);
+    map.set(curr.key, prev && rawVal ? `${prev}, ${rawVal}` : prev ?? rawVal);
+  }
+  return map;
+}
+
+function resolveZhLabelAndSeason(rule: GarmentRule, phrase: string, fullContextText: string): { zhLabel: string; season: WardrobeSeason } {
+  let zhLabel = rule.zhLabel;
+  let season = rule.defaultSeason;
+  const p = phrase.toLowerCase();
+
+  if (/\b(faux\s+fur|fur\s+(?:coat|jacket)|fluffy|shearling)\b/i.test(p)) {
+    zhLabel = '毛绒外套';
+    season = '冬季';
+  } else if (/\btrench coat\b/i.test(p)) {
+    zhLabel = '风衣';
+  } else if (/\bblazer\b/i.test(p)) {
+    zhLabel = '西装外套';
+  } else if (/\b(denim\s+shorts|jean\s+shorts)\b/i.test(p) || (/\bshorts\b/i.test(p) && /\bdenim\b/i.test(fullContextText))) {
+    zhLabel = '牛仔短裤';
+    season = '夏季';
+  } else if (/\bshorts\b/i.test(p)) {
+    zhLabel = '短裤';
+    season = '夏季';
+  } else if (/\bmini\s+skirt\b/i.test(p)) {
+    zhLabel = '短裙';
+  } else if (/\bpleated\s+skirt\b/i.test(p)) {
+    zhLabel = '百褶半身裙';
+  } else if (/\bskirt\b/i.test(p)) {
+    zhLabel = '半身裙';
+  } else if (/\b(tank top|camisole)\b/i.test(p)) {
+    zhLabel = '背心';
+    season = '夏季';
+  } else if (/\b(mid-calf boots|knee-high boots)\b/i.test(p)) {
+    zhLabel = '中筒靴';
+    season = '冬季';
+  } else if (/\bboots\b/i.test(p)) {
+    zhLabel = '短靴';
+    season = '冬季';
+  } else if (/\bsneakers\b/i.test(p)) {
+    zhLabel = '运动鞋';
+  } else if (/\bheels\b/i.test(p)) {
+    zhLabel = '高跟鞋';
+  } else if (/\bhat\b/i.test(p) && /\bstraw\b/i.test(p)) {
+    zhLabel = '草帽';
+  } else if (/\b(headband|hairband|horns)\b/i.test(p)) {
+    zhLabel = '发箍';
+  }
+
+  if (/\b(shorts|sandals|straw|sleeveless|sundress|tank top|camisole)\b/i.test(p)) {
+    season = '夏季';
+  } else if (/\b(overcoat|parka|puffer|wool|cashmere|faux\s+fur|fur\s+(?:coat|jacket)|shearling|boots)\b/i.test(p)) {
+    season = '冬季';
+  }
+  return { zhLabel, season };
+}
+
 export function parseFlorence2Caption(
   captionText: string,
   fallbackColor: { colorHex: string; colorName: string },
@@ -673,35 +805,52 @@ export function parseFlorence2Caption(
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const structuredSection = sections.find((s) => /\b(clothing|pants|shoes|accessory):/i.test(s)) ?? '';
-  const tagsSection = sections.length >= 2 ? sections[1]! : '';
-  const proseSection = sections[0] ?? captionText;
+  const structuredSection = sections.find((s) => /\b(clothing|pants|shoes|accessory|outerwear)\s*:/i.test(s)) ?? '';
+  const nonStructuredSections = sections.filter((s) => s !== structuredSection);
+  const proseSection = nonStructuredSections[0] ?? (structuredSection ? '' : captionText);
+  const tagsSection =
+    nonStructuredSections.length >= 2
+      ? nonStructuredSections[1]!
+      : nonStructuredSections.length === 1 && !/[.!?]/.test(nonStructuredSections[0]!) && nonStructuredSections[0]!.split(',').length >= 3
+        ? nonStructuredSections[0]!
+        : '';
 
-  const candidatePhrases: string[] = [];
+  const structuredMap = parseStructuredKeyValues(structuredSection);
+  const noPants = structuredMap.has('pants') && isNaStructuredValue(structuredMap.get('pants')!);
+  const noShoes = (structuredMap.has('shoes') && isNaStructuredValue(structuredMap.get('shoes')!)) || /\bbarefoot\b/i.test(captionText);
+  const noAccessory = structuredMap.has('accessory') && isNaStructuredValue(structuredMap.get('accessory')!);
 
-  if (structuredSection) {
-    const kvRegex = /\b(clothing|pants|shoes|accessory|outerwear)\s*:\s*([^,\n]+(?:,\s*(?!(?:camera_angle|art_style|location|background|text|distance_to_camera|clothing|image_composition|pants|accessory|shoes|action|facing_direction|eye_direction|facial_expression|ear|eye_color|gender|hair_color|hair_style|race|body)\s*:)[^,\n]+)*)/gi;
-    let match: RegExpExecArray | null;
-    while ((match = kvRegex.exec(structuredSection)) !== null) {
-      const value = match[2]!.trim();
-      if (value && value.toUpperCase() !== 'NA') {
-        for (const sub of value.split(',')) {
-          const clean = sub.trim();
-          if (clean && clean.toUpperCase() !== 'NA') {
-            candidatePhrases.push(clean);
-          }
+  const structuredPhrases: string[] = [];
+  for (const [key, rawVal] of structuredMap.entries()) {
+    if (!STRUCTURED_GARMENT_KEYS.has(key) || isNaStructuredValue(rawVal)) continue;
+    for (const commaPart of rawVal.split(',')) {
+      const cleaned = commaPart.replace(/^[a-z0-9_]+\s*:\s*/i, '').trim();
+      if (!cleaned || isNaStructuredValue(cleaned)) continue;
+      for (const andPart of cleaned.split(/\s+\band\b\s+/i)) {
+        const atomic = andPart.trim();
+        if (atomic && !isNaStructuredValue(atomic)) {
+          structuredPhrases.push(atomic);
         }
       }
     }
   }
 
+  const tagPhrases: string[] = [];
   for (const tag of tagsSection.split(',')) {
     const clean = tag.trim();
-    if (clean) candidatePhrases.push(clean);
+    if (!clean || clean.includes(':') || isNaStructuredValue(clean)) continue;
+    tagPhrases.push(clean);
   }
-  if (candidatePhrases.length === 0) {
-    candidatePhrases.push(proseSection);
+
+  const prosePhrases: string[] = [];
+  if (proseSection) {
+    for (const part of proseSection.split(/[,.;]+|\s+\band\b\s+/i)) {
+      const clean = part.trim();
+      if (clean) prosePhrases.push(clean);
+    }
   }
+
+  const contextSnippets = [...tagPhrases, ...prosePhrases];
 
   const results: Array<{
     name: string;
@@ -716,38 +865,55 @@ export function parseFlorence2Caption(
   }> = [];
 
   const seenKey = new Set<string>();
+  const structuredCategories = new Set<string>();
 
-  for (const phrase of candidatePhrases) {
+  const tryAddMatch = (phrase: string, fromStructured: boolean) => {
     for (const rule of GARMENT_RULES) {
       if (!rule.pattern.test(phrase)) continue;
 
-      const color = extractColorFromPhrase(phrase, fallbackColor);
-      const material = extractMaterialFromPhrase(phrase);
-      let zhLabel = rule.zhLabel;
-      if (/\bshorts\b/i.test(phrase)) zhLabel = '短裤';
-      else if (/\bsneakers\b/i.test(phrase)) zhLabel = '运动鞋';
-      else if (/\bboots\b/i.test(phrase)) zhLabel = '短靴';
-      else if (/\bheels\b/i.test(phrase)) zhLabel = '高跟鞋';
-      else if (/\bhat\b/i.test(phrase) && /\bstraw\b/i.test(phrase)) zhLabel = '草帽';
-      else if (/\btrench coat\b/i.test(phrase)) zhLabel = '风衣';
-      else if (/\bblazer\b/i.test(phrase)) zhLabel = '西装外套';
-      else if (/\bskirt\b/i.test(phrase)) zhLabel = '半身裙';
+      if (!fromStructured) {
+        if (noPants && rule.category === '下装') break;
+        if (noShoes && rule.category === '鞋履') break;
+        if (noAccessory && rule.category === '配饰') break;
+        if (structuredCategories.has(rule.category)) break;
+        const hasDress = results.some((r) => r.category === '连衣裙');
+        if (hasDress && (rule.zhLabel === '针织毛衣' || rule.zhLabel === '半身裙' || rule.zhLabel === '长裤')) break;
+        const hasShorts = results.some((r) => r.category === '下装' && /短裤/.test(r.name));
+        if (hasShorts && rule.zhLabel === '长裤') break;
+      }
 
-      let season = rule.defaultSeason;
-      if (/\b(shorts|sandals|straw|sleeveless|sundress)\b/i.test(phrase)) season = '夏季';
-      else if (/\b(overcoat|parka|puffer|wool|cashmere)\b/i.test(phrase)) season = '冬季';
+      // Enrich phrase color/material from matching tag/prose snippets if missing on phrase itself
+      let enrichText = phrase;
+      const phraseLower = phrase.toLowerCase();
+      const nounHit = /\b(dress|shorts|skirt|tank top|camisole|sweater|shirt|coat|jacket|boots|sneakers|shoes|jeans|pants|headband|horns|hat|bag)\b/i.exec(phraseLower)?.[1];
+      if (nounHit) {
+        const matchingSnippets = contextSnippets.filter((s) => s.toLowerCase().includes(nounHit));
+        if (matchingSnippets.length > 0) {
+          enrichText = `${phrase} ${matchingSnippets.join(' ')}`;
+        }
+      }
+
+      const directColor = extractColorFromPhrase(phrase, fallbackColor);
+      const enrichedColor = directColor !== fallbackColor ? directColor : extractColorFromPhrase(enrichText, fallbackColor);
+      const directMat = extractMaterialFromPhrase(phrase);
+      let material = directMat || extractMaterialFromPhrase(enrichText);
+
+      const { zhLabel, season } = resolveZhLabelAndSeason(rule, phrase, enrichText);
+      if (!material && zhLabel === '牛仔短裤') material = '牛仔';
+      if (!material && zhLabel === '毛绒外套') material = '毛绒';
 
       const dedupKey = `${rule.category}:${zhLabel}`;
-      if (seenKey.has(dedupKey)) continue;
+      if (seenKey.has(dedupKey)) break;
       seenKey.add(dedupKey);
+      if (fromStructured) structuredCategories.add(rule.category);
 
-      const cleanColorPrefix = color.colorName.replace(/色$/, '');
+      const cleanColorPrefix = enrichedColor.colorName.replace(/色$/, '');
       const name = `${cleanColorPrefix}${material && !zhLabel.includes(material) ? material : ''}${zhLabel}`;
       const tags = Array.from(
         new Set(
           [
             rule.category,
-            color.colorName,
+            enrichedColor.colorName,
             ...(material ? [material] : []),
             'Florence2',
           ].filter(Boolean),
@@ -759,7 +925,7 @@ export function parseFlorence2Caption(
         category: rule.category,
         season,
         material,
-        colorName: color.colorName,
+        colorName: enrichedColor.colorName,
         tags,
         enCaption: phrase,
       });
@@ -768,13 +934,27 @@ export function parseFlorence2Caption(
         name,
         category: rule.category,
         season,
-        colorHex: color.colorHex,
-        colorName: color.colorName,
+        colorHex: enrichedColor.colorHex,
+        colorName: enrichedColor.colorName,
         material,
         tags,
         attributes,
-        confidence: structuredSection ? 86 : 80,
+        confidence: structuredSection ? (fromStructured ? 88 : 82) : 80,
       });
+
+      if (fromStructured) break;
+    }
+  };
+
+  for (const phrase of structuredPhrases) {
+    tryAddMatch(phrase, true);
+  }
+  for (const phrase of tagPhrases) {
+    tryAddMatch(phrase, false);
+  }
+  if (results.length === 0) {
+    for (const phrase of prosePhrases) {
+      tryAddMatch(phrase, false);
     }
   }
 
@@ -793,6 +973,7 @@ export class SmartImportService {
   private readonly standardizeTimeoutMs: number;
   private readonly contentBase: string;
   private readonly activeSessionLoops = new Set<string>();
+  private readonly activeAnalyzeSessions = new Set<string>();
   private readonly itemJobs = new Map<string, ItemStandardizeJobView>();
 
   public constructor(private readonly options: SmartImportServiceOptions) {
@@ -811,11 +992,20 @@ export class SmartImportService {
   public async analyze(input: unknown): Promise<SmartImportAnalyzeResponse> {
     if (!isRecord(input)) fail('request body must be an object');
     for (const key of Object.keys(input)) {
-      if (key !== 'assetIds') fail(`unknown field: ${key}`);
+      if (key !== 'assetIds' && key !== 'async' && key !== 'autoStandardize') {
+        fail(`unknown field: ${key}`);
+      }
     }
     if (!Array.isArray(input.assetIds) || input.assetIds.length === 0 || input.assetIds.length > 20) {
       fail('assetIds must contain 1-20 asset IDs');
     }
+    if (input.async !== undefined && typeof input.async !== 'boolean') {
+      fail('async must be a boolean');
+    }
+    if (input.autoStandardize !== undefined && typeof input.autoStandardize !== 'boolean') {
+      fail('autoStandardize must be a boolean');
+    }
+
     const assetIds: string[] = [];
     for (const rawId of input.assetIds) {
       if (typeof rawId !== 'string' || rawId.trim() === '') {
@@ -833,6 +1023,139 @@ export class SmartImportService {
       assetRecords.push(record);
     }
 
+    const isAsync = input.async === true;
+    const autoStandardize = input.autoStandardize ?? isAsync;
+
+    if (isAsync) {
+      const sessionId = randomUUID();
+      const payload: StoredImportSessionPayload = {
+        version: 2,
+        stage: 'queued',
+        mode: 'fallback',
+        sourceAssetIds: assetRecords.map((a) => a.id),
+        autoStandardize,
+        error: null,
+        drafts: [],
+      };
+      this.options.database
+        .prepare('INSERT INTO import_sessions (id, status, drafts_json, created_at) VALUES (?, ?, ?, ?)')
+        .run(sessionId, 'pending', JSON.stringify(payload), utcNow());
+
+      this.activeAnalyzeSessions.add(sessionId);
+      void this.runAsyncImportSession(sessionId, assetRecords, autoStandardize).finally(() => {
+        this.activeAnalyzeSessions.delete(sessionId);
+      });
+
+      const view = this.getSession(sessionId);
+      return {
+        sessionId: view.sessionId,
+        mode: view.mode,
+        stage: view.stage,
+        status: view.status,
+        drafts: view.drafts,
+      };
+    }
+
+    const { drafts: allDrafts, mode } = await this.analyzeAssets(assetRecords, {
+      perImageTimeoutMs: this.perImageTimeoutMs,
+      batchTimeoutMs: this.batchTimeoutMs,
+    });
+
+    const sessionId = randomUUID();
+    const payload: StoredImportSessionPayload = {
+      version: 2,
+      stage: 'ready',
+      mode,
+      sourceAssetIds: assetRecords.map((a) => a.id),
+      autoStandardize: false,
+      error: null,
+      drafts: allDrafts,
+    };
+    this.options.database
+      .prepare('INSERT INTO import_sessions (id, status, drafts_json, created_at) VALUES (?, ?, ?, ?)')
+      .run(sessionId, 'analyzed', JSON.stringify(payload), utcNow());
+
+    return {
+      sessionId,
+      mode,
+      stage: 'ready',
+      status: 'analyzed',
+      drafts: allDrafts,
+    };
+  }
+
+  private async runAsyncImportSession(
+    sessionId: string,
+    assetRecords: AssetRecord[],
+    autoStandardize: boolean,
+  ): Promise<void> {
+    try {
+      const asyncPerImageTimeoutMs = Math.max(this.perImageTimeoutMs, 120_000);
+      const asyncBatchTimeoutMs = Math.max(this.batchTimeoutMs, 600_000);
+      const comfyClient = this.options.getComfyClient();
+
+      this.updateSessionEnvelope(sessionId, {
+        status: 'pending',
+        stage: comfyClient ? 'rembg' : 'recognizing',
+        error: null,
+      });
+
+      const { drafts: analyzedDrafts, mode } = await this.analyzeAssets(assetRecords, {
+        perImageTimeoutMs: asyncPerImageTimeoutMs,
+        batchTimeoutMs: asyncBatchTimeoutMs,
+        onStageChange: (nextStage) => {
+          this.updateSessionEnvelope(sessionId, { stage: nextStage });
+        },
+      });
+
+      const shouldAutoStandardize = autoStandardize && Boolean(comfyClient) && analyzedDrafts.length > 0;
+      const initialDrafts = shouldAutoStandardize
+        ? analyzedDrafts.map((d) => ({
+            ...d,
+            standardizeStatus: 'queued' as const,
+            standardizeError: null,
+          }))
+        : analyzedDrafts;
+
+      this.updateSessionEnvelope(sessionId, {
+        status: shouldAutoStandardize ? 'pending' : 'analyzed',
+        stage: shouldAutoStandardize ? 'standardizing' : 'ready',
+        mode,
+        drafts: initialDrafts,
+      });
+
+      if (shouldAutoStandardize) {
+        this.activeSessionLoops.add(sessionId);
+        try {
+          await this.runSessionStandardizeLoop(sessionId);
+        } finally {
+          this.activeSessionLoops.delete(sessionId);
+        }
+        this.updateSessionEnvelope(sessionId, {
+          status: 'analyzed',
+          stage: 'ready',
+          error: null,
+        });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Smart import failed';
+      this.updateSessionEnvelope(sessionId, {
+        status: 'failed',
+        stage: 'failed',
+        error: message,
+      });
+    }
+  }
+
+  private async analyzeAssets(
+    assetRecords: AssetRecord[],
+    opts: {
+      perImageTimeoutMs: number;
+      batchTimeoutMs: number;
+      onStageChange?: (stage: 'rembg' | 'recognizing') => void;
+    },
+  ): Promise<{ drafts: SmartImportDraft[]; mode: SmartImportAnalyzeMode }> {
+
     const activeItems = this.wardrobe.list({ includeArchived: false });
     const activeBySha256 = new Map<string, string>();
     for (const item of activeItems) {
@@ -848,7 +1171,7 @@ export class SmartImportService {
     const allDrafts: SmartImportDraft[] = [];
     let usedVlm = false;
     let usedFlorence2 = false;
-    const batchDeadline = Date.now() + this.batchTimeoutMs;
+    const batchDeadline = Date.now() + opts.batchTimeoutMs;
     let comfyCircuitOpen = false;
 
     for (const asset of assetRecords) {
@@ -861,7 +1184,8 @@ export class SmartImportService {
       let uploadedInputName: string | undefined;
 
       if (comfyClient && !comfyCircuitOpen && Date.now() < batchDeadline) {
-        const rembgTimeout = Math.min(this.perImageTimeoutMs, Math.max(100, batchDeadline - Date.now()));
+        opts.onStageChange?.('rembg');
+        const rembgTimeout = Math.min(opts.perImageTimeoutMs, Math.max(100, batchDeadline - Date.now()));
         const rembgAttempt = await this.tryRunRembg(comfyClient, asset, assetBytes, rembgTimeout);
         if (rembgAttempt.circuitTripped) {
           comfyCircuitOpen = true;
@@ -877,8 +1201,11 @@ export class SmartImportService {
         samplePngCentralColor(assetBytes) ??
         { colorHex: '#DDD5C7', colorName: '自然中性' };
 
-      const displayAssetId = cutoutAssetId ?? asset.id;
-      const imageUrl = `${this.contentBase}/${encodeURIComponent(displayAssetId)}/content`;
+      const originalImageUrl = `${this.contentBase}/${encodeURIComponent(asset.id)}/content`;
+      const cutoutImageUrl = cutoutAssetId ? `${this.contentBase}/${encodeURIComponent(cutoutAssetId)}/content` : null;
+      const imageUrl = cutoutImageUrl ?? originalImageUrl;
+
+      opts.onStageChange?.('recognizing');
 
       // Step 2: 3-tier recognition (VLM -> Florence2 -> Fallback)
       let recognizedItems: Array<{
@@ -912,7 +1239,7 @@ export class SmartImportService {
       }
 
       if (recognizedItems.length === 0 && comfyClient && !comfyCircuitOpen && Date.now() < batchDeadline) {
-        const fl2Timeout = Math.min(this.perImageTimeoutMs, Math.max(100, batchDeadline - Date.now()));
+        const fl2Timeout = Math.min(opts.perImageTimeoutMs, Math.max(100, batchDeadline - Date.now()));
         const fl2Attempt = await this.tryRunFlorence2(
           comfyClient,
           asset,
@@ -965,7 +1292,9 @@ export class SmartImportService {
         allDrafts.push({
           id: randomUUID(),
           assetId: asset.id,
+          originalImageUrl,
           cutoutAssetId,
+          cutoutImageUrl,
           standardizedAssetId: null,
           standardizedImageUrl: null,
           standardizeStatus: 'idle',
@@ -987,16 +1316,7 @@ export class SmartImportService {
     }
 
     const mode: SmartImportAnalyzeMode = usedVlm ? 'vlm' : usedFlorence2 ? 'florence2' : 'fallback';
-    const sessionId = randomUUID();
-    this.options.database
-      .prepare('INSERT INTO import_sessions (id, status, drafts_json, created_at) VALUES (?, ?, ?, ?)')
-      .run(sessionId, 'analyzed', JSON.stringify(allDrafts), utcNow());
-
-    return {
-      sessionId,
-      mode,
-      drafts: allDrafts,
-    };
+    return { drafts: allDrafts, mode };
   }
 
   public commit(input: unknown): { items: WardrobeItemView[] } {
@@ -1076,17 +1396,35 @@ export class SmartImportService {
     return { items: createdItems };
   }
 
+  public listSessions(limit = 20): SmartImportSessionView[] {
+    const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+    const rows = this.options.database
+      .prepare('SELECT id, status, drafts_json, created_at FROM import_sessions ORDER BY created_at DESC LIMIT ?')
+      .all(safeLimit) as Array<{ id: string; status: string; drafts_json: string; created_at: string }>;
+    return rows.map((row) => this.buildSessionViewFromRow(row));
+  }
+
+  public deleteSession(sessionId: string): void {
+    const cleanId = sessionId.trim();
+    if (!cleanId) fail('sessionId must be a non-empty string');
+    const info = this.options.database
+      .prepare('DELETE FROM import_sessions WHERE id = ?')
+      .run(cleanId);
+    if (info.changes === 0) {
+      throw new SmartImportServiceError('SESSION_NOT_FOUND', 'Import session was not found');
+    }
+  }
+
   public getSession(sessionId: string): SmartImportSessionView {
     const cleanId = sessionId.trim();
     if (!cleanId) fail('sessionId must be a non-empty string');
     const row = this.options.database
-      .prepare('SELECT id, status, drafts_json FROM import_sessions WHERE id = ?')
-      .get(cleanId) as { id: string; status: string; drafts_json: string } | undefined;
+      .prepare('SELECT id, status, drafts_json, created_at FROM import_sessions WHERE id = ?')
+      .get(cleanId) as { id: string; status: string; drafts_json: string; created_at: string } | undefined;
     if (!row) {
       throw new SmartImportServiceError('SESSION_NOT_FOUND', 'Import session was not found');
     }
-    const drafts = JSON.parse(row.drafts_json) as SmartImportDraft[];
-    return this.buildSessionView(row.id, row.status, drafts);
+    return this.buildSessionViewFromRow(row);
   }
 
   public startSessionStandardize(sessionId: string, input: unknown = {}): SmartImportSessionView {
@@ -1188,13 +1526,24 @@ export class SmartImportService {
       };
     });
 
-    this.saveSessionDrafts(current.sessionId, updatedDrafts);
+    const hasQueued = updatedDrafts.some((d) => d.standardizeStatus === 'queued');
+    this.updateSessionEnvelope(current.sessionId, {
+      drafts: updatedDrafts,
+      ...(hasQueued ? { stage: 'standardizing' } : {}),
+    });
 
     if (!this.activeSessionLoops.has(current.sessionId)) {
       this.activeSessionLoops.add(current.sessionId);
-      void this.runSessionStandardizeLoop(current.sessionId).finally(() => {
-        this.activeSessionLoops.delete(current.sessionId);
-      });
+      void this.runSessionStandardizeLoop(current.sessionId)
+        .finally(() => {
+          this.activeSessionLoops.delete(current.sessionId);
+          const row = this.options.database
+            .prepare('SELECT status FROM import_sessions WHERE id = ?')
+            .get(current.sessionId) as { status: string } | undefined;
+          if (row && row.status !== 'committed' && !this.activeAnalyzeSessions.has(current.sessionId)) {
+            this.updateSessionEnvelope(current.sessionId, { stage: 'ready' });
+          }
+        });
     }
 
     return this.getSession(current.sessionId);
@@ -1240,14 +1589,139 @@ export class SmartImportService {
     return { ...job };
   }
 
-  private buildSessionView(sessionId: string, status: string, drafts: SmartImportDraft[]): SmartImportSessionView {
+  private parseStoredPayload(rawJson: string, dbStatus: string): StoredImportSessionPayload {
+    const parsed = JSON.parse(rawJson) as unknown;
+    const defaultStage: SmartImportStage =
+      dbStatus === 'failed'
+        ? 'failed'
+        : dbStatus === 'pending'
+          ? 'queued'
+          : 'ready';
+    if (Array.isArray(parsed)) {
+      const drafts = this.normalizeLoadedDrafts(parsed as SmartImportDraft[]);
+      return {
+        version: 2,
+        stage: defaultStage,
+        mode: 'fallback',
+        sourceAssetIds: Array.from(new Set(drafts.map((d) => d.assetId).filter(Boolean))),
+        autoStandardize: false,
+        error: null,
+        drafts,
+      };
+    }
+    if (isRecord(parsed) && Array.isArray(parsed.drafts)) {
+      const drafts = this.normalizeLoadedDrafts(parsed.drafts as SmartImportDraft[]);
+      const rawStage = parsed.stage;
+      const stage: SmartImportStage =
+        rawStage === 'queued' ||
+        rawStage === 'rembg' ||
+        rawStage === 'recognizing' ||
+        rawStage === 'standardizing' ||
+        rawStage === 'ready' ||
+        rawStage === 'failed'
+          ? rawStage
+          : defaultStage;
+      const mode: SmartImportAnalyzeMode =
+        parsed.mode === 'vlm' || parsed.mode === 'florence2' || parsed.mode === 'fallback'
+          ? parsed.mode
+          : 'fallback';
+      const sourceAssetIds = Array.isArray(parsed.sourceAssetIds)
+        ? parsed.sourceAssetIds.filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+        : Array.from(new Set(drafts.map((d) => d.assetId).filter(Boolean)));
+      return {
+        version: 2,
+        stage,
+        mode,
+        sourceAssetIds,
+        autoStandardize: parsed.autoStandardize === true,
+        error: typeof parsed.error === 'string' ? parsed.error : null,
+        drafts,
+      };
+    }
+    return {
+      version: 2,
+      stage: defaultStage,
+      mode: 'fallback',
+      sourceAssetIds: [],
+      autoStandardize: false,
+      error: null,
+      drafts: [],
+    };
+  }
+
+  private normalizeLoadedDrafts(drafts: SmartImportDraft[]): SmartImportDraft[] {
+    return drafts.map((d) => {
+      const originalImageUrl =
+        d.originalImageUrl ?? (d.assetId ? `${this.contentBase}/${encodeURIComponent(d.assetId)}/content` : d.imageUrl);
+      const cutoutImageUrl =
+        d.cutoutImageUrl !== undefined
+          ? d.cutoutImageUrl
+          : d.cutoutAssetId
+            ? `${this.contentBase}/${encodeURIComponent(d.cutoutAssetId)}/content`
+            : null;
+      return {
+        ...d,
+        originalImageUrl,
+        cutoutImageUrl,
+      };
+    });
+  }
+
+  private buildSessionViewFromRow(row: { id: string; status: string; drafts_json: string; created_at: string }): SmartImportSessionView {
+    const payload = this.parseStoredPayload(row.drafts_json, row.status);
+    let status = row.status;
+    let stage = payload.stage;
+    let error = payload.error ?? null;
+    let drafts = payload.drafts;
+
+    const isActivelyRunningInMemory =
+      this.activeAnalyzeSessions.has(row.id) || this.activeSessionLoops.has(row.id);
+
+    // Recover orphaned pending sessions after container restart
+    if (status === 'pending' && !isActivelyRunningInMemory) {
+      if (drafts.length > 0) {
+        status = 'analyzed';
+        stage = 'ready';
+        drafts = drafts.map((d) =>
+          d.standardizeStatus === 'queued' || d.standardizeStatus === 'processing'
+            ? { ...d, standardizeStatus: 'idle', standardizeError: null }
+            : d,
+        );
+      } else {
+        const ageMs = Date.now() - Date.parse(row.created_at);
+        if (Number.isFinite(ageMs) && ageMs > 90_000) {
+          status = 'failed';
+          stage = 'failed';
+          error = error ?? '服务重启导致识别中断，请重新上传';
+        }
+      }
+    }
+
     const targets = drafts.filter((d) => d.standardizeStatus && d.standardizeStatus !== 'idle');
     const completed = targets.filter((d) => d.standardizeStatus === 'done').length;
     const failed = targets.filter((d) => d.standardizeStatus === 'failed').length;
     const running = targets.filter((d) => d.standardizeStatus === 'queued' || d.standardizeStatus === 'processing').length;
+
+    const firstDraft = drafts[0];
+    const firstSourceUrl = payload.sourceAssetIds[0]
+      ? `${this.contentBase}/${encodeURIComponent(payload.sourceAssetIds[0])}/content`
+      : null;
+    const previewThumbUrl =
+      firstDraft?.standardizedImageUrl ??
+      firstDraft?.cutoutImageUrl ??
+      firstDraft?.imageUrl ??
+      firstSourceUrl;
+
     return {
-      sessionId,
+      sessionId: row.id,
       status,
+      stage,
+      mode: payload.mode,
+      sourceAssetIds: payload.sourceAssetIds,
+      previewThumbUrl,
+      autoStandardize: payload.autoStandardize,
+      error,
+      createdAt: row.created_at,
       drafts,
       progress: {
         total: targets.length,
@@ -1258,10 +1732,30 @@ export class SmartImportService {
     };
   }
 
-  private saveSessionDrafts(sessionId: string, drafts: SmartImportDraft[]): void {
+  private updateSessionEnvelope(
+    sessionId: string,
+    patch: Partial<Pick<StoredImportSessionPayload, 'stage' | 'mode' | 'drafts' | 'error'>> & { status?: string },
+  ): void {
+    const row = this.options.database
+      .prepare('SELECT id, status, drafts_json FROM import_sessions WHERE id = ?')
+      .get(sessionId) as { id: string; status: string; drafts_json: string } | undefined;
+    if (!row) return;
+    const existing = this.parseStoredPayload(row.drafts_json, row.status);
+    const nextPayload: StoredImportSessionPayload = {
+      ...existing,
+      ...(patch.stage !== undefined ? { stage: patch.stage } : {}),
+      ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+      ...(patch.drafts !== undefined ? { drafts: patch.drafts } : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+    };
+    const nextStatus = patch.status ?? row.status;
     this.options.database
-      .prepare('UPDATE import_sessions SET drafts_json = ? WHERE id = ?')
-      .run(JSON.stringify(drafts), sessionId);
+      .prepare('UPDATE import_sessions SET status = ?, drafts_json = ? WHERE id = ?')
+      .run(nextStatus, JSON.stringify(nextPayload), sessionId);
+  }
+
+  private saveSessionDrafts(sessionId: string, drafts: SmartImportDraft[]): void {
+    this.updateSessionEnvelope(sessionId, { drafts });
   }
 
   private async runSessionStandardizeLoop(sessionId: string): Promise<void> {
@@ -1312,6 +1806,7 @@ export class SmartImportService {
                 standardizedAssetId: res.standardizedAssetId,
                 standardizedImageUrl: `${this.contentBase}/${encodeURIComponent(res.standardizedAssetId)}/content`,
                 cutoutAssetId: res.cutoutAssetId,
+                cutoutImageUrl: `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`,
                 imageUrl: `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`,
                 ...(color ? { colorHex: color.colorHex, colorName: color.colorName } : {}),
                 standardizeStatus: 'done' as const,

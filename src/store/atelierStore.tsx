@@ -29,7 +29,14 @@ import {
   reconcileRenderTask,
   renderQueryKeys,
 } from '@/api/render'
-import { wardrobeCategoriesQuery, wardrobeItemsQuery } from '@/api/wardrobe'
+import {
+  deleteWardrobeImportSession,
+  importQueryKeys,
+  listWardrobeImportSessions,
+  startAsyncWardrobeImport,
+  wardrobeCategoriesQuery,
+  wardrobeItemsQuery,
+} from '@/api/wardrobe'
 import type { BoardTransform, CollageMode } from '@/components/atelier/OutfitCollage'
 import { computeMannequinLayout } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
@@ -66,7 +73,7 @@ import type {
   UserReferenceItem,
 } from '@/types/atelier'
 import type { RenderQualityTier, RenderTaskView } from '@/types/render'
-import type { WardrobeItem } from '@/types/wardrobe'
+import type { SmartImportSessionView, WardrobeItem } from '@/types/wardrobe'
 
 export const QUALITY_META: Record<
   RenderQualityTier,
@@ -179,6 +186,20 @@ interface AtelierContextValue {
   loadTaskById: (taskId: string) => Promise<void>
   cancelRenderTaskById: (taskId: string) => Promise<void>
   refreshRenderTasks: () => Promise<RenderTaskView[]>
+  importSessions: SmartImportSessionView[]
+  activeImportCount: number
+  readyImportCount: number
+  reviewImportSessionId: string | null
+  foregroundImportSessionId: string | null
+  openImportReview: (sessionId: string) => void
+  closeImportReview: () => void
+  refreshImportSessions: () => Promise<SmartImportSessionView[]>
+  startImportSessionJob: (
+    assetIds: string[],
+    options?: { mode?: 'foreground' | 'background'; autoStandardize?: boolean },
+  ) => Promise<SmartImportSessionView>
+  moveForegroundImportToBackground: (sessionId?: string) => void
+  dismissImportSession: (sessionId: string) => Promise<void>
   avatarJob: AvatarGenerateJobView | null
   startAvatarGenerationJob: (payload: Parameters<typeof startAvatarGenerate>[0]) => Promise<void>
   startAiTryOn: (options?: {
@@ -219,6 +240,14 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     staleTime: 10_000,
   })
   const renderTasks = useMemo(() => renderTasksQueryRes.data ?? [], [renderTasksQueryRes.data])
+
+  const importSessionsQueryRes = useQuery({
+    queryKey: importQueryKeys.sessions,
+    queryFn: () => listWardrobeImportSessions(20),
+    retry: false,
+    staleTime: 5_000,
+  })
+  const importSessions = useMemo(() => importSessionsQueryRes.data ?? [], [importSessionsQueryRes.data])
 
   const wardrobe = useMemo(() => wardrobeQueryRes.data ?? [], [wardrobeQueryRes.data])
   const activeWardrobe = useMemo(() => wardrobe.filter((item) => !isItemArchived(item)), [wardrobe])
@@ -483,9 +512,19 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
   studioRunRef.current = studioRun
   const pollTimerRef = useRef<number | null>(null)
   const avatarTimerRef = useRef<number | null>(null)
+  const importPollTimerRef = useRef<number | null>(null)
   const knownActiveIdsRef = useRef<Set<string>>(new Set())
   const notifiedIdsRef = useRef<Set<string>>(new Set())
+  const knownActiveImportIdsRef = useRef<Set<string>>(new Set())
+  const notifiedImportIdsRef = useRef<Set<string>>(new Set())
   const openTaskPreviewRef = useRef<(task: RenderTaskView) => void>(() => {})
+
+  const [reviewImportSessionId, setReviewImportSessionId] = useState<string | null>(null)
+  const [foregroundImportSessionId, setForegroundImportSessionId] = useState<string | null>(null)
+  const foregroundImportSessionIdRef = useRef<string | null>(null)
+  foregroundImportSessionIdRef.current = foregroundImportSessionId
+  const reviewImportSessionIdRef = useRef<string | null>(null)
+  reviewImportSessionIdRef.current = reviewImportSessionId
 
   const clearUnreadCompleted = useCallback(() => setUnreadCompletedCount(0), [])
 
@@ -493,6 +532,13 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     if (pollTimerRef.current !== null) {
       window.clearInterval(pollTimerRef.current)
       pollTimerRef.current = null
+    }
+  }, [])
+
+  const stopImportPolling = useCallback(() => {
+    if (importPollTimerRef.current !== null) {
+      window.clearInterval(importPollTimerRef.current)
+      importPollTimerRef.current = null
     }
   }, [])
 
@@ -506,9 +552,181 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     return () => {
       stopPolling()
+      stopImportPolling()
       stopAvatarPolling()
     }
-  }, [stopPolling, stopAvatarPolling])
+  }, [stopPolling, stopImportPolling, stopAvatarPolling])
+
+  const openImportReview = useCallback((sessionId: string) => {
+    setReviewImportSessionId(sessionId)
+    setUnreadCompletedCount(0)
+    setTaskDrawerOpen(false)
+  }, [])
+
+  const closeImportReview = useCallback(() => {
+    setReviewImportSessionId(null)
+  }, [])
+
+  const notifyImportCompletion = useCallback(
+    (session: SmartImportSessionView) => {
+      if (notifiedImportIdsRef.current.has(session.sessionId)) return
+      notifiedImportIdsRef.current.add(session.sessionId)
+
+      if (foregroundImportSessionIdRef.current === session.sessionId) {
+        setForegroundImportSessionId(null)
+        openImportReview(session.sessionId)
+        toast.success(t('识别与白底优化完成，已展开详情'))
+        return
+      }
+
+      if (reviewImportSessionIdRef.current !== session.sessionId) {
+        setUnreadCompletedCount((c) => c + 1)
+      }
+      if (settings.notifyDone === false) return
+      toast.success(t('衣物录入识别完成（共 {n} 件）', { n: session.drafts.length }), {
+        duration: 12000,
+        action: {
+          label: t('查看详情'),
+          onClick: () => openImportReview(session.sessionId),
+        },
+      })
+      if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        document.hidden
+      ) {
+        try {
+          const n = new Notification(t('ATELIER 衣物智能识别已完成'), {
+            body: t('共识别 {n} 件单品，点击查看详情并确认入库', { n: session.drafts.length }),
+          })
+          n.onclick = () => {
+            window.focus()
+            openImportReview(session.sessionId)
+            n.close()
+          }
+        } catch {
+          // Ignore browser Notification failures
+        }
+      }
+    },
+    [openImportReview, settings.notifyDone],
+  )
+
+  const refreshImportSessions = useCallback(async (): Promise<SmartImportSessionView[]> => {
+    const list = await listWardrobeImportSessions(20)
+    queryClient.setQueryData(importQueryKeys.sessions, list)
+    for (const s of list) {
+      const running = s.status === 'pending' || s.progress.running > 0
+      if (running) {
+        knownActiveImportIdsRef.current.add(s.sessionId)
+      } else if (knownActiveImportIdsRef.current.has(s.sessionId)) {
+        knownActiveImportIdsRef.current.delete(s.sessionId)
+        if (s.status === 'failed') {
+          if (foregroundImportSessionIdRef.current === s.sessionId) {
+            setForegroundImportSessionId(null)
+          }
+          toast.error(s.error || t('衣物智能识别失败'))
+        } else if (s.status === 'analyzed') {
+          notifyImportCompletion(s)
+        }
+      }
+    }
+    return list
+  }, [notifyImportCompletion, queryClient])
+
+  const importTickRunningRef = useRef(false)
+  const ensureImportPolling = useCallback(() => {
+    if (importPollTimerRef.current !== null) return
+    const runTick = async () => {
+      if (importTickRunningRef.current) return
+      importTickRunningRef.current = true
+      try {
+        const list = await refreshImportSessions()
+        const stillRunning = list.some((s) => s.status === 'pending' || s.progress.running > 0)
+        if (!stillRunning) {
+          stopImportPolling()
+        }
+      } catch {
+        // Keep polling on transient network error
+      } finally {
+        importTickRunningRef.current = false
+      }
+    }
+    void runTick()
+    importPollTimerRef.current = window.setInterval(() => {
+      void runTick()
+    }, 2500)
+  }, [refreshImportSessions, stopImportPolling])
+
+  useEffect(() => {
+    const active = importSessions.filter((s) => s.status === 'pending' || s.progress.running > 0)
+    if (active.length > 0) {
+      for (const s of active) {
+        knownActiveImportIdsRef.current.add(s.sessionId)
+      }
+      ensureImportPolling()
+    }
+  }, [importSessions, ensureImportPolling])
+
+  const startImportSessionJob = useCallback(
+    async (
+      assetIds: string[],
+      options?: { mode?: 'foreground' | 'background'; autoStandardize?: boolean },
+    ): Promise<SmartImportSessionView> => {
+      const mode = options?.mode ?? 'foreground'
+      const session = await startAsyncWardrobeImport(assetIds, {
+        autoStandardize: options?.autoStandardize ?? true,
+      })
+      knownActiveImportIdsRef.current.add(session.sessionId)
+      if (mode === 'foreground') {
+        setForegroundImportSessionId(session.sessionId)
+      } else {
+        setForegroundImportSessionId(null)
+        toast.info(t('已加入后台智能录入队列，完成后将弹窗提醒'), {
+          action: {
+            label: t('查看队列'),
+            onClick: () => setTaskDrawerOpen(true),
+          },
+        })
+      }
+      await refreshImportSessions()
+      const stillRunning = session.status === 'pending' || session.progress.running > 0
+      if (stillRunning) {
+        ensureImportPolling()
+      } else if (session.status === 'analyzed' && mode === 'foreground') {
+        notifyImportCompletion(session)
+      }
+      return session
+    },
+    [ensureImportPolling, notifyImportCompletion, refreshImportSessions],
+  )
+
+  const moveForegroundImportToBackground = useCallback((sessionId?: string) => {
+    setForegroundImportSessionId((prev) => {
+      if (!sessionId || prev === sessionId) return null
+      return prev
+    })
+    toast.info(t('已转入后台队列继续处理，完成后将弹窗通知'))
+  }, [])
+
+  const dismissImportSession = useCallback(
+    async (sessionId: string) => {
+      knownActiveImportIdsRef.current.delete(sessionId)
+      if (foregroundImportSessionIdRef.current === sessionId) {
+        setForegroundImportSessionId(null)
+      }
+      if (reviewImportSessionIdRef.current === sessionId) {
+        setReviewImportSessionId(null)
+      }
+      try {
+        await deleteWardrobeImportSession(sessionId)
+      } catch {
+        // Session may already be removed or uncommitted fallback
+      }
+      await refreshImportSessions()
+    },
+    [refreshImportSessions],
+  )
 
   const extractTaskMeta = useCallback((view: RenderTaskView) => {
     const result = view.results.find((r) => r.assetId)
@@ -1137,9 +1355,17 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     [queryClient],
   )
 
+  const activeImportCount = importSessions.filter(
+    (s) => s.status === 'pending' || s.progress.running > 0,
+  ).length
+  const readyImportCount = importSessions.filter(
+    (s) => s.status === 'analyzed' && s.progress.running === 0,
+  ).length
+
   const activeRenderCount =
     renderTasks.filter((item) => ['pending', 'queued', 'running'].includes(item.task.status)).length +
-    (avatarJob && (avatarJob.status === 'queued' || avatarJob.status === 'processing') ? 1 : 0)
+    (avatarJob && (avatarJob.status === 'queued' || avatarJob.status === 'processing') ? 1 : 0) +
+    activeImportCount
 
   const value: AtelierContextValue = {
     wardrobe,
@@ -1204,6 +1430,17 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     loadTaskById,
     cancelRenderTaskById,
     refreshRenderTasks,
+    importSessions,
+    activeImportCount,
+    readyImportCount,
+    reviewImportSessionId,
+    foregroundImportSessionId,
+    openImportReview,
+    closeImportReview,
+    refreshImportSessions,
+    startImportSessionJob,
+    moveForegroundImportToBackground,
+    dismissImportSession,
     avatarJob,
     startAvatarGenerationJob,
     startAiTryOn,

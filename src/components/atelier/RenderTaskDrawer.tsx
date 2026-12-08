@@ -3,6 +3,7 @@ import { Icon } from '@/components/atelier/Icons'
 import { t } from '@/i18n'
 import { QUALITY_META, useAtelier } from '@/store/atelierStore'
 import type { RenderQualityTier, RenderTaskView } from '@/types/render'
+import type { SmartImportSessionView } from '@/types/wardrobe'
 
 function formatTaskTime(iso?: string): string {
   if (!iso) return ''
@@ -29,6 +30,18 @@ function getTaskResultUrl(task: RenderTaskView): string | null {
   return res?.assetId ? `/api/assets/${encodeURIComponent(res.assetId)}/content` : null
 }
 
+function getImportStageText(session: SmartImportSessionView): string {
+  const { stage, progress, drafts } = session
+  if (stage === 'rembg') return t('前景透明抠图中…')
+  if (stage === 'recognizing') return t('AI 识别单品与属性中…')
+  if (stage === 'standardizing') {
+    const total = progress.total || drafts.length || 1
+    const done = progress.completed + progress.failed
+    return t('AI 白底拆件与精抠中 ({done}/{total})…', { done, total })
+  }
+  return t('排队等待识别处理…')
+}
+
 export function RenderTaskDrawer() {
   const navigate = useNavigate()
   const {
@@ -42,6 +55,9 @@ export function RenderTaskDrawer() {
     openTaskPreview,
     cancelRenderTaskById,
     avatarJob,
+    importSessions,
+    openImportReview,
+    dismissImportSession,
   } = useAtelier()
 
   const activeTasks = renderTasks.filter((item) =>
@@ -50,14 +66,22 @@ export function RenderTaskDrawer() {
   const historyTasks = renderTasks
     .filter((item) => !['pending', 'queued', 'running'].includes(item.task.status))
     .slice(0, 12)
+  const activeImports = importSessions.filter(
+    (s) => s.status === 'pending' || s.progress.running > 0,
+  )
+  const readyImports = importSessions.filter(
+    (s) => (s.status === 'analyzed' && s.progress.running === 0) || s.status === 'failed',
+  )
+  const readyReviewCount = readyImports.filter((s) => s.status === 'analyzed').length
+  const totalReadyHint = Math.max(unreadCompletedCount, readyReviewCount)
   const avatarActive = avatarJob && (avatarJob.status === 'queued' || avatarJob.status === 'processing')
 
   return (
     <>
-      {(activeRenderCount > 0 || unreadCompletedCount > 0) && !taskDrawerOpen && (
+      {(activeRenderCount > 0 || totalReadyHint > 0) && !taskDrawerOpen && (
         <button
           type="button"
-          className={`floating-queue-pill ${activeRenderCount === 0 && unreadCompletedCount > 0 ? 'is-ready' : ''}`}
+          className={`floating-queue-pill ${activeRenderCount === 0 && totalReadyHint > 0 ? 'is-ready' : ''}`}
           onClick={() => {
             clearUnreadCompleted()
             setTaskDrawerOpen(true)
@@ -67,14 +91,14 @@ export function RenderTaskDrawer() {
             <>
               <span className="queue-pulse-dot" />
               <span>
-                {t('后台渲染中 {n} 项', { n: activeRenderCount })}
+                {t('后台任务处理中 {n} 项', { n: activeRenderCount })}
               </span>
             </>
           ) : (
             <>
               <Icon name="check" size={14} />
               <span>
-                {t('{n} 张成片已就绪 · 点击查看', { n: unreadCompletedCount })}
+                {t('{n} 项结果已就绪 · 点击查看', { n: totalReadyHint })}
               </span>
             </>
           )}
@@ -113,13 +137,37 @@ export function RenderTaskDrawer() {
             <div className="task-drawer-scroll">
               <div className="task-section-head">
                 <strong>{t('进行中与排队')}</strong>
-                <span>{activeTasks.length + (avatarActive ? 1 : 0)}</span>
+                <span>{activeTasks.length + activeImports.length + (avatarActive ? 1 : 0)}</span>
               </div>
 
-              {!avatarActive && activeTasks.length === 0 ? (
-                <p className="task-empty-note">{t('暂无正在执行的渲染任务')}</p>
+              {!avatarActive && activeTasks.length === 0 && activeImports.length === 0 ? (
+                <p className="task-empty-note">{t('暂无正在执行的后台任务')}</p>
               ) : (
                 <div className="task-list-col">
+                  {activeImports.map((imp) => (
+                    <div key={imp.sessionId} className="task-item-card is-running">
+                      <div className="task-thumb-box is-loading">
+                        {imp.previewThumbUrl ? (
+                          <img src={imp.previewThumbUrl} alt={t('衣物录入')} />
+                        ) : (
+                          <div className="spinner-ring" />
+                        )}
+                      </div>
+                      <div className="task-item-info">
+                        <strong>
+                          {t('衣物智能录入 · {n} 张原图', { n: imp.sourceAssetIds?.length || 1 })}
+                        </strong>
+                        <small>{getImportStageText(imp)}</small>
+                      </div>
+                      <button
+                        type="button"
+                        className="chip-btn sm"
+                        onClick={() => openImportReview(imp.sessionId)}
+                      >
+                        {t('查看')}
+                      </button>
+                    </div>
+                  ))}
                   {avatarActive && (
                     <div className="task-item-card is-running">
                       <div className="task-thumb-box is-loading">
@@ -185,6 +233,85 @@ export function RenderTaskDrawer() {
                     )
                   })}
                 </div>
+              )}
+
+              {readyImports.length > 0 && (
+                <>
+                  <div className="task-section-head mt-4">
+                    <strong>{t('衣物识别待确认（点击展开详情）')}</strong>
+                    <span>{readyImports.length}</span>
+                  </div>
+                  <div className="task-list-col">
+                    {readyImports.map((imp) => {
+                      const ok = imp.status === 'analyzed'
+                      const stdDone = imp.drafts.filter((d) => Boolean(d.standardizedImageUrl)).length
+                      return (
+                        <div
+                          key={imp.sessionId}
+                          role={ok ? 'button' : undefined}
+                          tabIndex={ok ? 0 : undefined}
+                          className={`task-item-card ${ok ? 'is-clickable' : ''}`}
+                          onClick={() => {
+                            if (ok) openImportReview(imp.sessionId)
+                          }}
+                          onKeyDown={(e) => {
+                            if (ok && (e.key === 'Enter' || e.key === ' ')) {
+                              e.preventDefault()
+                              openImportReview(imp.sessionId)
+                            }
+                          }}
+                        >
+                          <div className="task-thumb-box" style={stdDone > 0 ? { background: '#ffffff' } : undefined}>
+                            {imp.previewThumbUrl ? (
+                              <img src={imp.previewThumbUrl} alt={t('衣物识别结果')} />
+                            ) : (
+                              <Icon name="hanger" size={18} />
+                            )}
+                          </div>
+                          <div className="task-item-info">
+                            <strong>
+                              {ok
+                                ? t('识别出 {n} 件单品', { n: imp.drafts.length })
+                                : t('衣物识别失败')}
+                            </strong>
+                            <small>
+                              {ok
+                                ? stdDone > 0
+                                  ? t('已完成 {s} 件白底精抠 · {time}', { s: stdDone, time: formatTaskTime(imp.createdAt) })
+                                  : t('待确认入库 · {time}', { time: formatTaskTime(imp.createdAt) })
+                                : imp.error || t('识别异常')}
+                            </small>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {ok && (
+                              <button
+                                type="button"
+                                className="chip-btn sm is-active"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  openImportReview(imp.sessionId)
+                                }}
+                              >
+                                {t('展开详情')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="chip-btn sm"
+                              aria-label={t('删除批次')}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void dismissImportSession(imp.sessionId)
+                              }}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </>
               )}
 
               <div className="task-section-head mt-4">
