@@ -11,10 +11,23 @@ export interface ResolvedReferenceSummary {
   userReference?: UserReferenceItem
 }
 
+export interface ActivePresetCostume {
+  refKey: string
+  id: string
+  title: string
+  category?: string
+  imageUrl: string
+  thumbUrl?: string
+  prompt?: string
+  tags?: string[]
+  assetId?: string
+}
+
 export interface PendingTryOnContext {
   items: WardrobeItem[]
   outfitId?: string
   outfitVersionId?: string
+  presetCostume?: ActivePresetCostume
 }
 
 export interface RequestTryOnOptions {
@@ -22,6 +35,7 @@ export interface RequestTryOnOptions {
   itemIds?: string[]
   outfitId?: string
   outfitVersionId?: string
+  presetCostume?: ActivePresetCostume
 }
 
 /**
@@ -40,10 +54,28 @@ export function resolvePendingTryOnContext(
     activeWardrobe: WardrobeItem[]
     sourceOutfitId?: string
     sourceOutfitVersionId?: string
+    activePresetCostume?: ActivePresetCostume | null
     outfits: Outfit[]
   },
 ): PendingTryOnContext {
+  if (options?.presetCostume) {
+    return {
+      items: [],
+      outfitId: undefined,
+      outfitVersionId: undefined,
+      presetCostume: options.presetCostume,
+    }
+  }
+
   const hasExplicitLook = options?.items !== undefined || options?.itemIds !== undefined
+  if (!hasExplicitLook && !options?.outfitId && current.activePresetCostume) {
+    return {
+      items: [],
+      outfitId: undefined,
+      outfitVersionId: undefined,
+      presetCostume: current.activePresetCostume,
+    }
+  }
 
   let items: WardrobeItem[]
   if (options?.items !== undefined) {

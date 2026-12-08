@@ -223,7 +223,7 @@ test('rejects empty, oversized, unsupported, mismatched MIME, and invalid kind u
     assert.equal(mismatchRes.status, 415);
     assert.equal(((await mismatchRes.json()) as { error: { code: string } }).error.code, 'MIME_MISMATCH');
 
-    const maxBytes = 12 * 1024 * 1024;
+    const maxBytes = 50 * 1024 * 1024;
     const justOverDecoded = Buffer.concat([PNG, Buffer.alloc(maxBytes + 1 - PNG.byteLength)]);
     const overRawRes = await fetch(`${baseUrl}/api/assets`, {
       method: 'POST',
@@ -233,7 +233,7 @@ test('rejects empty, oversized, unsupported, mismatched MIME, and invalid kind u
     assert.equal(overRawRes.status, 413);
     assert.equal(((await overRawRes.json()) as { error: { code: string } }).error.code, 'MAX_SIZE_EXCEEDED');
 
-    const mpOverDecodedBoundary = '----over12m';
+    const mpOverDecodedBoundary = '----over50m';
     const mpOverDecoded = await fetch(`${baseUrl}/api/assets`, {
       method: 'POST',
       headers: { 'content-type': `multipart/form-data; boundary=${mpOverDecodedBoundary}` },
@@ -244,13 +244,13 @@ test('rejects empty, oversized, unsupported, mismatched MIME, and invalid kind u
     assert.equal(mpOverDecoded.status, 413);
     assert.equal(((await mpOverDecoded.json()) as { error: { code: string } }).error.code, 'MAX_SIZE_EXCEEDED');
 
-    const exact12MiBPng = Buffer.concat([PNG, Buffer.alloc(maxBytes - PNG.byteLength)]);
-    const mpExactBoundary = '----exact12m';
+    const exact50MiBPng = Buffer.concat([PNG, Buffer.alloc(maxBytes - PNG.byteLength)]);
+    const mpExactBoundary = '----exact50m';
     const mpExact = await fetch(`${baseUrl}/api/assets`, {
       method: 'POST',
       headers: { 'content-type': `multipart/form-data; boundary=${mpExactBoundary}` },
       body: buildMultipartBody(mpExactBoundary, [
-        { name: 'file', filename: 'exact12m.png', contentType: 'image/png', data: exact12MiBPng },
+        { name: 'file', filename: 'exact50m.png', contentType: 'image/png', data: exact50MiBPng },
       ]),
     });
     assert.equal(mpExact.status, 201);

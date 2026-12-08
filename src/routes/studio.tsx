@@ -7,6 +7,7 @@ import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
 import { buildTryOnPromptClient, TRYON_SCENE_PRESETS } from '@/lib/garmentMeta'
+import { referenceImageUrl } from '@/lib/recipeImages'
 import { QUALITY_META, useAtelier } from '@/store/atelierStore'
 import type { TryOnPoseMode } from '@/types/atelier'
 import type { RenderQualityTier } from '@/types/render'
@@ -33,6 +34,7 @@ function StudioPage() {
   const queryClient = useQueryClient()
   const {
     activeItems,
+    activePresetCostume,
     outfits,
     sourceOutfitId,
     settings,
@@ -68,15 +70,24 @@ function StudioPage() {
 
   const defaultPrompt = useMemo(
     () =>
-      buildTryOnPromptClient(activeItems, {
-        scene: matchedOutfit?.scene,
-        scenePreset: selectedScenePreset,
-        userProfile: settings.userProfile,
-        outfitPrompt: matchedOutfit?.aggregatedMeta?.outfitPrompt,
-        poseMode: selectedPoseMode,
-      }),
+      activePresetCostume && activeItems.length === 0
+        ? buildTryOnPromptClient([], {
+            scene: activePresetCostume.category,
+            scenePreset: selectedScenePreset,
+            userProfile: settings.userProfile,
+            outfitPrompt: activePresetCostume.prompt || activePresetCostume.title,
+            poseMode: selectedPoseMode,
+          })
+        : buildTryOnPromptClient(activeItems, {
+            scene: matchedOutfit?.scene,
+            scenePreset: selectedScenePreset,
+            userProfile: settings.userProfile,
+            outfitPrompt: matchedOutfit?.aggregatedMeta?.outfitPrompt,
+            poseMode: selectedPoseMode,
+          }),
     [
       activeItems,
+      activePresetCostume,
       matchedOutfit?.scene,
       matchedOutfit?.aggregatedMeta?.outfitPrompt,
       selectedScenePreset,
@@ -114,7 +125,7 @@ function StudioPage() {
     try {
       const today = todayIsoDate()
       await createInspiration({
-        title: `${activeItems[0]?.currentVersion.name || t('AI 试穿成片')} · ${t('试穿成片')}`,
+        title: `${activePresetCostume?.title || activeItems[0]?.currentVersion.name || t('AI 试穿成片')} · ${t('试穿成片')}`,
         assetId: studioRun.resultAssetId,
         resultId: studioRun.resultId,
         outfitId: studioRun.sourceOutfitId,
@@ -142,7 +153,10 @@ function StudioPage() {
     setLoggingCalendar(true)
     try {
       await upsertCalendarEntry(todayIsoDate(), {
-        name: activeItems.map((i) => i.currentVersion.name).slice(0, 2).join(' + ') || t('AI 试穿成片'),
+        name:
+          activePresetCostume?.title ||
+          activeItems.map((i) => i.currentVersion.name).slice(0, 2).join(' + ') ||
+          t('AI 试穿成片'),
         itemIds: activeItems.map((i) => i.id),
         outfitId: studioRun.sourceOutfitId,
         tryOnAssetId: studioRun.resultAssetId,
@@ -230,7 +244,14 @@ function StudioPage() {
             </div>
           ) : (
             <div className="studio-flatlay-wrap">
-              {activeItems.length === 0 ? (
+              {activePresetCostume && activeItems.length === 0 ? (
+                <img
+                  src={referenceImageUrl(activePresetCostume.imageUrl)}
+                  alt={activePresetCostume.title}
+                  className="studio-result-img"
+                  style={{ objectFit: 'contain' }}
+                />
+              ) : activeItems.length === 0 ? (
                 <div className="empty-catalog" style={{ height: '100%', alignContent: 'center' }}>
                   <Icon name="hanger" size={30} />
                   <strong>{t('尚未选择试穿衣物')}</strong>
@@ -283,7 +304,11 @@ function StudioPage() {
               <div className="studio-done-head">
                 <span className="eyebrow">READY · SEED {studioRun.seed}</span>
                 <h3>{t('真人试穿成片已生成')}</h3>
-                <p>{activeItems.map((i) => i.currentVersion.name).join(' + ')}</p>
+                <p>
+                  {activePresetCostume && activeItems.length === 0
+                    ? activePresetCostume.title
+                    : activeItems.map((i) => i.currentVersion.name).join(' + ')}
+                </p>
               </div>
               <div className="studio-done-actions">
                 <button

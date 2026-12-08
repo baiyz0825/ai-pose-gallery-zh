@@ -20,6 +20,7 @@ import {
 } from '@/lib/composeRules'
 import { aggregateOutfitMetaClient } from '@/lib/garmentMeta'
 import { exportAndUploadOutfitComposite } from '@/lib/outfitCanvasExport'
+import { referenceImageUrl } from '@/lib/recipeImages'
 import { useAtelier } from '@/store/atelierStore'
 import type { OutfitScene } from '@/types/atelier'
 import type { WardrobeItem } from '@/types/wardrobe'
@@ -47,6 +48,8 @@ function ComposeAtelierPage() {
     toggleLock,
     toggleItemInOutfit,
     applySelection,
+    activePresetCostume,
+    clearPresetCostume,
     requestTryOn,
   } = useAtelier()
 
@@ -258,6 +261,12 @@ function ComposeAtelierPage() {
             type="button"
             className="topbar-icon-btn"
             onClick={() => {
+              if (activePresetCostume) {
+                toast.info(
+                  t('当前为系统预置整套参考，可直接点击「试穿」；如需保存自组套装请先切回单品混搭'),
+                )
+                return
+              }
               setSaveName('')
               setSaveSheetOpen(true)
             }}
@@ -286,43 +295,100 @@ function ComposeAtelierPage() {
             onClick={() => setActiveGarmentId(null)}
           >
             <div className="stage-hud-top" onClick={(e) => e.stopPropagation()}>
-              <div className="mode-pill-group">
-                {(
-                  [
-                    { id: 'mannequin' as CollageMode, label: t('人台组合') },
-                    { id: 'magazine' as CollageMode, label: t('杂志平铺') },
-                    { id: 'board' as CollageMode, label: t('自由画板') },
-                  ] as const
-                ).map((m) => (
+              {activePresetCostume ? (
+                <>
+                  <div className="mode-pill-group">
+                    <span className="px-3 py-1 text-xs font-semibold text-[var(--ink-primary)]">
+                      {t('系统预置套装')} · {activePresetCostume.title}
+                    </span>
+                  </div>
                   <button
-                    key={m.id}
                     type="button"
-                    className={composeMode === m.id ? 'is-active' : ''}
-                    onClick={() => {
-                      if (m.id === 'board') {
-                        setBoardTransforms((prev) =>
-                          Object.keys(prev).length > 0 ? prev : computeMannequinLayout(activeItems),
-                        )
-                      }
-                      setComposeMode(m.id)
-                    }}
+                    className="chip-btn sm"
+                    onClick={clearPresetCostume}
                   >
-                    {m.label}
+                    {t('切回自组混搭')}
                   </button>
-                ))}
-              </div>
+                </>
+              ) : (
+                <>
+                  <div className="mode-pill-group">
+                    {(
+                      [
+                        { id: 'mannequin' as CollageMode, label: t('人台组合') },
+                        { id: 'magazine' as CollageMode, label: t('杂志平铺') },
+                        { id: 'board' as CollageMode, label: t('自由画板') },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={composeMode === m.id ? 'is-active' : ''}
+                        onClick={() => {
+                          if (m.id === 'board') {
+                            setBoardTransforms((prev) =>
+                              Object.keys(prev).length > 0 ? prev : computeMannequinLayout(activeItems),
+                            )
+                          }
+                          setComposeMode(m.id)
+                        }}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
 
-              <div className="stage-palette-pill" title={t('当前组合主色板 · 本地零算力')}>
-                <div className="palette-dots sm">
-                  {activeItems.slice(0, 5).map((item) => (
-                    <span key={item.id} style={{ background: item.colorHex || '#DDD5C7' }} />
-                  ))}
-                </div>
-                <em>{t('{n}件', { n: activeItems.length })}</em>
-              </div>
+                  <div className="stage-palette-pill" title={t('当前组合主色板 · 本地零算力')}>
+                    <div className="palette-dots sm">
+                      {activeItems.slice(0, 5).map((item) => (
+                        <span key={item.id} style={{ background: item.colorHex || '#DDD5C7' }} />
+                      ))}
+                    </div>
+                    <em>{t('{n}件', { n: activeItems.length })}</em>
+                  </div>
+                </>
+              )}
             </div>
 
-            {activeItems.length === 0 ? (
+            {activePresetCostume ? (
+              <div className="compose-preset-stage" onClick={(e) => e.stopPropagation()}>
+                <img
+                  src={referenceImageUrl(activePresetCostume.imageUrl)}
+                  alt={activePresetCostume.title}
+                  className="compose-preset-img"
+                />
+                <div className="compose-preset-bar">
+                  <div className="compose-preset-info">
+                    <strong>{activePresetCostume.title}</strong>
+                    {activePresetCostume.tags && activePresetCostume.tags.length > 0 && (
+                      <span>{activePresetCostume.tags.slice(0, 4).join(' · ')}</span>
+                    )}
+                  </div>
+                  <div className="compose-preset-actions">
+                    <button
+                      type="button"
+                      className="chip-btn sm"
+                      onClick={() =>
+                        void navigate({
+                          to: '/wardrobe',
+                          search: { rail: '套装', tab: 'preset' },
+                        })
+                      }
+                    >
+                      {t('换一套预置')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-obsidian sm"
+                      onClick={() => requestTryOn({ presetCostume: activePresetCostume })}
+                    >
+                      <Icon name="spark" size={13} />
+                      {t('直接 AI 试穿')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : activeItems.length === 0 ? (
               <div className="empty-catalog" style={{ height: '100%', alignContent: 'center' }}>
                 <Icon name="hanger" size={30} />
                 <strong>{t('画布暂无单品')}</strong>

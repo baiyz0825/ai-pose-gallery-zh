@@ -1,21 +1,25 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import {
-  CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  FilterIcon,
   HeartIcon,
-  PlusIcon,
   RotateCcwIcon,
   SearchIcon,
   SparklesIcon,
+  Trash2Icon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import { referencesQuery, toggleReferenceFavorite } from '@/api/atelier'
+import {
+  deleteUserReference,
+  referencesQuery,
+  toggleReferenceFavorite,
+} from '@/api/atelier'
 import { ANGLES, isNsfwPose, isNsfwPoseSystem, posesQuery } from '@/api/gallery'
 import { GallerySubheader } from '@/components/atelier/GallerySubheader'
 import { Icon } from '@/components/atelier/Icons'
@@ -32,6 +36,7 @@ import { poseImagePath, poseThumbPath, referenceImageUrl } from '@/lib/recipeIma
 import { cn } from '@/lib/utils'
 import { useAtelier } from '@/store/atelierStore'
 import { useStudio } from '@/store/studioStore'
+import type { UserReferenceItem } from '@/types/atelier'
 import type { PoseGroup, PoseItem } from '@/types/gallery'
 
 export const Route = createFileRoute('/poses')({
@@ -45,19 +50,32 @@ function PosesPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data } = useSuspenseQuery(posesQuery)
-  const { recipe, togglePose, safeMode, poseDepthMode, setPoseDepthMode } =
-    useStudio()
-  const { favoriteRefKeys, settings, updateAtelierSettings, setOverridePoseRefKey } = useAtelier()
+  const { togglePose, safeMode, poseDepthMode, setPoseDepthMode } = useStudio()
+  const {
+    userReferences,
+    favoriteRefKeys,
+    settings,
+    updateAtelierSettings,
+    setOverridePoseRefKey,
+  } = useAtelier()
 
+  const [scope, setScope] = useState<'all' | 'mine' | 'fav'>('all')
   const [poseGuide, setPoseGuide] = useState(false)
   const [line, setLine] = useState('')
   const [category, setCategory] = useState('all')
   const [angle, setAngle] = useState('')
   const [viewMode, setViewMode] = useState<'group' | 'single'>('group')
   const [query, setQuery] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
   const [shown, setShown] = useState(60)
   const [hoverAngles, setHoverAngles] = useState<Record<string, string>>({})
   const [viewer, setViewer] = useState<{ groupIndex: number; item: PoseItem } | null>(null)
+  const [detailUserRef, setDetailUserRef] = useState<UserReferenceItem | null>(null)
+
+  const userPoses = useMemo(
+    () => userReferences.filter((item) => item.kind === 'poses'),
+    [userReferences],
+  )
 
   const activeLine = safeMode && line && isNsfwPoseSystem(line) ? '' : line
 
@@ -83,10 +101,28 @@ function PosesPage() {
 
   const q = query.trim().toLowerCase()
 
+  const filteredUserRefs = useMemo(() => {
+    if ((activeLine || category !== 'all' || angle) && scope !== 'mine') {
+      return []
+    }
+    return userPoses.filter((ref) => {
+      const refKey = `user:${ref.id}`
+      if (scope === 'fav' && !favoriteRefKeys.includes(refKey)) return false
+      if (q && !`${ref.title} ${ref.subtitle || ''} ${ref.id}`.toLowerCase().includes(q)) {
+        return false
+      }
+      return true
+    })
+  }, [userPoses, scope, favoriteRefKeys, q, activeLine, category, angle])
+
   const filteredGroups = useMemo(() => {
+    if (scope === 'mine') return []
     return baseGroups.filter((g) => {
       if (activeLine && g.system !== activeLine) return false
       if (category !== 'all' && g.category !== category) return false
+      if (scope === 'fav' && !g.items.some((it) => favoriteRefKeys.includes(`builtin:${it.id}`))) {
+        return false
+      }
       return g.items.some((it) => {
         if (angle && it.角度 !== angle) return false
         if (
@@ -94,15 +130,18 @@ function PosesPage() {
           !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${localSearchText([poseName(it), it.分类, it.体系])}`
             .toLowerCase()
             .includes(q)
-        )
+        ) {
           return false
+        }
         return true
       })
     })
-  }, [baseGroups, activeLine, category, angle, q])
+  }, [scope, baseGroups, activeLine, category, angle, q, favoriteRefKeys])
 
   const filteredSingles = useMemo(() => {
+    if (scope === 'mine') return []
     return baseItems.filter((it) => {
+      if (scope === 'fav' && !favoriteRefKeys.includes(`builtin:${it.id}`)) return false
       if (activeLine && it.体系 !== activeLine) return false
       if (category !== 'all' && it.分类 !== category) return false
       if (angle && it.角度 !== angle) return false
@@ -111,13 +150,15 @@ function PosesPage() {
         !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${localSearchText([poseName(it), it.分类, it.体系])}`
           .toLowerCase()
           .includes(q)
-      )
+      ) {
         return false
+      }
       return true
     })
-  }, [baseItems, activeLine, category, angle, q])
+  }, [scope, baseItems, activeLine, category, angle, q, favoriteRefKeys])
 
   const resetFilters = () => {
+    setScope('all')
     setLine('')
     setCategory('all')
     setAngle('')
@@ -157,25 +198,28 @@ function PosesPage() {
     return group.order[0]
   }
 
-  const handleSetDefaultPose = async (item: PoseItem) => {
-    const refKey = `builtin:${item.id}`
+  const handleSetDefaultPoseRef = async (refKey: string, label: string) => {
     try {
+      setOverridePoseRefKey(null)
       await updateAtelierSettings({ defaultPoseRef: refKey })
-      toast.success(t('已设「{name}」为试穿默认', { name: poseName(item) }))
+      toast.success(t('已设「{name}」为试穿默认', { name: label }))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('设置默认失败'))
     }
   }
 
-  const handleUsePoseInTryOn = (item: PoseItem) => {
-    setOverridePoseRefKey(`builtin:${item.id}`)
-    togglePose(item)
+  const handleUseOnceInTryOn = (refKey: string, label: string, builtinItem?: PoseItem) => {
+    setOverridePoseRefKey(refKey)
+    if (builtinItem) {
+      togglePose(builtinItem)
+    }
+    setViewer(null)
+    setDetailUserRef(null)
     void navigate({ to: '/studio' })
-    toast.success(t('已带入「{name}」至 AI 试穿', { name: poseName(item) }))
+    toast.success(t('已带入「{name}」至 AI 试穿', { name: label }))
   }
 
-  const handleToggleFav = async (item: PoseItem) => {
-    const refKey = `builtin:${item.id}`
+  const handleToggleFav = async (refKey: string) => {
     try {
       await toggleReferenceFavorite(refKey, 'poses')
       await queryClient.invalidateQueries({ queryKey: referencesQuery().queryKey })
@@ -184,7 +228,28 @@ function PosesPage() {
     }
   }
 
-  const totalCount = viewMode === 'group' ? filteredGroups.length : filteredSingles.length
+  const handleDeleteUserRef = async (id: string) => {
+    try {
+      await deleteUserReference(id)
+      setDetailUserRef(null)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: referencesQuery().queryKey }),
+        queryClient.invalidateQueries({ queryKey: ['atelier', 'settings'] }),
+      ])
+      toast.success(t('已移除参考图'))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('删除参考图失败'))
+    }
+  }
+
+  const totalBuiltinCount = viewMode === 'group' ? filteredGroups.length : filteredSingles.length
+  const favCount = useMemo(
+    () =>
+      userPoses.filter((r) => favoriteRefKeys.includes(`user:${r.id}`)).length +
+      baseItems.filter((p) => favoriteRefKeys.includes(`builtin:${p.id}`)).length,
+    [userPoses, baseItems, favoriteRefKeys],
+  )
+  const extraFilterCount = (category !== 'all' ? 1 : 0) + (angle ? 1 : 0) + (poseDepthMode ? 1 : 0)
 
   return (
     <GallerySubheader
@@ -200,188 +265,275 @@ function PosesPage() {
         </button>
       }
     >
-      {/* White-model / Depth + Group / Single toggles */}
+      {/* Primary Row: Scope + Search + Filter toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="eyebrow">
-          {t('内置动作姿势库 ({n})', { n: baseItems.length })}
-        </span>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-lg border border-border/70 bg-muted p-0.5">
-            <button
-              type="button"
-              onClick={() => setPoseDepthMode(false)}
-              className={cn(
-                'rounded-md px-2.5 py-1 text-xs font-medium transition',
-                !poseDepthMode
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {t('素体白模')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setPoseDepthMode(true)}
-              className={cn(
-                'rounded-md px-2.5 py-1 text-xs font-medium transition',
-                poseDepthMode
-                  ? 'bg-primary text-primary-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {t('深度图 (Depth)')}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant={viewMode === 'group' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => {
-                setViewMode('group')
-                setShown(60)
-              }}
-            >
-              {t('分组')}
-            </Button>
-            <Button
-              variant={viewMode === 'single' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => {
-                setViewMode('single')
-                setShown(96)
-              }}
-            >
-              {t('单张')}
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      {/* System Pills */}
-      <div className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:pb-0">
-        <button
-          type="button"
-          onClick={() => {
-            setLine('')
-            setCategory('all')
-            setShown(60)
-          }}
-          className={cn(
-            'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
-            activeLine === ''
-              ? 'bg-primary text-primary-foreground'
-              : 'bg-muted text-muted-foreground hover:text-foreground',
-          )}
-        >
-          {t('全部')} ({baseItems.length})
-        </button>
-        {visibleLines.map((l) => {
-          const cnt = data.items.filter((x) => x.体系 === l).length
-          const isNsfw = isNsfwPoseSystem(l)
-          return (
-            <button
-              key={l}
-              type="button"
-              onClick={() => {
-                setLine(l)
-                setCategory('all')
-                setShown(60)
-              }}
-              className={cn(
-                'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
-                activeLine === l
-                  ? 'bg-primary text-primary-foreground'
-                  : 'bg-muted text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {term(l)} ({cnt})
-              {isNsfw ? ' · 18+' : ''}
-            </button>
-          )
-        })}
-      </div>
-
-      {/* Search & Filter */}
-      <div className="grid gap-3 rounded-[22px] bg-muted p-4 @xl/main:grid-cols-2 @4xl/main:grid-cols-[minmax(0,1fr)_200px_minmax(0,auto)_auto]">
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value)
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className={`chip-btn sm ${scope === 'all' ? 'is-active' : ''}`}
+            onClick={() => {
+              setScope('all')
               setShown(60)
             }}
-            placeholder={t('搜索姿势名称、编号 (如 P001)、分类或 ID…')}
-            className="bg-background pl-9"
-          />
+          >
+            {t('全部')} ({userPoses.length + baseItems.length})
+          </button>
+          <button
+            type="button"
+            className={`chip-btn sm ${scope === 'mine' ? 'is-active' : ''}`}
+            onClick={() => {
+              setScope('mine')
+              setShown(60)
+            }}
+          >
+            {t('我的上传')} ({userPoses.length})
+          </button>
+          <button
+            type="button"
+            className={`chip-btn sm ${scope === 'fav' ? 'is-active' : ''}`}
+            onClick={() => {
+              setScope('fav')
+              setShown(60)
+            }}
+          >
+            {t('已收藏')} ({favCount})
+          </button>
         </div>
 
-        <Select
-          value={category}
-          onValueChange={(v) => {
-            setCategory(v)
-            setShown(60)
-          }}
-        >
-          <SelectTrigger className="w-full bg-background">
-            <SelectValue placeholder={t('动作分类')} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t('全部动作分类')}</SelectItem>
-            {categories.map((c) => (
-              <SelectItem key={c} value={c}>
-                {term(c)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-background p-1">
-          {['', ...ANGLES].map((a) => (
-            <button
-              key={a || 'all'}
-              type="button"
-              onClick={() => {
-                setAngle(a)
+        <div className="flex flex-1 items-center justify-end gap-2 sm:flex-initial">
+          <div className="relative min-w-[160px] flex-1 sm:w-56 sm:flex-initial">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value)
                 setShown(60)
               }}
-              className={cn(
-                'shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition',
-                angle === a
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {a ? term(a) : t('全部视角')}
-            </button>
-          ))}
+              placeholder={t('搜姿势名称 / P001 / 分类…')}
+              className="h-8 bg-background pl-8 text-xs"
+            />
+          </div>
+          <button
+            type="button"
+            className={`chip-btn sm shrink-0 ${filtersOpen || extraFilterCount > 0 ? 'is-active' : ''}`}
+            onClick={() => setFiltersOpen((v) => !v)}
+          >
+            <FilterIcon className="size-3" />
+            {t('筛选')}
+            {extraFilterCount > 0 && ` (${extraFilterCount})`}
+          </button>
         </div>
-
-        <Button variant="ghost" size="sm" onClick={resetFilters} className="h-9">
-          <RotateCcwIcon className="size-3.5" />
-          {t('重置')}
-        </Button>
       </div>
 
-      {/* Grid */}
-      {totalCount === 0 ? (
+      {/* Horizontal System Pills */}
+      {scope !== 'mine' && (
+        <div className="catalog-filter-row">
+          <button
+            type="button"
+            className={`chip-btn sm ${activeLine === '' ? 'is-active' : ''}`}
+            onClick={() => {
+              setLine('')
+              setCategory('all')
+              setShown(60)
+            }}
+          >
+            {t('全部体系')} ({baseItems.length})
+          </button>
+          {visibleLines.map((l) => {
+            const cnt = data.items.filter((x) => x.体系 === l).length
+            const isNsfw = isNsfwPoseSystem(l)
+            return (
+              <button
+                key={l}
+                type="button"
+                className={`chip-btn sm ${activeLine === l ? 'is-active' : ''}`}
+                onClick={() => {
+                  setLine(l)
+                  setCategory('all')
+                  setShown(60)
+                }}
+              >
+                {term(l)} ({cnt}){isNsfw ? ' · 18+' : ''}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Collapsible Filter Tray */}
+      {filtersOpen && (
+        <div className="gallery-filter-tray space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                className={`chip-btn sm ${!poseDepthMode ? 'is-active' : ''}`}
+                onClick={() => setPoseDepthMode(false)}
+              >
+                {t('素体白模')}
+              </button>
+              <button
+                type="button"
+                className={`chip-btn sm ${poseDepthMode ? 'is-active' : ''}`}
+                onClick={() => setPoseDepthMode(true)}
+              >
+                {t('深度图 (Depth)')}
+              </button>
+              <span className="mx-0.5 text-[var(--border-strong)]">|</span>
+              <button
+                type="button"
+                className={`chip-btn sm ${viewMode === 'group' ? 'is-active' : ''}`}
+                onClick={() => {
+                  setViewMode('group')
+                  setShown(60)
+                }}
+              >
+                {t('分组')}
+              </button>
+              <button
+                type="button"
+                className={`chip-btn sm ${viewMode === 'single' ? 'is-active' : ''}`}
+                onClick={() => {
+                  setViewMode('single')
+                  setShown(96)
+                }}
+              >
+                {t('单张')}
+              </button>
+            </div>
+
+            <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={resetFilters}>
+              <RotateCcwIcon className="size-3" />
+              {t('重置')}
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={category}
+              onValueChange={(v) => {
+                setCategory(v)
+                setShown(60)
+              }}
+            >
+              <SelectTrigger className="h-8 w-44 bg-background text-xs">
+                <SelectValue placeholder={t('动作分类')} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('全部动作分类')}</SelectItem>
+                {categories.map((c) => (
+                  <SelectItem key={c} value={c}>
+                    {term(c)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {['', ...ANGLES].map((a) => (
+                <button
+                  key={a || 'all'}
+                  type="button"
+                  onClick={() => {
+                    setAngle(a)
+                    setShown(60)
+                  }}
+                  className={`chip-btn sm ${angle === a ? 'is-active' : ''}`}
+                >
+                  {a ? term(a) : t('全部视角')}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified User + Built-in Poses Grid */}
+      {filteredUserRefs.length === 0 && totalBuiltinCount === 0 ? (
         <EmptyState
           title={t('没有找到匹配的姿势')}
-          description={t('试试更换搜索词或重置筛选条件')}
+          description={t('试试更换搜索词、切换筛选，或上传你自己的参考姿势')}
         />
       ) : viewMode === 'group' ? (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          {filteredUserRefs.map((ref) => {
+            const refKey = `user:${ref.id}`
+            const isDefault = settings.defaultPoseRef === refKey
+            const isFav = favoriteRefKeys.includes(refKey)
+            return (
+              <div
+                key={ref.id}
+                className={cn(
+                  'group flex flex-col overflow-hidden rounded-[20px] bg-muted p-2 transition hover:-translate-y-0.5 hover:shadow-md',
+                  isDefault && 'ring-2 ring-[var(--ink-primary)]',
+                )}
+              >
+                <div
+                  onClick={() => setDetailUserRef(ref)}
+                  className="relative aspect-3/4 cursor-zoom-in overflow-hidden rounded-2xl bg-background"
+                >
+                  <img
+                    src={ref.assetContentUrl}
+                    alt={ref.title}
+                    loading="lazy"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                  <div className="absolute inset-x-2 top-2 flex items-center justify-between gap-1">
+                    <span className="rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      {isDefault ? t('当前默认') : t('我的上传')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void handleToggleFav(refKey)
+                      }}
+                      className={cn(
+                        'grid size-7 place-items-center rounded-full bg-white/90 shadow-xs transition',
+                        isFav ? 'text-rose-600' : 'text-zinc-500',
+                      )}
+                      aria-label={t('收藏')}
+                    >
+                      <HeartIcon className={cn('size-3.5', isFav && 'fill-current')} />
+                    </button>
+                  </div>
+                </div>
+                <div className="px-1.5 pt-2.5 pb-1.5">
+                  <div className="line-clamp-2 min-h-[34px] text-xs leading-snug font-semibold">
+                    {ref.title}
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                    <span className="truncate">{ref.subtitle || t('个人上传姿势')}</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleSetDefaultPoseRef(refKey, ref.title)}
+                      className={cn(
+                        'shrink-0 rounded-full px-2.5 py-1 text-[10px] font-medium transition',
+                        isDefault
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-background text-foreground hover:bg-primary/10',
+                      )}
+                    >
+                      {isDefault ? t('当前默认') : t('设为默认')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+
           {filteredGroups.slice(0, shown).map((group, gIdx) => {
             const item = getActiveGroupItem(group)
-            const picked = recipe.pose?.id === item.id
             const refKey = `builtin:${item.id}`
             const isDefault = settings.defaultPoseRef === refKey
             const isFav = favoriteRefKeys.includes(refKey)
             return (
               <div
                 key={group.key}
-                className="group flex flex-col overflow-hidden rounded-[20px] bg-muted p-2 transition hover:-translate-y-0.5 hover:shadow-md"
+                className={cn(
+                  'group flex flex-col overflow-hidden rounded-[20px] bg-muted p-2 transition hover:-translate-y-0.5 hover:shadow-md',
+                  isDefault && 'ring-2 ring-[var(--ink-primary)]',
+                )}
               >
                 <div
                   onClick={() => setViewer({ groupIndex: gIdx, item })}
@@ -409,13 +561,13 @@ function PosesPage() {
                   )}
                   <div className="absolute inset-x-2 top-2 flex items-center justify-between gap-1">
                     <span className="rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      {isDefault ? t('试穿默认') : group.number}
+                      {isDefault ? t('当前默认') : group.number}
                     </span>
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation()
-                        void handleToggleFav(item)
+                        void handleToggleFav(refKey)
                       }}
                       className={cn(
                         'grid size-7 place-items-center rounded-full bg-white/90 shadow-xs transition',
@@ -426,33 +578,19 @@ function PosesPage() {
                       <HeartIcon className={cn('size-3.5', isFav && 'fill-current')} />
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      handleUsePoseInTryOn(item)
-                    }}
-                    className={cn(
-                      'absolute bottom-2 left-2 flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white shadow transition',
-                      picked ? 'bg-emerald-600' : 'bg-black/75 hover:bg-primary',
-                    )}
-                  >
-                    {picked ? <CheckIcon className="size-3" /> : <SparklesIcon className="size-3" />}
-                    {t('去试穿')}
-                  </button>
                 </div>
 
                 <div className="px-1.5 pt-2.5 pb-1.5">
-                  <div className="line-clamp-2 min-h-[36px] text-xs leading-snug font-semibold">
+                  <div className="line-clamp-2 min-h-[34px] text-xs leading-snug font-semibold">
                     {poseName(group)}
                   </div>
-                  <div className="mt-1 flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                  <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
                     <span className="truncate">{term(group.system)}</span>
                     <button
                       type="button"
-                      onClick={() => void handleSetDefaultPose(item)}
+                      onClick={() => void handleSetDefaultPoseRef(refKey, poseName(item))}
                       className={cn(
-                        'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium transition',
+                        'shrink-0 rounded-full px-2.5 py-1 text-[10px] font-medium transition',
                         isDefault
                           ? 'bg-primary text-primary-foreground'
                           : 'bg-background text-foreground hover:bg-primary/10',
@@ -463,7 +601,6 @@ function PosesPage() {
                   </div>
                 </div>
 
-                {/* 5 Angle Thumbnails */}
                 <div className="mt-auto grid grid-cols-5 gap-1 pt-1">
                   {ANGLES.map((ang) => {
                     const angItem = group.angles[ang]
@@ -500,9 +637,74 @@ function PosesPage() {
           })}
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+          {filteredUserRefs.map((ref) => {
+            const refKey = `user:${ref.id}`
+            const isDefault = settings.defaultPoseRef === refKey
+            const isFav = favoriteRefKeys.includes(refKey)
+            return (
+              <div
+                key={ref.id}
+                className={cn(
+                  'group flex flex-col overflow-hidden rounded-[20px] bg-muted p-2 transition hover:-translate-y-0.5 hover:shadow-md',
+                  isDefault && 'ring-2 ring-[var(--ink-primary)]',
+                )}
+              >
+                <div
+                  onClick={() => setDetailUserRef(ref)}
+                  className="relative aspect-3/4 cursor-zoom-in overflow-hidden rounded-2xl bg-background"
+                >
+                  <img
+                    src={ref.assetContentUrl}
+                    alt={ref.title}
+                    loading="lazy"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                  <div className="absolute inset-x-2 top-2 flex items-center justify-between gap-1">
+                    <span className="rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      {isDefault ? t('当前默认') : t('我的上传')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void handleToggleFav(refKey)
+                      }}
+                      className={cn(
+                        'grid size-7 place-items-center rounded-full bg-white/90 shadow-xs transition',
+                        isFav ? 'text-rose-600' : 'text-zinc-500',
+                      )}
+                      aria-label={t('收藏')}
+                    >
+                      <HeartIcon className={cn('size-3.5', isFav && 'fill-current')} />
+                    </button>
+                  </div>
+                </div>
+                <div className="px-1.5 pt-2 pb-1">
+                  <div className="line-clamp-2 text-xs font-semibold">{ref.title}</div>
+                  <div className="mt-1.5 flex items-center justify-between gap-1">
+                    <span className="truncate font-mono text-[10px] text-muted-foreground">
+                      {t('我的上传')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleSetDefaultPoseRef(refKey, ref.title)}
+                      className={cn(
+                        'shrink-0 rounded-full px-2.5 py-1 text-[10px] font-medium transition',
+                        isDefault
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-background text-foreground',
+                      )}
+                    >
+                      {isDefault ? t('当前默认') : t('设为默认')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+
           {filteredSingles.slice(0, shown).map((item) => {
-            const picked = recipe.pose?.id === item.id
             const gIdx = filteredGroups.findIndex((g) => g.items.some((x) => x.id === item.id))
             const refKey = `builtin:${item.id}`
             const isDefault = settings.defaultPoseRef === refKey
@@ -510,7 +712,10 @@ function PosesPage() {
             return (
               <div
                 key={item.id}
-                className="group flex flex-col overflow-hidden rounded-[20px] bg-muted p-2 transition hover:-translate-y-0.5 hover:shadow-md"
+                className={cn(
+                  'group flex flex-col overflow-hidden rounded-[20px] bg-muted p-2 transition hover:-translate-y-0.5 hover:shadow-md',
+                  isDefault && 'ring-2 ring-[var(--ink-primary)]',
+                )}
               >
                 <div
                   onClick={() => setViewer({ groupIndex: Math.max(0, gIdx), item })}
@@ -524,13 +729,13 @@ function PosesPage() {
                   />
                   <div className="absolute inset-x-2 top-2 flex items-center justify-between gap-1">
                     <span className="rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      {isDefault ? t('试穿默认') : item.姿势编号}
+                      {isDefault ? t('当前默认') : item.姿势编号}
                     </span>
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation()
-                        void handleToggleFav(item)
+                        void handleToggleFav(refKey)
                       }}
                       className={cn(
                         'grid size-7 place-items-center rounded-full bg-white/90 shadow-xs transition',
@@ -541,32 +746,18 @@ function PosesPage() {
                       <HeartIcon className={cn('size-3.5', isFav && 'fill-current')} />
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      handleUsePoseInTryOn(item)
-                    }}
-                    className={cn(
-                      'absolute bottom-2 left-2 flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white shadow transition',
-                      picked ? 'bg-emerald-600' : 'bg-black/75 hover:bg-primary',
-                    )}
-                  >
-                    {picked ? <CheckIcon className="size-3" /> : <SparklesIcon className="size-3" />}
-                    {t('去试穿')}
-                  </button>
                 </div>
                 <div className="px-1.5 pt-2 pb-1">
                   <div className="line-clamp-2 text-xs font-semibold">{poseName(item)}</div>
-                  <div className="mt-1 flex items-center justify-between gap-1">
+                  <div className="mt-1.5 flex items-center justify-between gap-1">
                     <span className="truncate font-mono text-[10px] text-muted-foreground">
                       {item.id}
                     </span>
                     <button
                       type="button"
-                      onClick={() => void handleSetDefaultPose(item)}
+                      onClick={() => void handleSetDefaultPoseRef(refKey, poseName(item))}
                       className={cn(
-                        'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium transition',
+                        'shrink-0 rounded-full px-2.5 py-1 text-[10px] font-medium transition',
                         isDefault
                           ? 'bg-primary text-primary-foreground'
                           : 'bg-background text-foreground',
@@ -582,28 +773,83 @@ function PosesPage() {
         </div>
       )}
 
-      {shown < totalCount && (
+      {shown < totalBuiltinCount && (
         <div className="flex justify-center pt-2">
           <Button variant="outline" onClick={() => setShown((s) => s + 60)}>
             {t('加载更多（剩余 {n} {unit}）', {
-              n: totalCount - shown,
+              n: totalBuiltinCount - shown,
               unit: viewMode === 'group' ? t('组') : t('张'),
             })}
           </Button>
         </div>
       )}
 
-      {/* High-Res Viewer Dialog */}
+      {/* User Pose Reference Dialog */}
+      <Dialog open={Boolean(detailUserRef)} onOpenChange={(o) => !o && setDetailUserRef(null)}>
+        <DialogContent className="max-h-[90dvh] w-[95vw] max-w-3xl overflow-y-auto p-0 sm:max-w-3xl">
+          {detailUserRef &&
+            (() => {
+              const refKey = `user:${detailUserRef.id}`
+              const isDefault = settings.defaultPoseRef === refKey
+              return (
+                <div className="grid md:grid-cols-[1fr_280px]">
+                  <div className="flex max-h-[75dvh] items-center justify-center bg-muted/60 p-4">
+                    <ZoomViewport
+                      imageUrl={detailUserRef.assetContentUrl}
+                      alt={detailUserRef.title}
+                      className="min-h-0 h-[55dvh]"
+                    />
+                  </div>
+                  <div className="flex flex-col justify-between gap-4 border-t p-5 md:border-t-0 md:border-l">
+                    <div className="space-y-3">
+                      <DialogHeader>
+                        <div className="flex items-center gap-2">
+                          <Badge>{t('我的上传')}</Badge>
+                          {isDefault && <Badge variant="secondary">{t('当前默认')}</Badge>}
+                        </div>
+                        <DialogTitle className="mt-2 text-base">{detailUserRef.title}</DialogTitle>
+                        <p className="text-xs text-muted-foreground">
+                          {detailUserRef.subtitle || t('个人上传姿势')}
+                        </p>
+                      </DialogHeader>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Button onClick={() => void handleSetDefaultPoseRef(refKey, detailUserRef.title)}>
+                        {isDefault ? t('当前已设默认') : t('设为试穿默认')}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => handleUseOnceInTryOn(refKey, detailUserRef.title)}
+                      >
+                        <SparklesIcon className="size-4" />
+                        {t('仅本次带入试穿')}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => void handleDeleteUserRef(detailUserRef.id)}
+                      >
+                        <Trash2Icon className="size-4" />
+                        {t('移除上传')}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )
+            })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* Built-in Pose Viewer Dialog */}
       <Dialog open={Boolean(viewer)} onOpenChange={(o) => !o && setViewer(null)}>
         <DialogContent className="max-h-[90dvh] w-[95vw] max-w-4xl overflow-y-auto p-0 sm:max-w-4xl">
           {viewer &&
             (() => {
               const grp = filteredGroups[viewer.groupIndex]
               const it = viewer.item
-              const picked =
-                recipe.pose?.id === it.id && Boolean(recipe.pose?.useDepth) === poseDepthMode
               const activeImgPath = poseImagePath(it, poseDepthMode)
-              const isDefault = settings.defaultPoseRef === `builtin:${it.id}`
+              const refKey = `builtin:${it.id}`
+              const isDefault = settings.defaultPoseRef === refKey
               return (
                 <div className="grid md:grid-cols-[1fr_300px]">
                   <div className="relative flex max-h-[78dvh] min-h-[min(360px,65dvh)] items-center justify-center bg-muted/60 p-4">
@@ -751,30 +997,15 @@ function PosesPage() {
                     </div>
 
                     <div className="flex flex-col gap-2">
-                      <Button onClick={() => handleUsePoseInTryOn(it)}>
+                      <Button onClick={() => void handleSetDefaultPoseRef(refKey, poseName(it))}>
+                        {isDefault ? t('当前已设默认') : t('设为试穿默认')}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => handleUseOnceInTryOn(refKey, poseName(it), it)}
+                      >
                         <SparklesIcon className="size-4" />
-                        {t('去试穿')}
-                      </Button>
-                      <Button
-                        variant={isDefault ? 'secondary' : 'outline'}
-                        onClick={() => void handleSetDefaultPose(it)}
-                      >
-                        {isDefault ? t('当前默认') : t('设为默认')}
-                      </Button>
-                      <Button
-                        onClick={() => togglePose(it)}
-                        variant={picked ? 'secondary' : 'outline'}
-                      >
-                        {picked ? (
-                          <CheckIcon className="size-4" />
-                        ) : (
-                          <PlusIcon className="size-4" />
-                        )}
-                        {picked
-                          ? t('已在角色配方中（点击移除）')
-                          : t('加入角色配方（{mode}）', {
-                              mode: poseDepthMode ? t('深度图') : t('白模'),
-                            })}
+                        {t('仅本次带入试穿')}
                       </Button>
                       <div className="grid grid-cols-2 gap-2">
                         <Button variant="outline" size="sm" asChild>

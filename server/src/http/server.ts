@@ -23,7 +23,7 @@ import {
   type SubRouter,
 } from './httpUtils.js';
 
-const MAX_DECODED_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_DECODED_IMAGE_BYTES = 50 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = MAX_DECODED_IMAGE_BYTES + 128 * 1024;
 const VALID_ASSET_KINDS = new Set<AssetKind>(['wardrobe', 'reference', 'generated']);
 
@@ -394,7 +394,7 @@ async function handleAssetUpload(
       throw httpError(400, 'EMPTY_INPUT', 'Uploaded file is empty');
     }
     if (parsed.bytes.byteLength > MAX_DECODED_IMAGE_BYTES) {
-      throw httpError(413, 'MAX_SIZE_EXCEEDED', 'Decoded image exceeds the 12 MiB limit');
+      throw httpError(413, 'MAX_SIZE_EXCEEDED', 'Decoded image exceeds the 50 MiB limit');
     }
     fileBytes = parsed.bytes;
     filename = parsed.filename;

@@ -39,7 +39,7 @@ import type { ImagePassMode, ImageProviderId } from '@/types/gallery'
 import type { RenderQualityTier } from '@/types/render'
 import type { RenderDispatchMode } from '@/types/atelier'
 import type { UserProfile } from '@/lib/garmentMeta'
-import { canUseLiveCamera } from '@/lib/imageUpload'
+import { canUseLiveCamera, MAX_RAW_UPLOAD_BYTES } from '@/lib/imageUpload'
 
 export const Route = createFileRoute('/settings')({
   staticData: { title: '偏好设置' },
@@ -221,6 +221,10 @@ function SettingsPage() {
 
   const handleUploadAvatarFace = async (file: File | undefined) => {
     if (!file) return
+    if (file.size > MAX_RAW_UPLOAD_BYTES) {
+      toast.error(t('图片超过 50MB 限制'))
+      return
+    }
     try {
       const asset = await uploadAsset(file, {
         kind: 'reference',

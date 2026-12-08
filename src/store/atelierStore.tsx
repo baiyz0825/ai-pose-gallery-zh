@@ -48,6 +48,7 @@ import { portraitStyle, portraitTitle, poseName } from '@/i18n'
 import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
 import { resolveReferenceAssetId } from '@/lib/referenceAssets'
 import {
+  type ActivePresetCostume,
   buildReferenceChoices,
   type PendingTryOnContext,
   type RequestTryOnOptions,
@@ -76,7 +77,7 @@ export const QUALITY_META: Record<
   hd: { label: '杂志高清', cost: 4, eta: '约 45 秒', desc: '细节精修 · 适合收藏与分享' },
 }
 
-export type { PendingTryOnContext, ResolvedReferenceSummary }
+export type { ActivePresetCostume, PendingTryOnContext, ResolvedReferenceSummary }
 
 export interface TryOnStudioRunState {
   status: 'idle' | 'running' | 'done' | 'failed'
@@ -155,6 +156,9 @@ interface AtelierContextValue {
   ) => void
   sourceOutfitId?: string
   sourceOutfitVersionId?: string
+  activePresetCostume: ActivePresetCostume | null
+  applyPresetCostume: (preset: ActivePresetCostume | null) => void
+  clearPresetCostume: () => void
   confirmTryOnOpen: boolean
   setConfirmTryOnOpen: (open: boolean) => void
   tweakTryOnInStudio: () => void
@@ -182,6 +186,7 @@ interface AtelierContextValue {
     items?: WardrobeItem[]
     outfitId?: string
     outfitVersionId?: string
+    presetCostume?: ActivePresetCostume | null
     dispatchMode?: RenderDispatchMode
   }) => Promise<void>
   cancelActiveRender: () => Promise<void>
@@ -232,6 +237,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
   const [boardTransforms, setBoardTransforms] = useState<Record<string, BoardTransform>>({})
   const [sourceOutfitId, setSourceOutfitId] = useState<string | undefined>(undefined)
   const [sourceOutfitVersionId, setSourceOutfitVersionId] = useState<string | undefined>(undefined)
+  const [activePresetCostume, setActivePresetCostume] = useState<ActivePresetCostume | null>(null)
   const initializedSelectionRef = useRef(false)
 
   // Seed initial valid compose selection once wardrobe arrives
@@ -290,12 +296,25 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     [histIdx],
   )
 
+  const applyPresetCostume = useCallback((preset: ActivePresetCostume | null) => {
+    setActivePresetCostume(preset)
+    if (preset) {
+      setSourceOutfitId(undefined)
+      setSourceOutfitVersionId(undefined)
+    }
+  }, [])
+
+  const clearPresetCostume = useCallback(() => {
+    setActivePresetCostume(null)
+  }, [])
+
   const applySelection = useCallback(
     (
       itemIds: string[],
       options?: { outfitId?: string; outfitVersionId?: string; recordHistory?: boolean },
     ) => {
       const validIds = itemIds.filter((id) => activeWardrobe.some((item) => item.id === id))
+      setActivePresetCostume(null)
       setSourceOutfitId(options?.outfitId)
       setSourceOutfitVersionId(options?.outfitVersionId)
       if (options?.recordHistory === false) {
@@ -345,6 +364,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       } else if (reason === 'dress_replaced_separates') {
         toast.info(t('已切换连衣裙，自动收起上下装'))
       }
+      setActivePresetCostume(null)
       setSourceOutfitId(undefined)
       setSourceOutfitVersionId(undefined)
       pushSelection(nextIds)
@@ -790,7 +810,9 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const tweakTryOnInStudio = useCallback(() => {
-    if (pendingTryOn) {
+    if (pendingTryOn?.presetCostume) {
+      applyPresetCostume(pendingTryOn.presetCostume)
+    } else if (pendingTryOn) {
       applySelection(
         pendingTryOn.items.map((i) => i.id),
         {
@@ -803,7 +825,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     setConfirmTryOnOpen(false)
     setPendingTryOn(null)
     void navigate({ to: '/studio' })
-  }, [applySelection, navigate, pendingTryOn])
+  }, [applyPresetCostume, applySelection, navigate, pendingTryOn])
 
   const requestTryOn = useCallback(
     (options?: RequestTryOnOptions) => {
@@ -812,16 +834,24 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         activeWardrobe,
         sourceOutfitId,
         sourceOutfitVersionId,
+        activePresetCostume,
         outfits: outfitsQueryRes.data ?? [],
       })
-      if (resolved.items.length === 0) {
+      if (resolved.items.length === 0 && !resolved.presetCostume) {
         toast.info(t('请先在搭配台选择至少一件衣物'))
         return
       }
       setPendingTryOn(resolved)
       setConfirmTryOnOpen(true)
     },
-    [activeItems, activeWardrobe, outfitsQueryRes.data, sourceOutfitId, sourceOutfitVersionId],
+    [
+      activeItems,
+      activePresetCostume,
+      activeWardrobe,
+      outfitsQueryRes.data,
+      sourceOutfitId,
+      sourceOutfitVersionId,
+    ],
   )
 
   const startAiTryOn = useCallback(
@@ -832,6 +862,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       items?: WardrobeItem[]
       outfitId?: string
       outfitVersionId?: string
+      presetCostume?: ActivePresetCostume | null
       dispatchMode?: RenderDispatchMode
     }) => {
       const q = options?.quality ?? selectedQuality
@@ -842,18 +873,20 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
       }
       const pendingSnap = pendingTryOn
       const resolved =
-        options?.items !== undefined
+        options?.items !== undefined || options?.presetCostume !== undefined
           ? resolvePendingTryOnContext(
               {
                 items: options.items,
                 outfitId: options.outfitId,
                 outfitVersionId: options.outfitVersionId,
+                presetCostume: options.presetCostume ?? undefined,
               },
               {
                 activeItems,
                 activeWardrobe,
                 sourceOutfitId,
                 sourceOutfitVersionId,
+                activePresetCostume,
                 outfits: outfitsQueryRes.data ?? [],
               },
             )
@@ -869,12 +902,14 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
                   activeWardrobe,
                   sourceOutfitId,
                   sourceOutfitVersionId,
+                  activePresetCostume,
                   outfits: outfitsQueryRes.data ?? [],
                 },
               )
 
       const items = resolved.items
-      if (items.length === 0) {
+      const preset = resolved.presetCostume ?? null
+      if (items.length === 0 && !preset) {
         toast.error(t('请先选择要试穿的衣物'))
         return
       }
@@ -883,7 +918,9 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      if (pendingSnap || options?.items !== undefined) {
+      if (preset) {
+        applyPresetCostume(preset)
+      } else if (pendingSnap || options?.items !== undefined) {
         applySelection(
           items.map((i) => i.id),
           {
@@ -909,13 +946,21 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
           : undefined
         const resolvedPrompt =
           options?.prompt?.trim() ||
-          buildTryOnPromptClient(items, {
-            scene: matchedOutfit?.scene,
-            scenePreset: selectedScenePreset,
-            userProfile: settings.userProfile,
-            outfitPrompt: matchedOutfit?.aggregatedMeta?.outfitPrompt,
-            poseMode: selectedPoseMode,
-          })
+          (preset
+            ? buildTryOnPromptClient([], {
+                scene: preset.category,
+                scenePreset: selectedScenePreset,
+                userProfile: settings.userProfile,
+                outfitPrompt: preset.prompt || preset.title,
+                poseMode: selectedPoseMode,
+              })
+            : buildTryOnPromptClient(items, {
+                scene: matchedOutfit?.scene,
+                scenePreset: selectedScenePreset,
+                userProfile: settings.userProfile,
+                outfitPrompt: matchedOutfit?.aggregatedMeta?.outfitPrompt,
+                poseMode: selectedPoseMode,
+              }))
         const seedNumber =
           options?.seed ??
           (Number.isSafeInteger(Number(studioRun.seed)) && Number(studioRun.seed) > 0
@@ -932,7 +977,20 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
         }
 
         let payload
-        if (targetOutfitId && targetOutfitVersionId) {
+        if (preset) {
+          const presetAssetId = await resolveReferenceAssetId(
+            {
+              refKey: preset.refKey,
+              imageUrl: preset.imageUrl,
+              assetId: preset.assetId,
+            },
+            { queryClient },
+          )
+          payload = {
+            ...basePayload,
+            wardrobeAssetId: presetAssetId,
+          }
+        } else if (targetOutfitId && targetOutfitVersionId) {
           payload = {
             ...basePayload,
             outfitVersionId: targetOutfitVersionId,
@@ -1005,9 +1063,11 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     },
     [
       activeItems,
+      activePresetCostume,
       activePoseRef,
       activePortraitRef,
       activeWardrobe,
+      applyPresetCostume,
       applySelection,
       applyTaskViewToState,
       boardTransforms,
@@ -1113,6 +1173,9 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     applySelection,
     sourceOutfitId,
     sourceOutfitVersionId,
+    activePresetCostume,
+    applyPresetCostume,
+    clearPresetCostume,
     confirmTryOnOpen,
     setConfirmTryOnOpen: handleSetConfirmTryOnOpen,
     tweakTryOnInStudio,

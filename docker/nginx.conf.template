@@ -13,7 +13,7 @@ server {
     }
 
     location /api/ {
-        client_max_body_size 15m;
+        client_max_body_size 55m;
         proxy_pass ${BUSINESS_API_URL};
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;

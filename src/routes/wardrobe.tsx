@@ -25,6 +25,7 @@ import {
 import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { OutfitEditorSheet } from '@/components/atelier/OutfitEditorSheet'
+import { PresetCostumesBrowser } from '@/components/atelier/PresetCostumesBrowser'
 import { SmartImportSheet } from '@/components/atelier/SmartImportSheet'
 import { t } from '@/i18n'
 import {
@@ -128,18 +129,25 @@ function todayIsoDate(): string {
 
 export const Route = createFileRoute('/wardrobe')({
   staticData: { title: '衣橱' },
-  validateSearch: (search: Record<string, unknown>): { rail?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { rail?: string; tab?: 'mine' | 'preset' } => ({
     rail: typeof search.rail === 'string' ? search.rail : undefined,
+    tab: search.tab === 'preset' ? 'preset' : search.tab === 'mine' ? 'mine' : undefined,
   }),
   component: WardrobePageRoute,
 })
 
 function WardrobePageRoute() {
   const search = Route.useSearch()
-  return <WardrobeAssetPage initialRail={search.rail || '全部'} />
+  return <WardrobeAssetPage initialRail={search.rail || '全部'} initialTab={search.tab || 'mine'} />
 }
 
-export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: string }) {
+export function WardrobeAssetPage({
+  initialRail = '全部',
+  initialTab = 'mine',
+}: {
+  initialRail?: string
+  initialTab?: 'mine' | 'preset'
+}) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const {
@@ -151,6 +159,7 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
   } = useAtelier()
 
   const [activeRail, setActiveRail] = useState<string>(initialRail)
+  const [outfitSubTab, setOutfitSubTab] = useState<'mine' | 'preset'>(initialTab)
   const [statusFilter, setStatusFilter] = useState<WardrobeFilterStatus>('active')
   const [outfitSceneFilter, setOutfitSceneFilter] = useState<string>('全部')
   const [seasonFilter, setSeasonFilter] = useState<'全部' | WardrobeSeason>('全部')
@@ -185,7 +194,10 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
 
   useEffect(() => {
     setActiveRail(initialRail)
-  }, [initialRail])
+    if (initialTab) {
+      setOutfitSubTab(initialTab)
+    }
+  }, [initialRail, initialTab])
 
   useEffect(() => {
     detailItemIdRef.current = detailItem?.id ?? null
@@ -544,81 +556,108 @@ export function WardrobeAssetPage({ initialRail = '全部' }: { initialRail?: st
         <div className="wardrobe-catalog-pane">
           {activeRail === '套装' ? (
             <>
-              <div className="catalog-filter-row">
-                {['全部', '已试穿', '仅原图', '通勤', '约会', '周末', '正式'].map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={`chip-btn sm ${outfitSceneFilter === f ? 'is-active' : ''}`}
-                    onClick={() => setOutfitSceneFilter(f)}
-                  >
-                    {t(f)}
-                  </button>
-                ))}
+              <div className="outfit-subtabs" role="tablist" aria-label={t('套装来源切换')}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={outfitSubTab === 'mine'}
+                  className={`outfit-subtab-btn ${outfitSubTab === 'mine' ? 'is-active' : ''}`}
+                  onClick={() => setOutfitSubTab('mine')}
+                >
+                  {t('我的自组套装 ({n})', { n: outfits.length })}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={outfitSubTab === 'preset'}
+                  className={`outfit-subtab-btn ${outfitSubTab === 'preset' ? 'is-active' : ''}`}
+                  onClick={() => setOutfitSubTab('preset')}
+                >
+                  {t('系统预置套装')}
+                </button>
               </div>
 
-              {filteredOutfits.length === 0 ? (
-                <div className="empty-catalog">
-                  <Icon name="layers" size={26} />
-                  <strong>{t('未找到匹配的套装')}</strong>
-                  <p>{t('试试清空搜索词，或在搭配台组合后一键保存')}</p>
-                </div>
+              {outfitSubTab === 'preset' ? (
+                <PresetCostumesBrowser searchQuery={query} />
               ) : (
-                <div className="catalog-grid">
-                  {filteredOutfits.map((outfit) => {
-                    const outfitItems = resolveOutfitItems(outfit)
-                    return (
-                      <article
-                        key={outfit.id}
-                        className="catalog-card"
-                        onClick={() => {
-                          setOutfitViewMode(outfit.synthesizedImageUrl ? 'synthesized' : 'collage')
-                          setDetailOutfit(outfit)
-                        }}
+                <>
+                  <div className="catalog-filter-row">
+                    {['全部', '已试穿', '仅原图', '通勤', '约会', '周末', '正式'].map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        className={`chip-btn sm ${outfitSceneFilter === f ? 'is-active' : ''}`}
+                        onClick={() => setOutfitSceneFilter(f)}
                       >
-                        <div className="catalog-card-stage is-mannequin-bg is-tight">
-                          {outfit.synthesizedImageUrl ? (
-                            <img src={outfit.synthesizedImageUrl} alt={outfit.name} />
-                          ) : outfitItems.length > 0 ? (
-                            <OutfitCollage items={outfitItems} mode="mannequin" compact />
-                          ) : outfit.canonicalImageUrl ? (
-                            <img src={outfit.canonicalImageUrl} alt={outfit.name} />
-                          ) : null}
-                          <span
-                            className={`catalog-status-tag ${
-                              outfit.tryOnImageUrl ? 'is-tried' : ''
-                            }`}
-                          >
-                            {outfit.tryOnImageUrl
-                              ? t('有试穿图')
-                              : outfit.synthesizedImageUrl
-                                ? t('立体套装')
-                                : t('拼图草稿')}
-                          </span>
-                          <button
-                            type="button"
-                            className={`catalog-heart ${outfit.favorite ? 'is-fav' : ''}`}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              void patchOutfit(outfit.id, { favorite: !outfit.favorite }).then(() =>
-                                queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] }),
-                              )
+                        {t(f)}
+                      </button>
+                    ))}
+                  </div>
+
+                  {filteredOutfits.length === 0 ? (
+                    <div className="empty-catalog">
+                      <Icon name="layers" size={26} />
+                      <strong>{t('未找到匹配的套装')}</strong>
+                      <p>{t('试试清空搜索词，或在搭配台组合后一键保存')}</p>
+                    </div>
+                  ) : (
+                    <div className="catalog-grid">
+                      {filteredOutfits.map((outfit) => {
+                        const outfitItems = resolveOutfitItems(outfit)
+                        return (
+                          <article
+                            key={outfit.id}
+                            className="catalog-card"
+                            onClick={() => {
+                              setOutfitViewMode(outfit.synthesizedImageUrl ? 'synthesized' : 'collage')
+                              setDetailOutfit(outfit)
                             }}
                           >
-                            <Icon name="heart" size={14} filled={Boolean(outfit.favorite)} />
-                          </button>
-                        </div>
-                        <div className="catalog-card-foot">
-                          <strong>{outfit.name}</strong>
-                          <span>
-                            {outfit.tempRange || '18°C – 24°C'} ·{' '}
-                            {t('穿 {n} 次', { n: outfit.wearCount ?? 0 })}
-                          </span>
-                        </div>
-                      </article>
-                    )
-                  })}
-                </div>
+                            <div className="catalog-card-stage is-mannequin-bg is-tight">
+                              {outfit.synthesizedImageUrl ? (
+                                <img src={outfit.synthesizedImageUrl} alt={outfit.name} />
+                              ) : outfitItems.length > 0 ? (
+                                <OutfitCollage items={outfitItems} mode="mannequin" compact />
+                              ) : outfit.canonicalImageUrl ? (
+                                <img src={outfit.canonicalImageUrl} alt={outfit.name} />
+                              ) : null}
+                              <span
+                                className={`catalog-status-tag ${
+                                  outfit.tryOnImageUrl ? 'is-tried' : ''
+                                }`}
+                              >
+                                {outfit.tryOnImageUrl
+                                  ? t('有试穿图')
+                                  : outfit.synthesizedImageUrl
+                                    ? t('立体套装')
+                                    : t('拼图草稿')}
+                              </span>
+                              <button
+                                type="button"
+                                className={`catalog-heart ${outfit.favorite ? 'is-fav' : ''}`}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void patchOutfit(outfit.id, { favorite: !outfit.favorite }).then(() =>
+                                    queryClient.invalidateQueries({ queryKey: ['business', 'outfits'] }),
+                                  )
+                                }}
+                              >
+                                <Icon name="heart" size={14} filled={Boolean(outfit.favorite)} />
+                              </button>
+                            </div>
+                            <div className="catalog-card-foot">
+                              <strong>{outfit.name}</strong>
+                              <span>
+                                {outfit.tempRange || '18°C – 24°C'} ·{' '}
+                                {t('穿 {n} 次', { n: outfit.wearCount ?? 0 })}
+                              </span>
+                            </div>
+                          </article>
+                        )
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </>
           ) : (

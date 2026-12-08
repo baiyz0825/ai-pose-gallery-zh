@@ -4,6 +4,7 @@ import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { t } from '@/i18n'
 import { TRYON_SCENE_PRESETS } from '@/lib/garmentMeta'
 import { QUALITY_META, useAtelier } from '@/store/atelierStore'
+import { referenceImageUrl } from '@/lib/recipeImages'
 import type { RenderDispatchMode } from '@/types/atelier'
 import type { RenderQualityTier } from '@/types/render'
 
@@ -14,6 +15,7 @@ export function TryOnConfirmSheet() {
     tweakTryOnInStudio,
     pendingTryOn,
     activeItems,
+    activePresetCostume,
     settings,
     portraitChoices,
     poseChoices,
@@ -43,6 +45,7 @@ export function TryOnConfirmSheet() {
   if (!confirmTryOnOpen) return null
 
   const items = pendingTryOn?.items ?? activeItems
+  const preset = pendingTryOn?.presetCostume ?? (pendingTryOn ? null : activePresetCostume)
 
   return (
     <div className="sheet-backdrop" onClick={() => !submittingTryOn && setConfirmTryOnOpen(false)}>
@@ -66,15 +69,29 @@ export function TryOnConfirmSheet() {
 
         <div className="confirm-preview-row">
           <div className="confirm-mini-stage is-mannequin-bg">
-            <OutfitCollage items={items} mode="mannequin" compact />
+            {preset ? (
+              <img
+                src={referenceImageUrl(preset.imageUrl)}
+                alt={preset.title}
+                className="h-full w-full object-contain"
+              />
+            ) : (
+              <OutfitCollage items={items} mode="mannequin" compact />
+            )}
           </div>
           <div className="confirm-meta">
-            <strong>{t('当前 {n} 件单品', { n: items.length })}</strong>
+            <strong>
+              {preset
+                ? t('系统预置套装 · {name}', { name: preset.title })
+                : t('当前 {n} 件单品', { n: items.length })}
+            </strong>
             <span>
-              {items
-                .map((i) => i.currentVersion.name)
-                .slice(0, 4)
-                .join(' · ')}
+              {preset
+                ? preset.tags?.slice(0, 4).join(' · ') || t('整套参考图直接 AI 试穿')
+                : items
+                    .map((i) => i.currentVersion.name)
+                    .slice(0, 4)
+                    .join(' · ')}
             </span>
             <div className="confirm-chips">
               <span>
@@ -190,7 +207,13 @@ export function TryOnConfirmSheet() {
             type="button"
             className="btn-obsidian"
             disabled={submittingTryOn}
-            onClick={() => void startAiTryOn({ quality: selectedQuality, dispatchMode })}
+            onClick={() =>
+              void startAiTryOn({
+                quality: selectedQuality,
+                dispatchMode,
+                presetCostume: preset ?? undefined,
+              })
+            }
           >
             <Icon name="spark" size={15} />
             {submittingTryOn

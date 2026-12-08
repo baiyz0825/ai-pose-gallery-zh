@@ -20,10 +20,12 @@ export function DesktopSidebar() {
 
   const pathname = location.pathname
   const search = location.search as { rail?: string }
-  const isOutfitsActive = pathname === '/outfits' || (pathname === '/wardrobe' && search?.rail === '套装')
+  const isOutfitsActive =
+    pathname === '/outfits' ||
+    pathname === '/costumes' ||
+    (pathname === '/wardrobe' && search?.rail === '套装')
   const isWardrobeActive = pathname === '/wardrobe' && search?.rail !== '套装'
-  const isGalleryActive =
-    pathname === '/poses' || pathname === '/costumes' || pathname === '/portraits'
+  const isGalleryActive = pathname === '/poses' || pathname === '/portraits'
   const isSettingsActive = pathname === '/settings' || pathname === '/guide'
 
   return (

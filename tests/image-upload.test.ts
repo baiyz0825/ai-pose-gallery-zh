@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   DEFAULT_MAX_UPLOAD_BYTES,
   DEFAULT_MAX_UPLOAD_DIMENSION,
+  MAX_RAW_UPLOAD_BYTES,
   normalizeFilenameExtension,
   normalizeImageForUpload,
 } from '../src/lib/imageUpload'
@@ -22,6 +23,9 @@ test('normalizeImageForUpload preserves valid blob and normalizes extension in n
   assert.equal(res.filename, 'dress.png')
   assert.equal(res.converted, false)
   assert.equal(res.blob.size, bytes.length)
+  assert.equal(res.originalBytes, bytes.length)
+  assert.equal(res.finalBytes, bytes.length)
   assert.equal(DEFAULT_MAX_UPLOAD_DIMENSION, 2560)
   assert.equal(DEFAULT_MAX_UPLOAD_BYTES, 8 * 1024 * 1024)
+  assert.equal(MAX_RAW_UPLOAD_BYTES, 50 * 1024 * 1024)
 })

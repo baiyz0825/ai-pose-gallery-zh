@@ -11,12 +11,10 @@ import {
 import { Icon } from '@/components/atelier/Icons'
 import { t } from '@/i18n'
 import { normalizeCategoryToZh } from '@/lib/composeRules'
-import { canUseLiveCamera } from '@/lib/imageUpload'
+import { canUseLiveCamera, MAX_RAW_UPLOAD_BYTES } from '@/lib/imageUpload'
 import { CameraCaptureModal } from '@/components/atelier/CameraCaptureModal'
 import type { GarmentAttributes, GarmentFit, GarmentLength, GarmentThickness } from '@/lib/garmentMeta'
 import type { SmartImportDraft, StandardizeStatus, WardrobeSeason } from '@/types/wardrobe'
-
-const MAX_RAW_SELECT_BYTES = 40 * 1024 * 1024
 
 interface DraftRow {
   id: string
@@ -174,9 +172,9 @@ export function SmartImportSheet({
   const handleFilesSelected = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return
     const selectedFiles = Array.from(files).slice(0, 20)
-    const oversized = selectedFiles.find((f) => f.size > MAX_RAW_SELECT_BYTES)
+    const oversized = selectedFiles.find((f) => f.size > MAX_RAW_UPLOAD_BYTES)
     if (oversized) {
-      toast.error(t('图片「{name}」体积过大（超过 40MB）', { name: oversized.name }))
+      toast.error(t('图片「{name}」体积过大（超过 50MB）', { name: oversized.name }))
       return
     }
 

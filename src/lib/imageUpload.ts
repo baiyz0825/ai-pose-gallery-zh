@@ -6,6 +6,7 @@ export const SUPPORTED_UPLOAD_MIMES = new Set([
 
 export const DEFAULT_MAX_UPLOAD_DIMENSION = 2560
 export const DEFAULT_MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+export const MAX_RAW_UPLOAD_BYTES = 50 * 1024 * 1024
 
 export function canUseLiveCamera(): boolean {
   return (
@@ -74,12 +75,19 @@ export async function normalizeImageForUpload(
     maxBytes?: number
     filename?: string
   },
-): Promise<{ blob: Blob; filename: string; converted: boolean }> {
+): Promise<{
+  blob: Blob
+  filename: string
+  converted: boolean
+  originalBytes: number
+  finalBytes: number
+}> {
   const maxDimension = options?.maxDimension ?? DEFAULT_MAX_UPLOAD_DIMENSION
   const maxBytes = options?.maxBytes ?? DEFAULT_MAX_UPLOAD_BYTES
   const rawName = options?.filename || (file instanceof File ? file.name : 'image.png')
   const rawMime = (file.type || '').trim().toLowerCase()
   const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime
+  const originalBytes = file.size
 
   // Node unit-test fallback without DOM canvas
   if (typeof document === 'undefined') {
@@ -88,6 +96,8 @@ export async function normalizeImageForUpload(
       blob: file,
       filename: normalizeFilenameExtension(rawName, targetMime),
       converted: false,
+      originalBytes,
+      finalBytes: file.size,
     }
   }
 
@@ -101,6 +111,8 @@ export async function normalizeImageForUpload(
         blob: file,
         filename: normalizeFilenameExtension(rawName, mime),
         converted: false,
+        originalBytes,
+        finalBytes: file.size,
       }
     }
     throw new Error('暂无法解析该图片格式，请尝试另存为 JPG / PNG 后上传')
@@ -115,44 +127,79 @@ export async function normalizeImageForUpload(
         blob: file,
         filename: normalizeFilenameExtension(rawName, mime),
         converted: false,
+        originalBytes,
+        finalBytes: file.size,
       }
     }
 
-    const scale = needsResize ? Math.min(maxDimension / Math.max(1, width), maxDimension / Math.max(1, height)) : 1
-    const targetW = Math.max(1, Math.round(width * scale))
-    const targetH = Math.max(1, Math.round(height * scale))
-    const canvas = document.createElement('canvas')
-    canvas.width = targetW
-    canvas.height = targetH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) {
-      throw new Error('浏览器画布初始化失败')
+    const renderScaledCanvas = (dimLimit: number): HTMLCanvasElement => {
+      const needScale = width > dimLimit || height > dimLimit
+      const scale = needScale ? Math.min(dimLimit / Math.max(1, width), dimLimit / Math.max(1, height)) : 1
+      const targetW = Math.max(1, Math.round(width * scale))
+      const targetH = Math.max(1, Math.round(height * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = targetW
+      canvas.height = targetH
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        throw new Error('浏览器画布初始化失败')
+      }
+      decoded!.draw(ctx, targetW, targetH)
+      return canvas
     }
-    decoded.draw(ctx, targetW, targetH)
+
+    const primaryCanvas = renderScaledCanvas(maxDimension)
 
     // Keep alpha channel for PNG if result fits size limit; otherwise convert to JPEG
     if (mime === 'image/png') {
-      const pngBlob = await canvasToBlob(canvas, 'image/png')
+      const pngBlob = await canvasToBlob(primaryCanvas, 'image/png')
       if (pngBlob && pngBlob.size <= maxBytes) {
         return {
           blob: pngBlob,
           filename: normalizeFilenameExtension(rawName, 'image/png'),
           converted: true,
+          originalBytes,
+          finalBytes: pngBlob.size,
         }
       }
     }
 
-    let jpegBlob = await canvasToBlob(canvas, 'image/jpeg', 0.92)
-    if (jpegBlob && jpegBlob.size > maxBytes) {
-      jpegBlob = await canvasToBlob(canvas, 'image/jpeg', 0.82)
+    const compressionPasses: Array<{ dim: number; qualities: number[]; reusePrimary?: boolean }> = [
+      { dim: maxDimension, qualities: [0.9, 0.8, 0.7], reusePrimary: true },
+      { dim: Math.min(maxDimension, 1920), qualities: [0.82, 0.72] },
+      { dim: Math.min(maxDimension, 1440), qualities: [0.75, 0.65] },
+    ]
+
+    let bestBlob: Blob | null = null
+    for (const pass of compressionPasses) {
+      const canvas = pass.reusePrimary ? primaryCanvas : renderScaledCanvas(pass.dim)
+      for (const quality of pass.qualities) {
+        const candidate = await canvasToBlob(canvas, 'image/jpeg', quality)
+        if (!candidate) continue
+        if (!bestBlob || candidate.size < bestBlob.size) {
+          bestBlob = candidate
+        }
+        if (candidate.size <= maxBytes) {
+          return {
+            blob: candidate,
+            filename: normalizeFilenameExtension(rawName, 'image/jpeg'),
+            converted: true,
+            originalBytes,
+            finalBytes: candidate.size,
+          }
+        }
+      }
     }
-    if (!jpegBlob) {
+
+    if (!bestBlob) {
       throw new Error('图片压缩转换失败')
     }
     return {
-      blob: jpegBlob,
+      blob: bestBlob,
       filename: normalizeFilenameExtension(rawName, 'image/jpeg'),
       converted: true,
+      originalBytes,
+      finalBytes: bestBlob.size,
     }
   } finally {
     decoded?.release()

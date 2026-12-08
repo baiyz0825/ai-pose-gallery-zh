@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-const DEFAULT_MAX_BYTES = 12 * 1024 * 1024;
+const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 const STORAGE_PREFIX = path.posix.join('objects', 'sha256');
 
 export type ContentAddressedStoreErrorCode =

@@ -11,8 +11,7 @@ export function MobileFloatingNav() {
     return null
   }
 
-  const isGallery =
-    pathname === '/poses' || pathname === '/costumes' || pathname === '/portraits'
+  const isGallery = pathname === '/poses' || pathname === '/portraits'
 
   const tabs: ReadonlyArray<{
     path: '/compose' | '/inspiration' | '/wardrobe' | '/poses' | '/settings'
@@ -26,7 +25,7 @@ export function MobileFloatingNav() {
       path: '/wardrobe',
       label: t('衣橱'),
       icon: 'wardrobe',
-      active: pathname === '/wardrobe' || pathname === '/outfits',
+      active: pathname === '/wardrobe' || pathname === '/outfits' || pathname === '/costumes',
     },
     { path: '/poses', label: t('图库'), icon: 'image', active: isGallery },
     { path: '/settings', label: t('设置'), icon: 'settings', active: pathname === '/settings' },

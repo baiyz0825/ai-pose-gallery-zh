@@ -82,6 +82,29 @@ test('resolvePendingTryOnContext never leaks sourceOutfitId onto explicit unsave
   )
   assert.equal(fromUnknownOutfit.outfitId, undefined)
   assert.equal(fromUnknownOutfit.outfitVersionId, undefined)
+
+  // 6. Active preset costume from Compose -> resolves presetCostume without leaking sourceOutfitId
+  const preset = {
+    refKey: 'builtin:costume-1',
+    id: 'costume-1',
+    title: '法式风衣预置套装',
+    imageUrl: '/costume-1.webp',
+  }
+  const fromActivePreset = resolvePendingTryOnContext(undefined, {
+    ...baseState,
+    activePresetCostume: preset,
+  })
+  assert.deepEqual(fromActivePreset.items, [])
+  assert.equal(fromActivePreset.outfitId, undefined)
+  assert.deepEqual(fromActivePreset.presetCostume, preset)
+
+  // 7. Explicit itemIds override activePresetCostume cleanly
+  const fromExplicitItemsWithPreset = resolvePendingTryOnContext(
+    { itemIds: ['cal-1'] },
+    { ...baseState, activePresetCostume: preset },
+  )
+  assert.deepEqual(fromExplicitItemsWithPreset.items, [calItem])
+  assert.equal(fromExplicitItemsWithPreset.presetCostume, undefined)
 })
 
 test('buildReferenceChoices backfills both defaultRefKey and overrideRefKey beyond index 23', () => {

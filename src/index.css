@@ -85,6 +85,7 @@
   --btn-ink-fg: #ffffff;
   --ink-primary: var(--ink);
   --ink-secondary: var(--ink-2);
+  --ink-tertiary: var(--ink-3);
   --surface-elevated: var(--bg-pure);
 
   /* Shadcn compatibility tokens */
@@ -138,6 +139,7 @@
   --btn-ink-fg: #141413;
   --ink-primary: var(--ink);
   --ink-secondary: var(--ink-2);
+  --ink-tertiary: var(--ink-3);
   --surface-elevated: #1d1c19;
   --accent: #c99674;
   --accent-soft: rgba(201, 150, 116, 0.16);
@@ -3397,4 +3399,190 @@
     border-radius: 24px 24px 0 0;
     padding: 10px 18px max(env(safe-area-inset-bottom, 0px), 24px);
   }
+}
+
+/* ==================== GALLERY EQUIPMENT BAR, PRESET COSTUMES & FILTER TRAYS ==================== */
+.gallery-equip-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface-soft);
+}
+
+.gallery-equip-slots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.equip-slot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 4px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-pure);
+  color: var(--ink);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.equip-slot-chip.is-current {
+  border-color: var(--border-strong);
+  background: var(--bg-stone);
+}
+
+.equip-slot-chip img {
+  width: 28px;
+  height: 36px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.equip-slot-meta {
+  display: grid;
+  text-align: left;
+  line-height: 1.15;
+}
+
+.equip-slot-meta small {
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.equip-slot-meta strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  max-width: 120px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gallery-equip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gallery-filter-tray {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface-soft);
+  padding: 10px 12px;
+}
+
+.outfit-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-stone);
+  margin-bottom: 10px;
+}
+
+.outfit-subtab-btn {
+  padding: 5px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.outfit-subtab-btn.is-active {
+  background: var(--bg-pure);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-subtle);
+}
+
+.preset-apply-float {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 99px;
+  background: var(--ink);
+  color: var(--btn-ink-fg);
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+  transition: transform 140ms ease;
+}
+
+.preset-apply-float:hover {
+  transform: scale(1.04);
+}
+
+.compose-preset-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 16px 64px;
+}
+
+.compose-preset-img {
+  max-height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 16px;
+}
+
+.compose-preset-bar {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.compose-preset-info {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.compose-preset-info strong {
+  font-size: 12.5px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compose-preset-info span {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.compose-preset-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
