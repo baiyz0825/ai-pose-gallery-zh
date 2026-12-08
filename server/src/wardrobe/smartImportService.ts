@@ -1872,7 +1872,10 @@ export class SmartImportService {
                 cutoutAssetId: res.cutoutAssetId,
                 cutoutImageUrl: `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`,
                 imageUrl: `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`,
-                ...(color ? { colorHex: color.colorHex, colorName: color.colorName } : {}),
+                // Keep the recognized color unless we never had one (sampling can drift on prints/patterns).
+                ...(color && (!d.colorName || d.colorName === '自然中性')
+                  ? { colorHex: color.colorHex, colorName: color.colorName }
+                  : {}),
                 standardizeStatus: 'done' as const,
                 standardizeError: null,
               }

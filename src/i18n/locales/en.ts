@@ -1349,6 +1349,7 @@ const dict: Record<string, string> = {
   "春秋": "Spring/Autumn",
   "夏季": "Summer",
   "冬季": "Winter",
+  "白底图由 AI 重绘生成，若款式或颜色与实物不符，可点上方按钮重新生成，或直接使用精抠原图入库": "AI redraws the white-bg photo. If style or color differs from the real item, re-generate or just use the cutout.",
 }
 
 export default dict

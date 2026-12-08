@@ -536,6 +536,9 @@ export function ImportReviewModal() {
                         <Icon name="spark" size={13} />
                         {activeDraft.standardizedImageUrl ? t('重新优化白底与精抠') : t('立即 AI 白底拆件与精抠')}
                       </button>
+                      <p className="text-[11px] leading-relaxed text-[var(--ink-3)]">
+                        {t('白底图由 AI 重绘生成，若款式或颜色与实物不符，可点上方按钮重新生成，或直接使用精抠原图入库')}
+                      </p>
                       {activeDraft.standardizeStatus === 'failed' && activeDraft.standardizeError && (
                         <p className="rounded-lg bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs text-[var(--danger)]">
                           {activeDraft.standardizeError}
