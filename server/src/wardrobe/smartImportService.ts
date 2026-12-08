@@ -975,6 +975,14 @@ export class SmartImportService {
   private readonly activeSessionLoops = new Set<string>();
   private readonly activeAnalyzeSessions = new Set<string>();
   private readonly itemJobs = new Map<string, ItemStandardizeJobView>();
+  private jobChain: Promise<void> = Promise.resolve();
+
+  /** Strictly serial: only one import/standardize job runs at a time (protects ComfyUI memory). */
+  private enqueueJob(task: () => Promise<void>): Promise<void> {
+    const run = this.jobChain.then(task, task);
+    this.jobChain = run.catch(() => undefined);
+    return run;
+  }
 
   public constructor(private readonly options: SmartImportServiceOptions) {
     this.assets = new AssetsRepository(options.database);
@@ -1042,7 +1050,7 @@ export class SmartImportService {
         .run(sessionId, 'pending', JSON.stringify(payload), utcNow());
 
       this.activeAnalyzeSessions.add(sessionId);
-      void this.runAsyncImportSession(sessionId, assetRecords, autoStandardize).finally(() => {
+      void this.enqueueJob(() => this.runAsyncImportSession(sessionId, assetRecords, autoStandardize)).finally(() => {
         this.activeAnalyzeSessions.delete(sessionId);
       });
 
@@ -1534,7 +1542,7 @@ export class SmartImportService {
 
     if (!this.activeSessionLoops.has(current.sessionId)) {
       this.activeSessionLoops.add(current.sessionId);
-      void this.runSessionStandardizeLoop(current.sessionId)
+      void this.enqueueJob(() => this.runSessionStandardizeLoop(current.sessionId))
         .finally(() => {
           this.activeSessionLoops.delete(current.sessionId);
           const row = this.options.database
@@ -1575,7 +1583,7 @@ export class SmartImportService {
     };
     this.itemJobs.set(jobId, job);
 
-    void this.runItemStandardizeJob(jobId, item, asset);
+    void this.enqueueJob(() => this.runItemStandardizeJob(jobId, item, asset));
     return { ...job };
   }
 
