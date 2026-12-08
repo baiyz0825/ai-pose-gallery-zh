@@ -22,14 +22,16 @@ import type {
 import { useAtelier } from '@/store/atelierStore'
 import type { SmartImportDraft, SmartImportSessionView, StandardizeStatus, WardrobeSeason } from '@/types/wardrobe'
 
-type PreviewMode = 'white' | 'cutout' | 'original'
+type PreviewMode = 'white' | 'cutout' | 'originalCutout' | 'original'
 
 interface DraftRow {
   id: string
   assetId: string
   originalImageUrl: string
+  originalCutoutImageUrl?: string | null
   cutoutAssetId?: string | null
   cutoutImageUrl?: string | null
+  standardizedCutoutImageUrl?: string | null
   standardizedAssetId?: string | null
   standardizedImageUrl?: string | null
   standardizeStatus: StandardizeStatus
@@ -53,8 +55,13 @@ interface DraftRow {
 const WEATHER_FLAG_OPTIONS: GarmentWeatherFlag[] = ['防风', '防水', '透气', '怕雨']
 const FORMALITY_LEVELS = [1, 2, 3, 4, 5] as const
 
-function defaultPreviewMode(draft: { standardizedImageUrl?: string | null; cutoutImageUrl?: string | null }): PreviewMode {
+function defaultPreviewMode(draft: {
+  standardizedImageUrl?: string | null
+  originalCutoutImageUrl?: string | null
+  cutoutImageUrl?: string | null
+}): PreviewMode {
   if (draft.standardizedImageUrl) return 'white'
+  if (draft.originalCutoutImageUrl) return 'originalCutout'
   if (draft.cutoutImageUrl) return 'cutout'
   return 'original'
 }
@@ -65,20 +72,31 @@ function mergeRemoteDrafts(prev: DraftRow[], remoteDrafts: SmartImportDraft[]): 
     const local = prevMap.get(remote.id)
     const stdUrl = remote.standardizedImageUrl ?? local?.standardizedImageUrl ?? null
     const cutUrl = remote.cutoutImageUrl ?? local?.cutoutImageUrl ?? (remote.cutoutAssetId ? remote.imageUrl : null)
+    const faithUrl =
+      remote.originalCutoutImageUrl ??
+      local?.originalCutoutImageUrl ??
+      (remote.originalCutoutAssetId
+        ? `/api/assets/${encodeURIComponent(remote.originalCutoutAssetId)}/content`
+        : null)
     const origUrl = remote.originalImageUrl ?? local?.originalImageUrl ?? `/api/assets/${encodeURIComponent(remote.assetId)}/content`
     const justGotStd = Boolean(!local?.standardizedImageUrl && stdUrl)
     return {
       id: remote.id,
       assetId: remote.assetId,
       originalImageUrl: origUrl,
+      originalCutoutImageUrl: faithUrl,
       cutoutAssetId: remote.cutoutAssetId ?? local?.cutoutAssetId ?? null,
       cutoutImageUrl: cutUrl,
+      standardizedCutoutImageUrl: remote.standardizedCutoutImageUrl ?? local?.standardizedCutoutImageUrl ?? null,
       standardizedAssetId: remote.standardizedAssetId ?? local?.standardizedAssetId ?? null,
       standardizedImageUrl: stdUrl,
       standardizeStatus: remote.standardizeStatus ?? local?.standardizeStatus ?? 'idle',
       standardizeError: remote.standardizeError ?? null,
       imageUrl: remote.imageUrl,
-      previewMode: justGotStd ? 'white' : local?.previewMode ?? defaultPreviewMode({ standardizedImageUrl: stdUrl, cutoutImageUrl: cutUrl }),
+      previewMode: justGotStd
+        ? 'white'
+        : local?.previewMode ??
+          defaultPreviewMode({ standardizedImageUrl: stdUrl, originalCutoutImageUrl: faithUrl, cutoutImageUrl: cutUrl }),
       name: local?.name ?? remote.name,
       category: local?.category ?? normalizeCategoryToZh(remote.category),
       season: local?.season ?? (remote.season || '四季'),
@@ -211,8 +229,18 @@ export function ImportReviewModal() {
     if (activeDraft.previewMode === 'cutout' && (activeDraft.cutoutImageUrl || activeDraft.imageUrl)) {
       return activeDraft.cutoutImageUrl || activeDraft.imageUrl
     }
+    if (activeDraft.previewMode === 'originalCutout' && activeDraft.originalCutoutImageUrl) {
+      return activeDraft.originalCutoutImageUrl
+    }
     return activeDraft.originalImageUrl || activeDraft.imageUrl
   }, [activeDraft])
+
+  const previewLabel = (mode: PreviewMode | undefined) => {
+    if (mode === 'white') return t('AI 白底')
+    if (mode === 'cutout') return t('AI 精抠')
+    if (mode === 'originalCutout') return t('原图精抠')
+    return t('原图')
+  }
 
   const handleRestandardize = async (targetDraftIds?: string[]) => {
     if (!reviewImportSessionId) return
@@ -459,7 +487,8 @@ export function ImportReviewModal() {
                         className={`group relative aspect-[3/4] w-full overflow-hidden rounded-2xl border border-[var(--border)] transition hover:ring-2 hover:ring-[var(--ink)]/30 ${
                           activeDraft.previewMode === 'white' && activeDraft.standardizedImageUrl
                             ? 'bg-white'
-                            : activeDraft.previewMode === 'cutout'
+                            : activeDraft.previewMode === 'cutout' ||
+                                activeDraft.previewMode === 'originalCutout'
                               ? 'bg-checker-cutout'
                               : 'bg-[var(--bg-stone)]'
                         }`}
@@ -485,41 +514,54 @@ export function ImportReviewModal() {
                         </span>
                       </button>
 
-                      {/* 3-Way Switch */}
-                      <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[var(--bg-stone)] p-1">
-                        <button
-                          type="button"
-                          disabled={!activeDraft.standardizedImageUrl}
-                          onClick={() => updateDraft(activeDraft.id, { previewMode: 'white' })}
-                          className={`rounded-lg px-2 py-1.5 text-xs font-medium transition ${
-                            activeDraft.previewMode === 'white'
-                              ? 'bg-[var(--ink)] text-[var(--btn-ink-fg)] shadow-xs'
-                              : 'text-[var(--ink-2)] disabled:opacity-40'
-                          }`}
-                        >
-                          {t('标准白底')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateDraft(activeDraft.id, { previewMode: 'cutout' })}
-                          className={`rounded-lg px-2 py-1.5 text-xs font-medium transition ${
-                            activeDraft.previewMode === 'cutout'
-                              ? 'bg-[var(--ink)] text-[var(--btn-ink-fg)] shadow-xs'
-                              : 'text-[var(--ink-2)]'
-                          }`}
-                        >
-                          {t('精抠透明图')}
-                        </button>
+                      {/* 4-Way Switch */}
+                      <div className="grid grid-cols-4 gap-1 rounded-xl bg-[var(--bg-stone)] p-1">
                         <button
                           type="button"
                           onClick={() => updateDraft(activeDraft.id, { previewMode: 'original' })}
-                          className={`rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+                          className={`rounded-lg px-1 py-1.5 text-[11px] font-medium transition ${
                             activeDraft.previewMode === 'original'
                               ? 'bg-[var(--ink)] text-[var(--btn-ink-fg)] shadow-xs'
                               : 'text-[var(--ink-2)]'
                           }`}
                         >
-                          {t('原始上传图')}
+                          {t('原图')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!activeDraft.originalCutoutImageUrl}
+                          onClick={() => updateDraft(activeDraft.id, { previewMode: 'originalCutout' })}
+                          className={`rounded-lg px-1 py-1.5 text-[11px] font-medium transition ${
+                            activeDraft.previewMode === 'originalCutout'
+                              ? 'bg-[var(--ink)] text-[var(--btn-ink-fg)] shadow-xs'
+                              : 'text-[var(--ink-2)] disabled:opacity-40'
+                          }`}
+                        >
+                          {t('原图精抠')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!activeDraft.standardizedImageUrl}
+                          onClick={() => updateDraft(activeDraft.id, { previewMode: 'white' })}
+                          className={`rounded-lg px-1 py-1.5 text-[11px] font-medium transition ${
+                            activeDraft.previewMode === 'white'
+                              ? 'bg-[var(--ink)] text-[var(--btn-ink-fg)] shadow-xs'
+                              : 'text-[var(--ink-2)] disabled:opacity-40'
+                          }`}
+                        >
+                          {t('AI 白底')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!activeDraft.cutoutImageUrl}
+                          onClick={() => updateDraft(activeDraft.id, { previewMode: 'cutout' })}
+                          className={`rounded-lg px-1 py-1.5 text-[11px] font-medium transition ${
+                            activeDraft.previewMode === 'cutout'
+                              ? 'bg-[var(--ink)] text-[var(--btn-ink-fg)] shadow-xs'
+                              : 'text-[var(--ink-2)] disabled:opacity-40'
+                          }`}
+                        >
+                          {t('AI 精抠')}
                         </button>
                       </div>
 
@@ -918,11 +960,7 @@ export function ImportReviewModal() {
             <DialogTitle className="flex flex-wrap items-center gap-2 text-sm">
               <span>{activeDraft?.name || t('图片放大预览')}</span>
               <span className="rounded-full bg-[var(--bg-stone)] px-2 py-0.5 text-[11px] font-normal text-[var(--ink-2)]">
-                {activeDraft?.previewMode === 'white'
-                  ? t('标准白底')
-                  : activeDraft?.previewMode === 'cutout'
-                    ? t('精抠透明图')
-                    : t('原始上传图')}
+                {previewLabel(activeDraft?.previewMode)}
               </span>
             </DialogTitle>
           </DialogHeader>
@@ -931,7 +969,7 @@ export function ImportReviewModal() {
               className={`min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--border)] p-2 ${
                 activeDraft.previewMode === 'white' && activeDraft.standardizedImageUrl
                   ? 'bg-white'
-                  : activeDraft.previewMode === 'cutout'
+                  : activeDraft.previewMode === 'cutout' || activeDraft.previewMode === 'originalCutout'
                     ? 'bg-checker-cutout'
                     : 'bg-[var(--bg-stone)]'
               }`}

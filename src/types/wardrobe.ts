@@ -164,8 +164,12 @@ export interface SmartImportDraft {
   id: string
   assetId: string
   originalImageUrl?: string
+  originalCutoutAssetId?: string | null
+  originalCutoutImageUrl?: string | null
   cutoutAssetId?: string | null
   cutoutImageUrl?: string | null
+  standardizedCutoutAssetId?: string | null
+  standardizedCutoutImageUrl?: string | null
   standardizedAssetId?: string | null
   standardizedImageUrl?: string | null
   standardizeStatus?: StandardizeStatus

@@ -68,8 +68,15 @@ export type SmartImportDraft = {
   id: string;
   assetId: string;
   originalImageUrl?: string;
+  /** Faithful background-removed cutout of the uploaded photo (keeps mannequin/person). */
+  originalCutoutAssetId?: string | null;
+  originalCutoutImageUrl?: string | null;
+  /** Best cutout for wardrobe use: AI-isolated single garment when standardization succeeded. */
   cutoutAssetId: string | null;
   cutoutImageUrl?: string | null;
+  /** Cutout produced by the AI white-bg pass (transparent, garment only). */
+  standardizedCutoutAssetId?: string | null;
+  standardizedCutoutImageUrl?: string | null;
   standardizedAssetId?: string | null;
   standardizedImageUrl?: string | null;
   standardizeStatus?: StandardizeStatus;
@@ -1308,6 +1315,8 @@ export class SmartImportService {
           id: randomUUID(),
           assetId: asset.id,
           originalImageUrl,
+          originalCutoutAssetId: cutoutAssetId,
+          originalCutoutImageUrl: cutoutImageUrl,
           cutoutAssetId,
           cutoutImageUrl,
           standardizedAssetId: null,
@@ -1674,10 +1683,18 @@ export class SmartImportService {
           : d.cutoutAssetId
             ? `${this.contentBase}/${encodeURIComponent(d.cutoutAssetId)}/content`
             : null;
+      // Legacy rows predate the split: only when an AI cutout exists do we know cutoutAssetId is AI-made.
+      const legacyFaithfulId = d.standardizedCutoutAssetId ? null : (d.originalCutoutAssetId ?? d.cutoutAssetId);
+      const originalCutoutAssetId = d.originalCutoutAssetId ?? legacyFaithfulId ?? null;
+      const originalCutoutImageUrl =
+        d.originalCutoutImageUrl ??
+        (originalCutoutAssetId ? `${this.contentBase}/${encodeURIComponent(originalCutoutAssetId)}/content` : null);
       return {
         ...d,
         originalImageUrl,
         cutoutImageUrl,
+        originalCutoutAssetId,
+        originalCutoutImageUrl,
       };
     });
   }
@@ -1870,6 +1887,8 @@ export class SmartImportService {
                 standardizedAssetId: res.standardizedAssetId,
                 standardizedImageUrl: `${this.contentBase}/${encodeURIComponent(res.standardizedAssetId)}/content`,
                 cutoutAssetId: res.cutoutAssetId,
+                standardizedCutoutAssetId: res.cutoutAssetId,
+                standardizedCutoutImageUrl: `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`,
                 cutoutImageUrl: `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`,
                 imageUrl: `${this.contentBase}/${encodeURIComponent(res.cutoutAssetId)}/content`,
                 // Keep the recognized color unless we never had one (sampling can drift on prints/patterns).

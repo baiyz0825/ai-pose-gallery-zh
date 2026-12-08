@@ -1350,6 +1350,9 @@ const dict: Record<string, string> = {
   "夏季": "Summer",
   "冬季": "Winter",
   "白底图由 AI 重绘生成，若款式或颜色与实物不符，可点上方按钮重新生成，或直接使用精抠原图入库": "AI redraws the white-bg photo. If style or color differs from the real item, re-generate or just use the cutout.",
+  "原图精抠": "Original cutout",
+  "AI 精抠": "AI cutout",
+  "AI 白底": "AI white-bg",
 }
 
 export default dict
