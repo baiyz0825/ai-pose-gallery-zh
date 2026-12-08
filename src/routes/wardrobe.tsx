@@ -22,12 +22,13 @@ import {
   wardrobeItemsQuery,
   wearWardrobeItem,
 } from '@/api/wardrobe'
+import { costumesQuery, isNsfwCostume } from '@/api/gallery'
 import { Icon } from '@/components/atelier/Icons'
 import { OutfitCollage } from '@/components/atelier/OutfitCollage'
 import { OutfitEditorSheet } from '@/components/atelier/OutfitEditorSheet'
 import { PresetCostumesBrowser } from '@/components/atelier/PresetCostumesBrowser'
 import { SmartImportSheet } from '@/components/atelier/SmartImportSheet'
-import { t } from '@/i18n'
+import { costumeName, localSearchText, t } from '@/i18n'
 import {
   getWardrobeItemCategory,
   getWardrobeItemImage,
@@ -44,6 +45,7 @@ import {
   type GarmentWeatherFlag,
 } from '@/lib/garmentMeta'
 import { useAtelier } from '@/store/atelierStore'
+import { useStudio } from '@/store/studioStore'
 import type { CreateWardrobeVersionPayload, WardrobeCategory, WardrobeItem, WardrobeSeason, WardrobeStatus, WardrobeWearStatus } from '@/types/wardrobe'
 
 type WardrobeFilterStatus = 'active' | 'idle' | 'archived'
@@ -150,6 +152,7 @@ export function WardrobeAssetPage({
 }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const { safeMode } = useStudio()
   const {
     categories,
     selectedIds,
@@ -237,7 +240,9 @@ export function WardrobeAssetPage({
   const itemsQueryRes = useQuery({ ...wardrobeItemsQuery(includeArchived), retry: false })
   const activeOnlyQueryRes = useQuery({ ...wardrobeItemsQuery(false), retry: false })
   const outfitsQueryRes = useQuery({ ...outfitsQuery, retry: false })
+  const costumesQueryRes = useQuery({ ...costumesQuery, retry: false })
   const healthQueryRes = useQuery({ ...wardrobeHealthQuery, enabled: healthOpen, retry: false })
+  const [livePresetCount, setLivePresetCount] = useState<number | null>(null)
 
   const items = useMemo(() => itemsQueryRes.data ?? [], [itemsQueryRes.data])
   const allActiveItems = useMemo(() => activeOnlyQueryRes.data ?? [], [activeOnlyQueryRes.data])
@@ -245,20 +250,29 @@ export function WardrobeAssetPage({
 
   const idleItems = useMemo(() => allActiveItems.filter((g) => isItemIdle(g)), [allActiveItems])
 
-  const filteredItems = useMemo(() => {
-    const byStatusAndRail = filterWardrobeItems(items, {
+  const searchMatchedGarments = useMemo(() => {
+    const byStatus = filterWardrobeItems(items, {
       query,
-      category: activeRail === '全部' || activeRail === '套装' ? 'all' : activeRail,
+      category: 'all',
       status: statusFilter,
     })
-    return byStatusAndRail.filter((item) => {
+    return byStatus.filter((item) => {
       if (seasonFilter !== '全部') {
         const s = item.season || '四季'
         if (s !== seasonFilter && s !== '四季') return false
       }
       return true
     })
-  }, [items, query, activeRail, statusFilter, seasonFilter])
+  }, [items, query, statusFilter, seasonFilter])
+
+  const filteredItems = useMemo(() => {
+    if (activeRail === '全部' || activeRail === '套装') return searchMatchedGarments
+    return searchMatchedGarments.filter(
+      (item) =>
+        item.currentVersion.category === activeRail ||
+        getWardrobeItemCategory(item) === activeRail,
+    )
+  }, [searchMatchedGarments, activeRail])
 
   const resolveOutfitItems = (outfit: Outfit): WardrobeItem[] => {
     const byId = new Map(allActiveItems.map((i) => [i.id, i]))
@@ -328,6 +342,27 @@ export function WardrobeAssetPage({
       return true
     })
   }, [outfits, outfitSceneFilter, query, allActiveItems])
+
+  const defaultPresetMatchedCount = useMemo(() => {
+    const allCostumes = costumesQueryRes.data ?? []
+    const visible = safeMode ? allCostumes.filter((c) => !isNsfwCostume(c)) : allCostumes
+    const q = query.trim().toLowerCase()
+    if (!q) return visible.length
+    return visible.filter((item) =>
+      `${item.检索} ${item.id} ${localSearchText([costumeName(item), item.分类, ...(item.标签 || [])])}`
+        .toLowerCase()
+        .includes(q),
+    ).length
+  }, [costumesQueryRes.data, safeMode, query])
+
+  const effectivePresetCount =
+    activeRail === '套装' && outfitSubTab === 'preset' && livePresetCount !== null
+      ? livePresetCount
+      : defaultPresetMatchedCount
+  const myOutfitCount = filteredOutfits.length
+  const totalOutfitsCount = myOutfitCount + effectivePresetCount
+  const garmentTotalCount = searchMatchedGarments.length
+  const wardrobeGrandTotal = garmentTotalCount + totalOutfitsCount
 
   const invalidateWardrobe = async () => {
     await Promise.all([
@@ -439,7 +474,7 @@ export function WardrobeAssetPage({
         <div className="topbar-center">
           <h1 className="topbar-title">
             {activeRail === '套装' ? t('衣橱套装') : t('我的衣橱')}{' '}
-            <span>{activeRail === '套装' ? outfits.length : allActiveItems.length}</span>
+            <span>{activeRail === '套装' ? totalOutfitsCount : wardrobeGrandTotal}</span>
           </h1>
         </div>
 
@@ -511,7 +546,7 @@ export function WardrobeAssetPage({
             onClick={() => setActiveRail('全部')}
           >
             <span>{t('全部')}</span>
-            <em>{allActiveItems.length}</em>
+            <em>{wardrobeGrandTotal}</em>
           </button>
 
           <button
@@ -520,13 +555,13 @@ export function WardrobeAssetPage({
             onClick={() => setActiveRail('套装')}
           >
             <span>{t('套装')}</span>
-            <em>{outfits.length}</em>
+            <em>{totalOutfitsCount}</em>
           </button>
 
           <div className="rail-divider" />
 
           {categories.map((cat) => {
-            const count = allActiveItems.filter((g) => getWardrobeItemCategory(g) === cat).length
+            const count = searchMatchedGarments.filter((g) => getWardrobeItemCategory(g) === cat).length
             return (
               <button
                 key={cat}
@@ -564,7 +599,7 @@ export function WardrobeAssetPage({
                   className={`outfit-subtab-btn ${outfitSubTab === 'mine' ? 'is-active' : ''}`}
                   onClick={() => setOutfitSubTab('mine')}
                 >
-                  {t('我的自组套装 ({n})', { n: outfits.length })}
+                  {t('我的自组套装 ({n})', { n: myOutfitCount })}
                 </button>
                 <button
                   type="button"
@@ -573,12 +608,15 @@ export function WardrobeAssetPage({
                   className={`outfit-subtab-btn ${outfitSubTab === 'preset' ? 'is-active' : ''}`}
                   onClick={() => setOutfitSubTab('preset')}
                 >
-                  {t('系统预置套装')}
+                  {t('系统预置套装 ({n})', { n: effectivePresetCount })}
                 </button>
               </div>
 
               {outfitSubTab === 'preset' ? (
-                <PresetCostumesBrowser searchQuery={query} />
+                <PresetCostumesBrowser
+                  searchQuery={query}
+                  onCountChange={({ totalMatched }) => setLivePresetCount(totalMatched)}
+                />
               ) : (
                 <>
                   <div className="catalog-filter-row">
@@ -695,6 +733,28 @@ export function WardrobeAssetPage({
                   {seasonFilter === '全部' ? t('全部季节') : seasonFilter}
                 </button>
               </div>
+
+              {activeRail === '全部' && totalOutfitsCount > 0 && (
+                <button
+                  type="button"
+                  className="mb-3 flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-left text-xs transition hover:border-[var(--border-strong)]"
+                  onClick={() => setActiveRail('套装')}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Icon name="layers" size={15} />
+                    <span className="truncate font-medium text-[var(--ink-primary)]">
+                      {t('含 {total} 套套装（自组 {mine} · 预置 {preset}）', {
+                        total: totalOutfitsCount,
+                        mine: myOutfitCount,
+                        preset: effectivePresetCount,
+                      })}
+                    </span>
+                  </div>
+                  <span className="shrink-0 font-semibold text-[var(--accent)]">
+                    {t('查看套装')} →
+                  </span>
+                </button>
+              )}
 
               {filteredItems.length === 0 ? (
                 <div className="empty-catalog">

@@ -88,29 +88,17 @@ function PortraitsPage() {
 
   const q = query.trim().toLowerCase()
 
-  const filteredUserRefs = useMemo(() => {
-    if (section || hair || styleName !== 'all' || onlyHot) {
-      if (scope === 'mine') {
-        // Under "我的上传", only filter by query/fav
-      } else {
-        return []
-      }
-    }
+  const queryMatchedUserPortraits = useMemo(() => {
     return userPortraits.filter((ref) => {
-      const refKey = `user:${ref.id}`
-      if (scope === 'fav' && !favoriteRefKeys.includes(refKey)) return false
       if (q && !`${ref.title} ${ref.subtitle || ''} ${ref.id}`.toLowerCase().includes(q)) {
         return false
       }
       return true
     })
-  }, [userPortraits, scope, favoriteRefKeys, q, section, hair, styleName, onlyHot])
+  }, [userPortraits, q])
 
-  const filteredBuiltins = useMemo(() => {
-    if (scope === 'mine') return []
+  const queryMatchedBuiltins = useMemo(() => {
     return portraits.filter((item) => {
-      if (scope === 'fav' && !favoriteRefKeys.includes(`builtin:${item.id}`)) return false
-      if (section && item.分区 !== section) return false
       if (hair && item.发长 !== hair) return false
       if (styleName !== 'all' && item.发型名称 !== styleName) return false
       if (onlyHot && !item.热门) return false
@@ -124,7 +112,29 @@ function PortraitsPage() {
       }
       return true
     })
-  }, [portraits, scope, favoriteRefKeys, section, hair, styleName, onlyHot, q])
+  }, [portraits, hair, styleName, onlyHot, q])
+
+  const filteredUserRefs = useMemo(() => {
+    if (section || hair || styleName !== 'all' || onlyHot) {
+      if (scope !== 'mine') {
+        return []
+      }
+    }
+    return queryMatchedUserPortraits.filter((ref) => {
+      const refKey = `user:${ref.id}`
+      if (scope === 'fav' && !favoriteRefKeys.includes(refKey)) return false
+      return true
+    })
+  }, [queryMatchedUserPortraits, scope, favoriteRefKeys, section, hair, styleName, onlyHot])
+
+  const filteredBuiltins = useMemo(() => {
+    if (scope === 'mine') return []
+    return queryMatchedBuiltins.filter((item) => {
+      if (scope === 'fav' && !favoriteRefKeys.includes(`builtin:${item.id}`)) return false
+      if (section && item.分区 !== section) return false
+      return true
+    })
+  }, [queryMatchedBuiltins, scope, favoriteRefKeys, section])
 
   const currentItem = viewerIndex !== null ? filteredBuiltins[viewerIndex] : null
 
@@ -187,10 +197,11 @@ function PortraitsPage() {
 
   const favCount = useMemo(
     () =>
-      userPortraits.filter((r) => favoriteRefKeys.includes(`user:${r.id}`)).length +
-      portraits.filter((p) => favoriteRefKeys.includes(`builtin:${p.id}`)).length,
-    [userPortraits, portraits, favoriteRefKeys],
+      queryMatchedUserPortraits.filter((r) => favoriteRefKeys.includes(`user:${r.id}`)).length +
+      queryMatchedBuiltins.filter((p) => favoriteRefKeys.includes(`builtin:${p.id}`)).length,
+    [queryMatchedUserPortraits, queryMatchedBuiltins, favoriteRefKeys],
   )
+  const totalPortraitsCount = queryMatchedUserPortraits.length + queryMatchedBuiltins.length
 
   const extraFilterCount = (hair ? 1 : 0) + (styleName !== 'all' ? 1 : 0) + (onlyHot ? 1 : 0)
 
@@ -221,7 +232,7 @@ function PortraitsPage() {
               setShown(60)
             }}
           >
-            {t('全部')} ({userPortraits.length + portraits.length})
+            {t('全部')} ({totalPortraitsCount})
           </button>
           <button
             type="button"
@@ -231,7 +242,7 @@ function PortraitsPage() {
               setShown(60)
             }}
           >
-            {t('我的上传')} ({userPortraits.length})
+            {t('我的上传')} ({queryMatchedUserPortraits.length})
           </button>
           <button
             type="button"
@@ -246,20 +257,31 @@ function PortraitsPage() {
           {scope !== 'mine' && (
             <>
               <span className="mx-0.5 text-[var(--border-strong)]">|</span>
-              {(['', '正脸参考', '造型氛围'] as const).map((sec) => (
-                <button
-                  key={sec || 'all-sec'}
-                  type="button"
-                  className={`chip-btn sm ${section === sec ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setSection(sec)
-                    setStyleName('all')
-                    setShown(60)
-                  }}
-                >
-                  {sec ? term(sec) : t('全部分区')}
-                </button>
-              ))}
+              {(['', '正脸参考', '造型氛围'] as const).map((sec) => {
+                const secPool =
+                  scope === 'fav'
+                    ? queryMatchedBuiltins.filter((p) =>
+                        favoriteRefKeys.includes(`builtin:${p.id}`),
+                      )
+                    : queryMatchedBuiltins
+                const secCount = sec
+                  ? secPool.filter((p) => p.分区 === sec).length
+                  : secPool.length
+                return (
+                  <button
+                    key={sec || 'all-sec'}
+                    type="button"
+                    className={`chip-btn sm ${section === sec ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setSection(sec)
+                      setStyleName('all')
+                      setShown(60)
+                    }}
+                  >
+                    {sec ? term(sec) : t('全部分区')} ({secCount})
+                  </button>
+                )
+              })}
             </>
           )}
         </div>
@@ -521,21 +543,21 @@ function PortraitsPage() {
 
       {/* User Reference Detail Dialog */}
       <Dialog open={Boolean(detailUserRef)} onOpenChange={(o) => !o && setDetailUserRef(null)}>
-        <DialogContent className="max-h-[90dvh] w-[95vw] max-w-3xl overflow-y-auto p-0 sm:max-w-3xl">
+        <DialogContent className="max-h-[92dvh] w-[94vw] max-w-3xl overflow-y-auto overscroll-contain p-0 sm:max-w-3xl">
           {detailUserRef &&
             (() => {
               const refKey = `user:${detailUserRef.id}`
               const isDefault = settings.defaultPortraitRef === refKey
               return (
                 <div className="grid md:grid-cols-[1fr_280px]">
-                  <div className="flex max-h-[75dvh] items-center justify-center bg-muted/60 p-4">
+                  <div className="flex min-h-[240px] items-center justify-center bg-muted/60 p-3 md:min-h-[360px] md:p-4">
                     <ZoomViewport
                       imageUrl={detailUserRef.assetContentUrl}
                       alt={detailUserRef.title}
-                      className="min-h-0 h-[55dvh]"
+                      className="min-h-0 h-[38dvh] md:h-[55dvh]"
                     />
                   </div>
-                  <div className="flex flex-col justify-between gap-4 border-t p-5 md:border-t-0 md:border-l">
+                  <div className="flex flex-col justify-between gap-4 border-t p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:border-t-0 md:border-l">
                     <div className="space-y-3">
                       <DialogHeader>
                         <div className="flex items-center gap-2">
@@ -577,7 +599,7 @@ function PortraitsPage() {
 
       {/* Built-in Portrait Detail Dialog */}
       <Dialog open={viewerIndex !== null} onOpenChange={(o) => !o && setViewerIndex(null)}>
-        <DialogContent className="max-h-[90dvh] w-[95vw] max-w-4xl overflow-y-auto p-0 sm:max-w-4xl">
+        <DialogContent className="max-h-[92dvh] w-[94vw] max-w-4xl overflow-y-auto overscroll-contain p-0 sm:max-w-4xl">
           {currentItem &&
             viewerIndex !== null &&
             (() => {
@@ -586,11 +608,11 @@ function PortraitsPage() {
               const label = portraitStyle(currentItem)
               return (
                 <div className="grid md:grid-cols-[1fr_320px]">
-                  <div className="relative flex max-h-[78dvh] min-h-[min(380px,65dvh)] items-center justify-center bg-muted/60 p-4">
+                  <div className="relative flex min-h-[240px] items-center justify-center bg-muted/60 p-3 md:min-h-[380px] md:p-4">
                     <ZoomViewport
                       imageUrl={referenceImageUrl(currentItem.原图)}
                       alt={portraitTitle(currentItem)}
-                      className="min-h-0 h-[58dvh]"
+                      className="min-h-0 h-[40dvh] md:h-[58dvh]"
                     />
                     <Button
                       variant="secondary"
@@ -616,7 +638,7 @@ function PortraitsPage() {
                     </Button>
                   </div>
 
-                  <div className="flex flex-col justify-between gap-4 border-t p-5 md:border-t-0 md:border-l">
+                  <div className="flex flex-col justify-between gap-4 border-t p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:border-t-0 md:border-l">
                     <div className="space-y-4">
                       <DialogHeader>
                         <div className="flex items-center gap-2">

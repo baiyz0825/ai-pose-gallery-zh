@@ -8,7 +8,7 @@ export function DesktopSidebar() {
   const navigate = useNavigate()
   const {
     activeWardrobe,
-    outfitCount,
+    totalOutfitCount,
     remainingCredits,
     weeklyBudget,
     studioRun,
@@ -74,7 +74,7 @@ export function DesktopSidebar() {
         >
           <Icon name="layers" size={17} />
           <span>{t('衣橱套装')}</span>
-          <em className="side-count">{outfitCount}</em>
+          <em className="side-count">{totalOutfitCount}</em>
         </button>
         <button
           type="button"

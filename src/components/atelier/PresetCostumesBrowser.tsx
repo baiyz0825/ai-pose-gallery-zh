@@ -52,7 +52,13 @@ function toActivePreset(item: CostumeItem): ActivePresetCostume {
   }
 }
 
-export function PresetCostumesBrowser({ searchQuery = '' }: { searchQuery?: string }) {
+export function PresetCostumesBrowser({
+  searchQuery = '',
+  onCountChange,
+}: {
+  searchQuery?: string
+  onCountChange?: (counts: { totalMatched: number; shownFiltered: number }) => void
+}) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: costumes = [], isLoading } = useQuery(costumesQuery)
@@ -100,10 +106,9 @@ export function PresetCostumesBrowser({ searchQuery = '' }: { searchQuery?: stri
 
   const combinedQuery = (searchQuery || localQuery).trim().toLowerCase()
 
-  const filtered = useMemo(() => {
+  const queryMatchedBase = useMemo(() => {
     return baseCostumes.filter((item) => {
       if (scope === 'fav' && !favoriteRefKeys.includes(`builtin:${item.id}`)) return false
-      if (activeCategory && item.分类 !== activeCategory) return false
       if (activeTag !== 'all' && !(item.标签 || []).includes(activeTag)) return false
       if (
         combinedQuery &&
@@ -115,7 +120,19 @@ export function PresetCostumesBrowser({ searchQuery = '' }: { searchQuery?: stri
       }
       return true
     })
-  }, [baseCostumes, scope, favoriteRefKeys, activeCategory, activeTag, combinedQuery])
+  }, [baseCostumes, scope, favoriteRefKeys, activeTag, combinedQuery])
+
+  const filtered = useMemo(() => {
+    if (!activeCategory) return queryMatchedBase
+    return queryMatchedBase.filter((item) => item.分类 === activeCategory)
+  }, [queryMatchedBase, activeCategory])
+
+  useEffect(() => {
+    onCountChange?.({
+      totalMatched: queryMatchedBase.length,
+      shownFiltered: filtered.length,
+    })
+  }, [onCountChange, queryMatchedBase.length, filtered.length])
 
   const viewedItem = viewerIndex !== null ? filtered[viewerIndex] : null
   const currentItem = viewedItem
@@ -334,10 +351,13 @@ export function PresetCostumesBrowser({ searchQuery = '' }: { searchQuery?: stri
             setShown(48)
           }}
         >
-          {t('全部穿搭')} ({baseCostumes.length})
+          {t('全部穿搭')} ({queryMatchedBase.length})
         </button>
         {categories.map((c) => {
-          const cnt = baseCostumes.filter((x) => x.分类 === c).length
+          const cnt = queryMatchedBase.filter((x) => x.分类 === c).length
+          if (cnt === 0 && activeCategory !== c && (combinedQuery || scope === 'fav' || activeTag !== 'all')) {
+            return null
+          }
           return (
             <button
               key={c}
@@ -433,18 +453,18 @@ export function PresetCostumesBrowser({ searchQuery = '' }: { searchQuery?: stri
 
       {/* High-Res Detail Preview Dialog */}
       <Dialog open={viewerIndex !== null} onOpenChange={(o) => !o && setViewerIndex(null)}>
-        <DialogContent className="max-h-[90dvh] w-[95vw] max-w-4xl overflow-y-auto p-0 sm:max-w-4xl">
+        <DialogContent className="max-h-[92dvh] w-[94vw] max-w-4xl overflow-y-auto overscroll-contain p-0 sm:max-w-4xl">
           {currentItem &&
             viewerIndex !== null &&
             (() => {
               const isFav = favoriteRefKeys.includes(`builtin:${currentItem.id}`)
               return (
                 <div className="grid md:grid-cols-[1fr_320px]">
-                  <div className="relative flex max-h-[78dvh] min-h-[min(380px,65dvh)] items-center justify-center bg-muted/60 p-4">
+                  <div className="relative flex min-h-[240px] items-center justify-center bg-muted/60 p-3 md:min-h-[380px] md:p-4">
                     <ZoomViewport
                       imageUrl={referenceImageUrl(currentItem.预览图 || currentItem.原图)}
                       alt={costumeName(currentItem)}
-                      className="min-h-0 h-[58dvh]"
+                      className="min-h-0 h-[40dvh] md:h-[58dvh]"
                     />
                     <Button
                       variant="secondary"
@@ -468,7 +488,7 @@ export function PresetCostumesBrowser({ searchQuery = '' }: { searchQuery?: stri
                     </Button>
                   </div>
 
-                  <div className="flex flex-col justify-between gap-4 border-t p-5 md:border-t-0 md:border-l">
+                  <div className="flex flex-col justify-between gap-4 border-t p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:border-t-0 md:border-l">
                     <div className="space-y-4">
                       <DialogHeader>
                         <div className="flex flex-wrap items-center gap-2">

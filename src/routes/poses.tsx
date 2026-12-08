@@ -101,19 +101,41 @@ function PosesPage() {
 
   const q = query.trim().toLowerCase()
 
-  const filteredUserRefs = useMemo(() => {
-    if ((activeLine || category !== 'all' || angle) && scope !== 'mine') {
-      return []
-    }
+  const queryMatchedUserPoses = useMemo(() => {
     return userPoses.filter((ref) => {
-      const refKey = `user:${ref.id}`
-      if (scope === 'fav' && !favoriteRefKeys.includes(refKey)) return false
       if (q && !`${ref.title} ${ref.subtitle || ''} ${ref.id}`.toLowerCase().includes(q)) {
         return false
       }
       return true
     })
-  }, [userPoses, scope, favoriteRefKeys, q, activeLine, category, angle])
+  }, [userPoses, q])
+
+  const queryMatchedBaseItems = useMemo(() => {
+    return baseItems.filter((it) => {
+      if (category !== 'all' && it.分类 !== category) return false
+      if (angle && it.角度 !== angle) return false
+      if (
+        q &&
+        !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${localSearchText([poseName(it), it.分类, it.体系])}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+  }, [baseItems, category, angle, q])
+
+  const filteredUserRefs = useMemo(() => {
+    if ((activeLine || category !== 'all' || angle) && scope !== 'mine') {
+      return []
+    }
+    return queryMatchedUserPoses.filter((ref) => {
+      const refKey = `user:${ref.id}`
+      if (scope === 'fav' && !favoriteRefKeys.includes(refKey)) return false
+      return true
+    })
+  }, [queryMatchedUserPoses, scope, favoriteRefKeys, activeLine, category, angle])
 
   const filteredGroups = useMemo(() => {
     if (scope === 'mine') return []
@@ -140,22 +162,12 @@ function PosesPage() {
 
   const filteredSingles = useMemo(() => {
     if (scope === 'mine') return []
-    return baseItems.filter((it) => {
+    return queryMatchedBaseItems.filter((it) => {
       if (scope === 'fav' && !favoriteRefKeys.includes(`builtin:${it.id}`)) return false
       if (activeLine && it.体系 !== activeLine) return false
-      if (category !== 'all' && it.分类 !== category) return false
-      if (angle && it.角度 !== angle) return false
-      if (
-        q &&
-        !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${localSearchText([poseName(it), it.分类, it.体系])}`
-          .toLowerCase()
-          .includes(q)
-      ) {
-        return false
-      }
       return true
     })
-  }, [scope, baseItems, activeLine, category, angle, q, favoriteRefKeys])
+  }, [scope, queryMatchedBaseItems, activeLine, favoriteRefKeys])
 
   const resetFilters = () => {
     setScope('all')
@@ -245,9 +257,17 @@ function PosesPage() {
   const totalBuiltinCount = viewMode === 'group' ? filteredGroups.length : filteredSingles.length
   const favCount = useMemo(
     () =>
-      userPoses.filter((r) => favoriteRefKeys.includes(`user:${r.id}`)).length +
-      baseItems.filter((p) => favoriteRefKeys.includes(`builtin:${p.id}`)).length,
-    [userPoses, baseItems, favoriteRefKeys],
+      queryMatchedUserPoses.filter((r) => favoriteRefKeys.includes(`user:${r.id}`)).length +
+      queryMatchedBaseItems.filter((p) => favoriteRefKeys.includes(`builtin:${p.id}`)).length,
+    [queryMatchedUserPoses, queryMatchedBaseItems, favoriteRefKeys],
+  )
+  const totalPosesCount = queryMatchedUserPoses.length + queryMatchedBaseItems.length
+  const systemPool = useMemo(
+    () =>
+      scope === 'fav'
+        ? queryMatchedBaseItems.filter((it) => favoriteRefKeys.includes(`builtin:${it.id}`))
+        : queryMatchedBaseItems,
+    [scope, queryMatchedBaseItems, favoriteRefKeys],
   )
   const extraFilterCount = (category !== 'all' ? 1 : 0) + (angle ? 1 : 0) + (poseDepthMode ? 1 : 0)
 
@@ -276,7 +296,7 @@ function PosesPage() {
               setShown(60)
             }}
           >
-            {t('全部')} ({userPoses.length + baseItems.length})
+            {t('全部')} ({totalPosesCount})
           </button>
           <button
             type="button"
@@ -286,7 +306,7 @@ function PosesPage() {
               setShown(60)
             }}
           >
-            {t('我的上传')} ({userPoses.length})
+            {t('我的上传')} ({queryMatchedUserPoses.length})
           </button>
           <button
             type="button"
@@ -337,10 +357,13 @@ function PosesPage() {
               setShown(60)
             }}
           >
-            {t('全部体系')} ({baseItems.length})
+            {t('全部体系')} ({systemPool.length})
           </button>
           {visibleLines.map((l) => {
-            const cnt = data.items.filter((x) => x.体系 === l).length
+            const cnt = systemPool.filter((x) => x.体系 === l).length
+            if (cnt === 0 && activeLine !== l && (q || scope === 'fav' || category !== 'all' || angle)) {
+              return null
+            }
             const isNsfw = isNsfwPoseSystem(l)
             return (
               <button
@@ -786,21 +809,21 @@ function PosesPage() {
 
       {/* User Pose Reference Dialog */}
       <Dialog open={Boolean(detailUserRef)} onOpenChange={(o) => !o && setDetailUserRef(null)}>
-        <DialogContent className="max-h-[90dvh] w-[95vw] max-w-3xl overflow-y-auto p-0 sm:max-w-3xl">
+        <DialogContent className="max-h-[92dvh] w-[94vw] max-w-3xl overflow-y-auto overscroll-contain p-0 sm:max-w-3xl">
           {detailUserRef &&
             (() => {
               const refKey = `user:${detailUserRef.id}`
               const isDefault = settings.defaultPoseRef === refKey
               return (
                 <div className="grid md:grid-cols-[1fr_280px]">
-                  <div className="flex max-h-[75dvh] items-center justify-center bg-muted/60 p-4">
+                  <div className="flex min-h-[240px] items-center justify-center bg-muted/60 p-3 md:min-h-[360px] md:p-4">
                     <ZoomViewport
                       imageUrl={detailUserRef.assetContentUrl}
                       alt={detailUserRef.title}
-                      className="min-h-0 h-[55dvh]"
+                      className="min-h-0 h-[38dvh] md:h-[55dvh]"
                     />
                   </div>
-                  <div className="flex flex-col justify-between gap-4 border-t p-5 md:border-t-0 md:border-l">
+                  <div className="flex flex-col justify-between gap-4 border-t p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:border-t-0 md:border-l">
                     <div className="space-y-3">
                       <DialogHeader>
                         <div className="flex items-center gap-2">
@@ -842,7 +865,7 @@ function PosesPage() {
 
       {/* Built-in Pose Viewer Dialog */}
       <Dialog open={Boolean(viewer)} onOpenChange={(o) => !o && setViewer(null)}>
-        <DialogContent className="max-h-[90dvh] w-[95vw] max-w-4xl overflow-y-auto p-0 sm:max-w-4xl">
+        <DialogContent className="max-h-[92dvh] w-[94vw] max-w-4xl overflow-y-auto overscroll-contain p-0 sm:max-w-4xl">
           {viewer &&
             (() => {
               const grp = filteredGroups[viewer.groupIndex]
@@ -852,11 +875,11 @@ function PosesPage() {
               const isDefault = settings.defaultPoseRef === refKey
               return (
                 <div className="grid md:grid-cols-[1fr_300px]">
-                  <div className="relative flex max-h-[78dvh] min-h-[min(360px,65dvh)] items-center justify-center bg-muted/60 p-4">
+                  <div className="relative flex min-h-[240px] items-center justify-center bg-muted/60 p-3 md:min-h-[380px] md:p-4">
                     <ZoomViewport
                       imageUrl={referenceImageUrl(activeImgPath)}
                       alt={poseName(it)}
-                      className="min-h-0 h-[58dvh]"
+                      className="min-h-0 h-[40dvh] md:h-[58dvh]"
                     />
                     {grp && grp.order.length > 1 && (
                       <>
@@ -890,7 +913,7 @@ function PosesPage() {
                     )}
                   </div>
 
-                  <div className="flex flex-col justify-between gap-4 border-t p-5 md:border-t-0 md:border-l">
+                  <div className="flex flex-col justify-between gap-4 border-t p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:border-t-0 md:border-l">
                     <div className="space-y-4">
                       <DialogHeader>
                         <div className="flex flex-wrap items-center gap-2">

@@ -81,7 +81,7 @@ function ZoomSurface({ imageUrl, alt: altProp, children, contentWidth = 1000, co
     </div>
     <div ref={viewport} tabIndex={0} role="region" aria-label={t('{alt}；加减键缩放，方向键移动，0 键复位', { alt })}
       className="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-muted/60 outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
-      style={{ touchAction: 'none', cursor: view.zoom > 1 ? 'grab' : 'default' }}
+      style={{ touchAction: view.zoom > 1 ? 'none' : 'pan-y', cursor: view.zoom > 1 ? 'grab' : 'default' }}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return
         if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomAt(current.current.zoom * 1.25) }
@@ -92,12 +92,24 @@ function ZoomSurface({ imageUrl, alt: altProp, children, contentWidth = 1000, co
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) return
-        e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId)
-        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); previous.current = gesture()
+        e.currentTarget.focus()
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        previous.current = gesture()
+        if (pointers.current.size >= 2 || current.current.zoom > 1) {
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId)
+          } catch {
+            // Ignore synthetic/unsupported pointer capture errors
+          }
+        }
       }}
       onPointerMove={(e) => {
         if (!pointers.current.has(e.pointerId)) return
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        if (current.current.zoom <= 1 && pointers.current.size === 1) {
+          previous.current = gesture()
+          return
+        }
         const next = gesture(), old = previous.current
         if (next && old) {
           const rect = e.currentTarget.getBoundingClientRect()

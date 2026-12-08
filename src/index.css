@@ -3099,6 +3099,22 @@
     grid-template-columns: 82px minmax(0, 1fr);
   }
 
+  .wardrobe-search-bar input,
+  .field-input,
+  .field-textarea,
+  .field-select,
+  input[type='text'],
+  input[type='search'],
+  input:not([type]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+
+  [data-slot='dialog-content'] {
+    -webkit-overflow-scrolling: touch;
+  }
+
   .wardrobe-rail-nav {
     top: calc(max(env(safe-area-inset-top, 0px), 12px) + 42px);
     max-height: calc(100dvh - 140px);

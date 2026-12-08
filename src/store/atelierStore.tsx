@@ -19,7 +19,7 @@ import {
   startAvatarGenerate,
   updateAppSettings,
 } from '@/api/atelier'
-import { isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
+import { costumesQuery, isNsfwCostume, isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
 import { outfitsQuery } from '@/api/outfits'
 import {
   cancelRenderTask,
@@ -118,6 +118,8 @@ interface AtelierContextValue {
   activeWardrobe: WardrobeItem[]
   categories: string[]
   outfitCount: number
+  presetOutfitCount: number
+  totalOutfitCount: number
   settings: AppSettings
   credits: CreditsOverview
   remainingCredits: number
@@ -209,6 +211,7 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
   const referencesQueryRes = useQuery({ ...referencesQuery(), retry: false })
   const builtinPortraitsRes = useQuery({ ...portraitsQuery, retry: false })
   const builtinPosesRes = useQuery({ ...posesQuery, retry: false })
+  const builtinCostumesRes = useQuery({ ...costumesQuery, retry: false })
   const renderTasksQueryRes = useQuery({
     queryKey: renderQueryKeys.tasks,
     queryFn: () => listRenderTasks(24, 0),
@@ -224,6 +227,11 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     [categoriesQueryRes.data, wardrobe],
   )
   const outfitCount = outfitsQueryRes.data?.length ?? 0
+  const presetOutfitCount = useMemo(() => {
+    const raw = builtinCostumesRes.data ?? []
+    return safeMode ? raw.filter((c) => !isNsfwCostume(c)).length : raw.length
+  }, [builtinCostumesRes.data, safeMode])
+  const totalOutfitCount = outfitCount + presetOutfitCount
   const settings = settingsQueryRes.data ?? DEFAULT_SETTINGS
   const credits = creditsQueryRes.data ?? DEFAULT_CREDITS
   const remainingCredits = credits.remainingCredits
@@ -1138,6 +1146,8 @@ export function AtelierProvider({ children }: { children: ReactNode }) {
     activeWardrobe,
     categories,
     outfitCount,
+    presetOutfitCount,
+    totalOutfitCount,
     settings,
     credits,
     remainingCredits,

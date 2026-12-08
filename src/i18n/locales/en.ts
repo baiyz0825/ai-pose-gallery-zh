@@ -1237,6 +1237,9 @@ const dict: Record<string, string> = {
   "全部体系": "All Systems",
   "试试更换搜索词、切换筛选，或上传你自己的参考姿势": "Try another search, filter, or upload your own pose",
   "个人上传姿势": "Uploaded Pose Reference",
+  "系统预置套装 ({n})": "Preset Outfits ({n})",
+  "含 {total} 套套装（自组 {mine} · 预置 {preset}）": "Includes {total} outfits ({mine} custom · {preset} presets)",
+  "查看套装": "Browse Outfits",
 }
 
 export default dict
